@@ -1,5 +1,4 @@
 // Preload script exposing strictly typed exam client operations to Vue 3 Kiosk UI
-declare const require: NodeRequire
 const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('xcpcExamBridge', {

@@ -5,6 +5,7 @@ import { BootstrapBundle, LocalConfigStore } from './local_config_store'
 import { EdgeHLSRecorder } from './hls_recorder'
 import { EnvironmentBaselineCollector } from './self_learning'
 import { LabMachineIdentity, resolveLabMachineIdentity } from './machine_identity'
+import { attachSecureBrowserGuards } from './secure_browser'
 
 declare const require: NodeRequire
 const { app, BrowserWindow, ipcMain, screen } = require('electron')
@@ -236,10 +237,21 @@ app.whenReady().then(async () => {
     }
   })
 
-  mainWindow.webContents.session.webRequest.onBeforeRequest((details: { url: string }, callback: (r: { cancel: boolean }) => void) => {
-    learningCollector.recordVisitedUrl(details.url)
-    callback({ cancel: false })
-  })
+  attachSecureBrowserGuards(
+    mainWindow.webContents,
+    () => ({
+      serverBase,
+      allowedPrefixes: (process.env.XCPC_ALLOWED_URLS || '').split(',').map((s) => s.trim()).filter(Boolean),
+      allowLocalFile: true,
+      expectedOjUsername: bootstrap?.seat_binding?.oj_username || ''
+    }),
+    (url, reason) => {
+      configStore.appendOfflineEvent({ type: 'BROWSER_POLICY_BLOCKED', url, reason, at: Date.now() })
+    },
+    (url) => {
+      learningCollector.recordVisitedUrl(url)
+    }
+  )
 
   const indexHtml = path.join(__dirname, '../../dist-renderer/index.html')
   await mainWindow.loadFile(indexHtml)
