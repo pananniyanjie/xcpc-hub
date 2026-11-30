@@ -1722,8 +1722,13 @@ func (s *Server) handleCommandCenterThreeDomains(w http.ResponseWriter, r *http.
 	// 3. 监考口 (Proctoring & Security View)
 	_ = s.Proctor.ScanAbnormalOffline(cid)
 	var openAlerts, criticalAlerts, openTickets, activeHLS int
-	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM proctor_alerts WHERE contest_id=? AND status='OPEN'`, cid).Scan(&openAlerts)
-	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM proctor_alerts WHERE contest_id=? AND severity='CRITICAL' AND status='OPEN'`, cid).Scan(&criticalAlerts)
+	if err := s.Store.DB.QueryRowContext(r.Context(), `
+		SELECT COUNT(*), COUNT(CASE WHEN severity = 'CRITICAL' THEN 1 END)
+		FROM proctor_alerts WHERE contest_id = ? AND status = 'OPEN'
+	`, cid).Scan(&openAlerts, &criticalAlerts); err != nil {
+		respondJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not count open proctor alerts"})
+		return
+	}
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM floor_tickets WHERE contest_id=? AND status='OPEN'`, cid).Scan(&openTickets)
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM devices WHERE client_type='exam' AND status='online' AND hls_stream_url != ''`).Scan(&activeHLS)
 

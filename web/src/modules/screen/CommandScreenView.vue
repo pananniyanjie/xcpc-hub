@@ -19,7 +19,8 @@ const domains: Array<{ key: DomainKey; label: string; sub: string }> = [
   { key: 'proctor', label: '监考口 · 反作弊与安全巡检', sub: '高危告警 · 边缘 HLS 录屏流 · 现场呼叫工单' },
 ]
 
-const activeDomain = ref<DomainKey>('contest')
+const refreshIntervalMs = 4000
+const selectedDomain = ref<DomainKey>('contest')
 const locked = ref(false)
 const dwellSeconds = ref(12)
 const elapsedMs = ref(0)
@@ -27,31 +28,34 @@ const elapsedMs = ref(0)
 const data = ref<CommandCenterPayload | null>(null)
 const teamsLookup = ref<Record<string, CLICSTeamItem>>({})
 const recentAlerts = ref<ProctorAlert[]>([])
+const refreshFailed = ref(false)
+
+const criticalAlertCount = computed(() => data.value?.proctor_view.critical_alerts ?? 0)
+const hasCriticalAlert = computed(() => criticalAlertCount.value > 0)
+const activeDomain = computed(() => hasCriticalAlert.value ? 'proctor' : selectedDomain.value)
+const rotationPaused = computed(() => hasCriticalAlert.value || locked.value)
 
 const { connected: wsConnected } = useControlChannel({
   clientType: 'command',
   contestIdGetter: () => appState.currentContestId,
-  onCommand: (action, payload) => {
-    if (action === 'LOCK_DOMAIN' && payload?.domain) {
-      activeDomain.value = payload.domain
-      locked.value = true
+  onCommand: (action, payload, frame) => {
+    const scope = frame.scope
+    if (scope?.type === 'CONTEST' && scope.target && scope.target !== '*' &&
+        scope.target !== appState.currentContestId) return
+
+    if (action === 'LOCK_DOMAIN') {
+      const domain = domains.find(({ key }) => key === payload?.domain)
+      if (domain) selectDomain(domain.key, true)
     } else if (action === 'UNLOCK_ROTATION') {
-      locked.value = false
+      selectDomain(selectedDomain.value, false)
     }
   },
 })
 
-let tickTimer: number | null = null
-let dataTimer: number | null = null
-
 const progressPct = computed(() => {
-  if (locked.value) return 100
+  if (rotationPaused.value) return 100
   return Math.min(100, (elapsedMs.value / (dwellSeconds.value * 1000)) * 100)
 })
-
-const hasCriticalAlert = computed(
-  () => (data.value?.proctor_view?.critical_alerts || 0) > 0
-)
 
 const serverClockStr = computed(() =>
   new Date(calibratedNowMs.value).toLocaleTimeString('zh-CN', { hour12: false })
@@ -69,14 +73,9 @@ const acRatePct = computed(() => {
   return Math.round((cv.total_ac / cv.total_submissions) * 100)
 })
 
-function selectDomain(key: DomainKey, lockManual = false) {
-  activeDomain.value = key
-  elapsedMs.value = 0
-  if (lockManual) locked.value = true
-}
-
-function toggleLock() {
-  locked.value = !locked.value
+function selectDomain(key: DomainKey, lock = locked.value) {
+  selectedDomain.value = key
+  locked.value = lock
   elapsedMs.value = 0
 }
 
@@ -85,56 +84,92 @@ function setDwell(sec: number) {
   elapsedMs.value = 0
 }
 
-async function fetchCommandData() {
-  const cid = appState.currentContestId
-  if (!cid) return
+async function refreshOverview(cid: string, url: string, signal: AbortSignal) {
   try {
-    const [cc, tms, al] = await Promise.all([
-      apiFetch<CommandCenterPayload>(`/api/v1/command-center/${encodeURIComponent(cid)}`),
-      apiFetch<CLICSTeamItem[]>(`/api/contests/${encodeURIComponent(cid)}/teams`).catch(() => []),
-      apiFetch<ProctorAlert[]>(
-        `/api/v1/contests/${encodeURIComponent(cid)}/proctor/alerts`,
-        { tokenOverride: getEffectiveStaffToken() }
-      ).catch(() => []),
-    ])
-    data.value = cc
-    const map: Record<string, CLICSTeamItem> = {}
-    for (const t of Array.isArray(tms) ? tms : []) map[t.id] = t
-    teamsLookup.value = map
-    recentAlerts.value = Array.isArray(al) ? al.slice(0, 8) : []
+    const overview = await apiFetch<CommandCenterPayload>(url, { signal })
+    if (signal.aborted) return
+    const criticalCount = overview?.proctor_view?.critical_alerts
+    if (overview?.contest_id !== cid || !overview.contest_view || !overview.system_view ||
+        !Number.isInteger(criticalCount) || criticalCount < 0) {
+      refreshFailed.value = true
+      return
+    }
+    data.value = overview
+    refreshFailed.value = false
   } catch {
-    // keep previous frame smoothly
+    if (!signal.aborted) refreshFailed.value = true
   }
 }
 
+function refreshDetails(cid: string, signal: AbortSignal) {
+  void apiFetch<CLICSTeamItem[]>(`/api/contests/${cid}/teams`, { signal }).then((teams) => {
+    if (signal.aborted || !Array.isArray(teams)) return
+    teamsLookup.value = Object.fromEntries(teams.map((team) => [team.id, team]))
+  }).catch(() => {})
+
+  void apiFetch<ProctorAlert[]>(`/api/v1/contests/${cid}/proctor/alerts`, {
+    signal,
+    tokenOverride: getEffectiveStaffToken(),
+  }).then((alerts) => {
+    if (signal.aborted || !Array.isArray(alerts)) return
+    recentAlerts.value = alerts.slice(0, 8)
+  }).catch(() => {})
+}
+
+watch(hasCriticalAlert, () => {
+  elapsedMs.value = 0
+})
+
 watch(
   () => appState.currentContestId,
-  () => {
-    void fetchCommandData()
-  }
+  (cid, _, onCleanup) => {
+    data.value = null
+    teamsLookup.value = {}
+    recentAlerts.value = []
+    refreshFailed.value = false
+    selectDomain('contest', false)
+    if (!cid) return
+
+    const encodedCid = encodeURIComponent(cid)
+    const url = `/api/v1/command-center/${encodedCid}`
+    let currentPoll: AbortController | undefined
+    let overviewPending = false
+
+    function refresh() {
+      if (overviewPending) refreshFailed.value = true
+      currentPoll?.abort()
+      currentPoll = new AbortController()
+      const { signal } = currentPoll
+      overviewPending = true
+      void refreshOverview(cid, url, signal).finally(() => {
+        if (!signal.aborted) overviewPending = false
+      })
+      refreshDetails(encodedCid, signal)
+    }
+
+    refresh()
+    const timer = window.setInterval(refresh, refreshIntervalMs)
+    onCleanup(() => {
+      window.clearInterval(timer)
+      currentPoll?.abort()
+    })
+  },
+  { immediate: true }
 )
 
+let tickTimer: number
 onMounted(() => {
-  void fetchCommandData()
   tickTimer = window.setInterval(() => {
-    if (locked.value) return
+    if (rotationPaused.value) return
     elapsedMs.value += 100
     if (elapsedMs.value >= dwellSeconds.value * 1000) {
-      elapsedMs.value = 0
-      const idx = domains.findIndex((d) => d.key === activeDomain.value)
-      activeDomain.value = domains[(idx + 1) % domains.length].key
+      const idx = domains.findIndex((d) => d.key === selectedDomain.value)
+      selectDomain(domains[(idx + 1) % domains.length].key)
     }
   }, 100)
-
-  dataTimer = window.setInterval(() => {
-    void fetchCommandData()
-  }, 4000)
 })
 
-onUnmounted(() => {
-  if (tickTimer !== null) clearInterval(tickTimer)
-  if (dataTimer !== null) clearInterval(dataTimer)
-})
+onUnmounted(() => window.clearInterval(tickTimer))
 </script>
 
 <template>
@@ -165,6 +200,7 @@ onUnmounted(() => {
           type="button"
           class="dom-pill"
           :class="{ active: activeDomain === d.key }"
+          :disabled="hasCriticalAlert"
           @click="selectDomain(d.key)"
         >
           {{ d.label.split(' · ')[0] }}
@@ -190,10 +226,11 @@ onUnmounted(() => {
         <button
           type="button"
           class="lock-btn"
-          :class="{ 'is-locked': locked }"
-          @click="toggleLock"
+          :class="{ 'is-locked': rotationPaused }"
+          :disabled="hasCriticalAlert"
+          @click="selectDomain(selectedDomain, !locked)"
         >
-          {{ locked ? '🔒 已锁定当前口' : '🔄 自动轮播中' }}
+          {{ hasCriticalAlert ? '🚨 高危告警聚焦' : locked ? '🔒 已锁定当前口' : '🔄 自动轮播中' }}
         </button>
 
         <div class="ws-chip">
@@ -209,9 +246,19 @@ onUnmounted(() => {
     </div>
 
     <!-- Critical High-Risk Alert Flashing Banner -->
-    <div v-if="hasCriticalAlert" class="critical-banner" @click="selectDomain('proctor', true)">
-      <span>🚨 高危反作弊告警触发：当前共有 {{ data?.proctor_view.critical_alerts }} 条 CRITICAL 未处置告警！</span>
-      <span class="crit-cta">点击立即锁定【监考口】核查 →</span>
+    <div v-if="hasCriticalAlert" class="critical-banner">
+      <span role="alert">🚨 {{ criticalAlertCount }} 条高危告警待处置</span>
+      <button
+        type="button"
+        class="crit-cta"
+        :disabled="locked && selectedDomain === 'proctor'"
+        @click="selectDomain('proctor', true)"
+      >
+        {{ locked && selectedDomain === 'proctor' ? '处置后将定格监考口' : '处置后定格监考口' }}
+      </button>
+    </div>
+    <div v-if="refreshFailed" class="data-update-status" role="status">
+      {{ data ? '数据更新中断 · 正在显示上次获取的数据' : '暂时无法获取大屏数据 · 正在重试' }}
     </div>
 
     <!-- Rotating Main Viewport -->
@@ -384,7 +431,7 @@ onUnmounted(() => {
             </thead>
             <tbody>
               <tr v-if="recentAlerts.length === 0">
-                <td colspan="5" class="empty-cell">当前全场零异常违规记录，考风考纪平稳</td>
+                <td colspan="5" class="empty-cell">暂无告警明细</td>
               </tr>
               <tr v-for="al in recentAlerts" :key="al.id">
                 <td>
@@ -477,6 +524,11 @@ onUnmounted(() => {
   font-weight: 800;
   cursor: pointer;
   transition: all 0.2s;
+}
+
+.dom-pill:disabled,
+.lock-btn:disabled {
+  cursor: default;
 }
 
 .dom-pill.active {
@@ -581,11 +633,28 @@ onUnmounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  cursor: pointer;
 }
 
 .crit-cta {
-  text-decoration: underline;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: 4px 10px;
+}
+
+.crit-cta:disabled {
+  cursor: default;
+  border-color: transparent;
+}
+
+.data-update-status {
+  background: #422006;
+  color: #fef3c7;
+  padding: 6px 24px;
+  font-size: 13px;
 }
 
 .domain-stage {

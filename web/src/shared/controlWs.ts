@@ -1,4 +1,4 @@
-import { ref, onUnmounted } from 'vue'
+import { ref, watch, onUnmounted } from 'vue'
 
 export interface ControlFrame {
   ver: number
@@ -120,24 +120,26 @@ export function useControlChannel(opts: ControlWsOptions) {
     }, 3500)
   }
 
-  connect()
-  telemetryTimer = window.setInterval(() => {
-    if (connected.value) {
-      sendFrame({
-        ver: 1,
-        msg_id: `tele_${Date.now()}`,
-        kind: 'TELEMETRY',
-        payload: {
-          contest_id: opts.contestIdGetter() || 'DEFAULT',
-          telemetry: {
-            path: window.location.pathname + window.location.search,
-            ts: Date.now(),
-          },
+  function sendTelemetry() {
+    if (!connected.value) return
+    sendFrame({
+      ver: 1,
+      msg_id: `tele_${Date.now()}`,
+      kind: 'TELEMETRY',
+      payload: {
+        contest_id: opts.contestIdGetter() || 'DEFAULT',
+        telemetry: {
+          path: window.location.pathname + window.location.search,
+          ts: Date.now(),
         },
-        ts: Date.now(),
-      })
-    }
-  }, 20000)
+      },
+      ts: Date.now(),
+    })
+  }
+
+  connect()
+  watch(opts.contestIdGetter, sendTelemetry)
+  telemetryTimer = window.setInterval(sendTelemetry, 20000)
 
   onUnmounted(() => {
     stopped = true
