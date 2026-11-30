@@ -45,7 +45,7 @@ function resolveRouteByRole(role: string): string {
     case 'presAdmin':
       return '/photo'
     default:
-      return '/'
+      return '/portal'
   }
 }
 

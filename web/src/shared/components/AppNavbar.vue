@@ -12,7 +12,9 @@ import {
 const route = useRoute()
 const router = useRouter()
 
-const isImmersiveScreen = computed(() => route.path.startsWith('/screen'))
+const showNavbar = computed(() =>
+  route.matched.length > 0 && !route.meta.hideNavbar && !route.path.startsWith('/screen')
+)
 
 const clockStr = computed(() => {
   return new Date(calibratedNowMs.value).toLocaleTimeString('zh-CN', { hour12: false })
@@ -31,7 +33,7 @@ function handleLogout() {
 </script>
 
 <template>
-  <header v-if="!isImmersiveScreen" class="top-navbar">
+  <header v-if="showNavbar" class="top-navbar">
     <div class="nav-inner">
       <div class="brand-group">
         <router-link to="/" class="brand-link">
@@ -57,8 +59,9 @@ function handleLogout() {
       </div>
 
       <nav class="nav-links">
-        <router-link to="/" class="nav-item">公众门户</router-link>
+        <router-link to="/portal" class="nav-item">公众门户</router-link>
         <router-link to="/downloads" class="nav-item">下载中心(P2P)</router-link>
+        <router-link to="/#parameters" class="nav-item">参数信息</router-link>
         <router-link to="/team" class="nav-item">团队端</router-link>
         <router-link to="/coach" class="nav-item">教练端</router-link>
         <router-link to="/proctor" class="nav-item">监考端</router-link>

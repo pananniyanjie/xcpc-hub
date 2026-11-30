@@ -311,7 +311,7 @@ onUnmounted(() => {
   <div class="venue-screen" :class="{ 'obs-mode': isObsMode }">
     <!-- Floating Scene Switcher Bar (auto-dimmed, hidden in OBS mode unless hovered) -->
     <div class="floating-dock">
-      <router-link to="/" class="dock-btn" title="返回门户">⌂ 门户</router-link>
+      <router-link to="/portal" class="dock-btn" title="返回门户">⌂ 门户</router-link>
       <button
         class="dock-btn"
         :class="{ active: activeScene === 'seats' }"

@@ -31,3 +31,15 @@ xcpc-hub/
 准备 Go 1.22、Node.js 22、`web/package.json` 指定的 pnpm 版本和 GNU Make。在仓库根目录执行 `make build-single-binary`，Windows 的 MinGW 工具链可用 `mingw32-make build-single-binary`。
 
 构建先按锁文件安装前端依赖，再由 Vite 写入 `server/cmd/xcpc-hub/webdist`，最后编译包含 Vue SPA 的 Go 程序。产物位于 `bin/xcpc-hub`，Windows 上为 `bin/xcpc-hub.exe`。Docker 镜像从仓库根目录执行 `docker build -f deploy/Dockerfile .`，由镜像的前端构建阶段生成嵌入资源。
+
+## 启动 Web 服务
+
+从仓库根目录运行 `./bin/xcpc-hub`。Windows 在 PowerShell 中使用以下命令。
+
+```powershell
+.\bin\xcpc-hub.exe
+```
+
+打开 `http://localhost:8080/` 进入系统首页。首页汇总赛事门户、后台、下载、大屏、各角色工作台和连接参数。赛事报名、寻座、公开榜单和证书核验位于 `/portal`。HTTP 监听地址可通过 `XCPC_HTTP_ADDR` 配置，启动日志会显示实际监听地址及首页 URL。
+
+首页参数区根据当前浏览器地址显示 Web、CLICS 和设备远控连接地址，NTP 监听配置来自 `/api/v1/time`。[首页源码](web/src/modules/landing/LandingView.vue) · [路由配置](web/src/router.ts) · [Go 服务入口](server/cmd/xcpc-hub/main.go)

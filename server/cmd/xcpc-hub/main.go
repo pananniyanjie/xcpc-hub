@@ -4,6 +4,7 @@ import (
 	"embed"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 
@@ -48,7 +49,7 @@ func main() {
 			fileSrv.ServeHTTP(w, r)
 			return
 		}
-		// SPA history fallback for /admin, /downloads, /team, /coach, /proctor, /photo, /screen, /rider
+		// The Vue router handles direct requests to application routes such as /portal.
 		r2 := *r
 		u2 := *r.URL
 		u2.Path = "/"
@@ -56,8 +57,17 @@ func main() {
 		fileSrv.ServeHTTP(w, &r2)
 	})
 
-	log.Printf("[XCPC-Hub] Single-Binary Contest Hub listening on %s | API Center: http://localhost%s/api/docs", cfg.HTTPAddr, cfg.HTTPAddr)
-	if err := http.ListenAndServe(cfg.HTTPAddr, srv.WithCORS(mux)); err != nil {
+	listener, err := net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		log.Fatalf("[XCPC-Hub] HTTP bind failed: %v", err)
+	}
+	host, port, _ := net.SplitHostPort(listener.Addr().String())
+	if net.ParseIP(host).IsUnspecified() {
+		host = "localhost"
+	}
+	origin := "http://" + net.JoinHostPort(host, port)
+	log.Printf("[XCPC-Hub] Web: %s/ | API: %s/api/docs | Listening on %s", origin, origin, listener.Addr())
+	if err := http.Serve(listener, srv.WithCORS(mux)); err != nil {
 		log.Fatalf("[XCPC-Hub] HTTP server error: %v", err)
 	}
 }

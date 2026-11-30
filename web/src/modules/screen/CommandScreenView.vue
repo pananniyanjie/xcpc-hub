@@ -177,7 +177,7 @@ onUnmounted(() => window.clearInterval(tickTimer))
     <!-- Top Director HUD Bar -->
     <header class="cmd-hud">
       <div class="hud-left">
-        <router-link to="/" class="hud-home" title="返回门户">⌂</router-link>
+        <router-link to="/portal" class="hud-home" title="返回门户">⌂</router-link>
         <div class="hud-title">
           <span class="cmd-tag">COMMAND CENTER</span>
           <h1>{{ currentContest?.name || 'XCPC 赛事联合指挥中心三口轮播大屏' }}</h1>

@@ -2,9 +2,26 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 export const router = createRouter({
   history: createWebHistory('/'),
+  scrollBehavior(to, from, savedPosition) {
+    if (savedPosition) return savedPosition
+    if (to.name === 'home' && to.hash) {
+      const target = document.getElementById(to.hash.slice(1))
+      if (target) {
+        const offset = parseFloat(window.getComputedStyle(target).scrollMarginTop) || 0
+        return { el: target, top: offset }
+      }
+    }
+    if (to.name === 'home' || to.path !== from.path) return { top: 0 }
+  },
   routes: [
     {
       path: '/',
+      name: 'home',
+      component: () => import('@/modules/landing/LandingView.vue'),
+      meta: { title: '竞赛协同平台', hideNavbar: true },
+    },
+    {
+      path: '/portal',
       name: 'portal',
       component: () => import('@/modules/portal/PortalView.vue'),
       meta: { title: '公众门户 & 寻座导航 & 实时榜' },
