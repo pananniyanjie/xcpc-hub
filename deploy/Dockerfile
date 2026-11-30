@@ -1,8 +1,9 @@
 FROM node:22-alpine AS web-builder
 WORKDIR /build/web
-RUN corepack enable
 COPY web/ ./
-RUN pnpm install && pnpm build
+RUN npm install --global "$(node -p 'require("./package.json").packageManager')" \
+    && pnpm install --frozen-lockfile \
+    && pnpm build
 
 FROM golang:1.22-alpine AS server-builder
 WORKDIR /build/server

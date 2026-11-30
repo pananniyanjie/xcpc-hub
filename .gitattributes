@@ -1,0 +1,5 @@
+# Keep Vite input and embedded assets stable across checkouts.
+web/** text=auto eol=lf
+server/cmd/xcpc-hub/webdist/** text=auto eol=lf
+Makefile text eol=lf
+deploy/Dockerfile text eol=lf

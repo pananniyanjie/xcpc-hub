@@ -25,3 +25,9 @@ xcpc-hub/
 ├── docs/                       # 协议规范与 ZJYYCOJ 上游协同扩展文档
 └── deploy/                     # Docker Compose 与官方 ICPC Tools 中文一键启动脚本包
 ```
+
+## 构建 Go 单二进制
+
+准备 Go 1.22、Node.js 22、`web/package.json` 指定的 pnpm 版本和 GNU Make。在仓库根目录执行 `make build-single-binary`，Windows 的 MinGW 工具链可用 `mingw32-make build-single-binary`。
+
+构建先按锁文件安装前端依赖，再由 Vite 写入 `server/cmd/xcpc-hub/webdist`，最后编译包含 Vue SPA 的 Go 程序。产物位于 `bin/xcpc-hub`，Windows 上为 `bin/xcpc-hub.exe`。Docker 镜像从仓库根目录执行 `docker build -f deploy/Dockerfile .`，由镜像的前端构建阶段生成嵌入资源。
