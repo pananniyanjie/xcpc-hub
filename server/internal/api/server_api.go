@@ -107,84 +107,88 @@ func (s *Server) RegisterAllRoutes(mux *http.ServeMux) {
 	// 4. Time, Health & Auth (Admin / Team / Coach / Proctor / Photographer)
 	mux.HandleFunc("GET /api/v1/time", s.handleTimeSync)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
-	mux.HandleFunc("POST /api/v1/auth/users", s.requireStaff(s.handleUpsertPortalUser))
-	mux.HandleFunc("GET /api/v1/auth/users", s.requireStaff(s.handleListPortalUsers))
+	mux.HandleFunc("POST /api/v1/auth/users", s.requireScopedStaff("admin", s.handleUpsertPortalUser))
+	mux.HandleFunc("GET /api/v1/auth/users", s.requireScopedStaff("admin", s.handleListPortalUsers))
+	mux.HandleFunc("GET /api/v1/oauth/zjyycoj/authorize", s.handleZJYYOAuthAuthorize)
+	mux.HandleFunc("GET /api/v1/oauth/zjyycoj/callback", s.handleZJYYOAuthCallback)
 
 	// 5. Contest Lifecycle, Config, Replay & Adapter Control
 	mux.HandleFunc("GET /api/v1/contests", s.handleListContestsAdmin)
-	mux.HandleFunc("POST /api/v1/contests", s.requireStaff(s.handleUpsertContest))
-	mux.HandleFunc("PUT /api/v1/contests/{cid}/config", s.requireStaff(s.handleUpdateContestConfig))
-	mux.HandleFunc("POST /api/v1/contests/{cid}/stage", s.requireStaff(s.handleSetContestStage))
-	mux.HandleFunc("POST /api/v1/contests/{cid}/adapter/start", s.requireStaff(s.handleStartAdapter))
-	mux.HandleFunc("POST /api/v1/contests/{cid}/adapter/replay", s.requireStaff(s.handleStartReplay))
-	mux.HandleFunc("POST /api/v1/contests/{cid}/inherit", s.requireStaff(s.handleInheritContest))
+	mux.HandleFunc("POST /api/v1/contests", s.requireScopedStaff("contests", s.handleUpsertContest))
+	mux.HandleFunc("PUT /api/v1/contests/{cid}/config", s.requireScopedStaff("contests", s.handleUpdateContestConfig))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/stage", s.requireScopedStaff("contests", s.handleSetContestStage))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/adapter/start", s.requireScopedStaff("contests", s.handleStartAdapter))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/adapter/replay", s.requireScopedStaff("contests", s.handleStartReplay))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/inherit", s.requireScopedStaff("contests", s.handleInheritContest))
 	mux.HandleFunc("GET /api/v1/contests/{cid}/client-bootstrap", s.handleClientBootstrapConfig)
 
 	// 6. Registration, Teams, Organizations & Role Views (/team, /coach)
-	mux.HandleFunc("POST /api/v1/contests/{cid}/teams/batch", s.requireStaff(s.handleBatchRegisterTeams))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/teams/batch", s.requireScopedStaff("registration", s.handleBatchRegisterTeams))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/teams/import-csv", s.requireScopedStaff("registration", s.handleImportTeamsCSV))
+	mux.HandleFunc("GET /api/v1/contests/{cid}/teams/upstream-mapping", s.requireScopedStaff("registration", s.handleExportUpstreamMapping))
 	mux.HandleFunc("POST /api/v1/contests/{cid}/register", s.handlePublicSelfRegister)
 	mux.HandleFunc("GET /api/v1/views/team/{cid}/{tid}", s.handleTeamViewData)
 	mux.HandleFunc("GET /api/v1/views/coach/{cid}/{orgId}", s.handleCoachViewData)
 
 	// 7. Vector Floorplan Rooms, Seats, Locate, Hot-Swap & Materials PDF (A4 Stickers / Passwords / Roster / Signin)
 	mux.HandleFunc("GET /api/v1/rooms", s.handleListRooms)
-	mux.HandleFunc("POST /api/v1/rooms/vector-batch", s.requireStaff(s.handleGenerateVectorRoom))
-	mux.HandleFunc("PUT /api/v1/rooms/{rid}/vector", s.requireStaff(s.handleSaveRoomVector))
+	mux.HandleFunc("POST /api/v1/rooms/vector-batch", s.requireScopedStaff("rooms", s.handleGenerateVectorRoom))
+	mux.HandleFunc("PUT /api/v1/rooms/{rid}/vector", s.requireScopedStaff("rooms", s.handleSaveRoomVector))
 	mux.HandleFunc("GET /api/v1/contests/{cid}/seats", s.handleListContestSeats)
-	mux.HandleFunc("POST /api/v1/contests/{cid}/seats/auto-assign", s.requireStaff(s.handleAutoAssignSeats))
-	mux.HandleFunc("POST /api/v1/contests/{cid}/seats/hot-swap", s.requireStaff(s.handleHotSwapSeat))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/seats/auto-assign", s.requireScopedStaff("rooms", s.handleAutoAssignSeats))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/seats/hot-swap", s.requireScopedStaff("rooms", s.handleHotSwapSeat))
 	mux.HandleFunc("GET /api/v1/contests/{cid}/seats/locate", s.handleLocateSeat)
-	mux.HandleFunc("GET /api/v1/contests/{cid}/materials/{kind}", s.requireStaff(s.handleRenderMaterialsPDF))
+	mux.HandleFunc("GET /api/v1/contests/{cid}/materials/{kind}", s.requireScopedStaff("rooms", s.handleRenderMaterialsPDF))
 
 	// 8. Balloon Receipt System (Signoff Modes, Start/Pause, Reprint, Template Editor) & Code Print System
 	mux.HandleFunc("GET /api/v1/contests/{cid}/balloons", s.handleListBalloons)
-	mux.HandleFunc("POST /api/v1/contests/{cid}/balloons/pause", s.requireStaff(s.handlePauseBalloonPrint))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/balloons/pause", s.requireScopedStaff("balloons", s.handlePauseBalloonPrint))
 	mux.HandleFunc("POST /api/v1/balloons/{id}/printed", s.handleMarkBalloonPrinted)
 	mux.HandleFunc("POST /api/v1/balloons/{id}/delivered", s.handleMarkBalloonDelivered)
-	mux.HandleFunc("POST /api/v1/balloons/{id}/reprint", s.requireStaff(s.handleReprintBalloon))
+	mux.HandleFunc("POST /api/v1/balloons/{id}/reprint", s.requireScopedStaff("balloons", s.handleReprintBalloon))
 	mux.HandleFunc("GET /api/v1/contests/{cid}/receipt-template", s.handleGetReceiptTemplate)
-	mux.HandleFunc("PUT /api/v1/contests/{cid}/receipt-template", s.requireStaff(s.handleSaveReceiptTemplate))
+	mux.HandleFunc("PUT /api/v1/contests/{cid}/receipt-template", s.requireScopedStaff("balloons", s.handleSaveReceiptTemplate))
 	mux.HandleFunc("POST /api/v1/contests/{cid}/prints", s.handleSubmitCodePrint)
 	mux.HandleFunc("GET /api/v1/contests/{cid}/prints", s.handleListCodePrints)
 	mux.HandleFunc("GET /api/v1/prints/{id}/pdf", s.handleGetPrintPDF)
 
 	// 9. Photography Center (/photo) — Seat-Indexed Upload, Freeze Top-Seed Shot Checklist & Visual Mode Switch
 	mux.HandleFunc("GET /api/v1/contests/{cid}/photos/checklist", s.handlePhotoChecklist)
-	mux.HandleFunc("POST /api/v1/contests/{cid}/photos", s.requireStaff(s.handleUploadTeamPhoto))
-	mux.HandleFunc("PUT /api/v1/contests/{cid}/visual-mode", s.requireStaff(s.handleSetResolverVisualMode))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/photos", s.requireScopedStaff("photos", s.handleUploadTeamPhoto))
+	mux.HandleFunc("PUT /api/v1/contests/{cid}/visual-mode", s.requireScopedStaff("photos", s.handleSetResolverVisualMode))
 
 	// 10. Proctor View, 7-Stage Checkin, Super-Password Self-Learning, Anti-Cheat, Helpdesk & Broadcast
 	mux.HandleFunc("POST /api/v1/contests/{cid}/checkin/advance", s.handleAdvanceCheckin)
 	mux.HandleFunc("POST /api/v1/proctor/verify-super-pass", s.handleVerifySuperPass)
-	mux.HandleFunc("GET /api/v1/contests/{cid}/learning/samples", s.requireStaff(s.handleListLearningSamples))
+	mux.HandleFunc("GET /api/v1/contests/{cid}/learning/samples", s.requireScopedStaff("proctor", s.handleListLearningSamples))
 	mux.HandleFunc("POST /api/v1/contests/{cid}/learning/samples", s.handleIngestLearningSamples)
-	mux.HandleFunc("POST /api/v1/contests/{cid}/learning/tag", s.requireStaff(s.handleTagLearningSamples))
-	mux.HandleFunc("GET /api/v1/contests/{cid}/proctor/alerts", s.requireStaff(s.handleListAlerts))
-	mux.HandleFunc("POST /api/v1/contests/{cid}/proctor/alerts/{id}/status", s.requireStaff(s.handleUpdateAlertStatus))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/learning/tag", s.requireScopedStaff("proctor", s.handleTagLearningSamples))
+	mux.HandleFunc("GET /api/v1/contests/{cid}/proctor/alerts", s.requireScopedStaff("proctor", s.handleListAlerts))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/proctor/alerts/{id}/status", s.requireScopedStaff("proctor", s.handleUpdateAlertStatus))
 	mux.HandleFunc("POST /api/v1/contests/{cid}/helpdesk", s.handleCreateTicket)
-	mux.HandleFunc("GET /api/v1/contests/{cid}/helpdesk", s.requireStaff(s.handleListTickets))
-	mux.HandleFunc("POST /api/v1/contests/{cid}/helpdesk/{id}/resolve", s.requireStaff(s.handleResolveTicket))
-	mux.HandleFunc("POST /api/v1/contests/{cid}/broadcasts", s.requireStaff(s.handleCreateBroadcast))
+	mux.HandleFunc("GET /api/v1/contests/{cid}/helpdesk", s.requireScopedStaff("proctor", s.handleListTickets))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/helpdesk/{id}/resolve", s.requireScopedStaff("proctor", s.handleResolveTicket))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/broadcasts", s.requireScopedStaff("broadcasts", s.handleCreateBroadcast))
 	mux.HandleFunc("GET /api/v1/contests/{cid}/broadcasts", s.handleListBroadcasts)
 
 	// 11. Unified Device Remote Control Center & QR/Barcode Scan-to-Act Loop
-	mux.HandleFunc("GET /api/v1/devices", s.requireStaff(s.handleListDevices))
-	mux.HandleFunc("POST /api/v1/devices/command", s.requireStaff(s.handleDispatchDeviceCommand))
+	mux.HandleFunc("GET /api/v1/devices", s.requireScopedStaff("devices", s.handleListDevices))
+	mux.HandleFunc("POST /api/v1/devices/command", s.requireScopedStaff("devices", s.handleDispatchDeviceCommand))
 	mux.HandleFunc("GET /api/v1/scan/dev-qr/{clientId}", s.handleGenerateDeviceScreenQR)
-	mux.HandleFunc("POST /api/v1/staff/scan/resolve", s.requireStaff(s.handleScanResolve))
-	mux.HandleFunc("POST /api/v1/staff/scan/action", s.requireStaff(s.handleScanAction))
+	mux.HandleFunc("POST /api/v1/staff/scan/resolve", s.requireScopedStaff("scan", s.handleScanResolve))
+	mux.HandleFunc("POST /api/v1/staff/scan/action", s.requireScopedStaff("scan", s.handleScanAction))
 
 	// 12. Awards, Ceremony Slides, Certificates, Command Center 3-Domain BigScreen, Downloads & P2P CAS, Excel Export
-	mux.HandleFunc("POST /api/v1/contests/{cid}/awards/compute", s.requireStaff(s.handleComputeAwards))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/awards/compute", s.requireScopedStaff("awards", s.handleComputeAwards))
 	mux.HandleFunc("GET /api/v1/contests/{cid}/ceremony/slides", s.handleGetCeremonySlides)
-	mux.HandleFunc("POST /api/v1/contests/{cid}/certificates/issue", s.requireStaff(s.handleIssueCertificates))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/certificates/issue", s.requireScopedStaff("awards", s.handleIssueCertificates))
 	mux.HandleFunc("GET /api/v1/verify/certificate/{code}", s.handleVerifyCertificate)
 	mux.HandleFunc("GET /api/v1/command-center/{cid}", s.handleCommandCenterThreeDomains)
 	mux.HandleFunc("GET /api/v1/downloads/catalog", s.handleDownloadsCatalog)
 	mux.HandleFunc("GET /api/v1/p2p/manifests/{appId}", s.handleGetP2PManifest)
 	mux.HandleFunc("POST /api/v1/p2p/peers/announce", s.handleP2PAnnounce)
 	mux.HandleFunc("GET /api/v1/p2p/chunks/{sha256}", s.handleDownloadP2PChunk)
-	mux.HandleFunc("GET /api/v1/contests/{cid}/export/{resource}", s.requireStaff(s.handleExportExcel))
+	mux.HandleFunc("GET /api/v1/contests/{cid}/export/{resource}", s.requireScopedStaff("export", s.handleExportExcel))
 }
 
 func (s *Server) WithCORS(next http.Handler) http.Handler {
@@ -1934,40 +1938,7 @@ func (s *Server) handleExportExcel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOpenAPISpec(w http.ResponseWriter, _ *http.Request) {
-	spec := map[string]interface{}{
-		"openapi": "3.1.0",
-		"info": map[string]interface{}{
-			"title":       "XCPC-Hub 全流程数字化办赛协同平台 OpenAPI 中心",
-			"version":     "2.0.0",
-			"description": "所有赛务、增强型 CDS、设备远控、扫码闭环、机房矢量图、气球小票、摄影中心、自学习监考与颁奖接口全部公开并受 Bearer Token 保护。",
-		},
-		"components": map[string]interface{}{
-			"securitySchemes": map[string]interface{}{
-				"BearerToken": map[string]string{"type": "http", "scheme": "bearer"},
-				"BasicAuth":   map[string]string{"type": "http", "scheme": "basic"},
-			},
-		},
-		"paths": map[string]interface{}{
-			"/api/contests/{cid}/event-feed":       map[string]interface{}{"get": map[string]string{"summary": "CLICS 2023-06 实时 NDJSON 事件流 (支持封榜多角色裁剪与 since_token)"}},
-			"/api/contests/{cid}/scoreboard":       map[string]interface{}{"get": map[string]string{"summary": "CLICS 实时排行榜"}},
-			"/presentation/ws":                     map[string]interface{}{"get": map[string]string{"summary": "ICPC Tools Presentation Client/Admin 远程播控 WebSocket"}},
-			"/api/v1/control/ws":                   map[string]interface{}{"get": map[string]string{"summary": "全终端统一远程控制 WSS 通道 (考试机/打印机/大屏/骑手)"}},
-			"/api/v1/time":                         map[string]interface{}{"get": map[string]string{"summary": "两级 NTP 校准毫秒时钟查询"}},
-			"/api/v1/contests/{cid}/config":        map[string]interface{}{"put": map[string]string{"summary": "授权工作人员动态修改赛事全量配置 (Token 保护)"}},
-			"/api/v1/contests/{cid}/stage":         map[string]interface{}{"post": map[string]string{"summary": "推进全场/单机房 7 阶段考试状态机"}},
-			"/api/v1/rooms/vector-batch":           map[string]interface{}{"post": map[string]string{"summary": "创建矢量机房平面图并快速批量编号机位"}},
-			"/api/v1/contests/{cid}/seats/locate":  map[string]interface{}{"get": map[string]string{"summary": "按姓名/学号查询所属机房、座位与矢量平面坐标"}},
-			"/api/v1/contests/{cid}/materials/{k}": map[string]interface{}{"get": map[string]string{"summary": "生成 A4 不干胶带码桌签(stickers)/密码条(passwords)/名单(roster)/签到表(signin) PDF"}},
-			"/api/v1/contests/{cid}/balloons/pause": map[string]interface{}{"post": map[string]string{"summary": "切换小票开始打印 / 暂停打印"}},
-			"/api/v1/contests/{cid}/receipt-template": map[string]interface{}{"put": map[string]string{"summary": "保存并热推 58/80mm 小票模板"}},
-			"/api/v1/contests/{cid}/photos":        map[string]interface{}{"post": map[string]string{"summary": "摄影中心按座位号/扫码上传现场照片 (同步注入滚榜与颁奖)"}},
-			"/api/v1/staff/scan/resolve":           map[string]interface{}{"post": map[string]string{"summary": "解析 XCPC1 全介质二维码/条码并返回矢量目的地高亮导航"}},
-			"/api/v1/staff/scan/action":            map[string]interface{}{"post": map[string]string{"summary": "执行扫码快捷动作 (裸机配座/1秒热换座/重打/签收/信息维护)"}},
-			"/api/v1/command-center/{cid}":         map[string]interface{}{"get": map[string]string{"summary": "指挥中心大屏三口轮播聚合数据 (竞赛口/系统口/监考口)"}},
-			"/api/v1/contests/{cid}/export/{res}":  map[string]interface{}{"get": map[string]string{"summary": "全系统列表一键导出格式化 Excel (.xlsx)"}},
-		},
-	}
-	respondJSON(w, http.StatusOK, spec)
+	respondJSON(w, http.StatusOK, buildFullOpenAPISpec())
 }
 
 func (s *Server) handleOpenAPIDocsUI(w http.ResponseWriter, _ *http.Request) {
@@ -1983,7 +1954,7 @@ code{color:#38bdf8}</style></head><body>
 <div style="display:grid;grid-template-columns:1fr 2fr;gap:16px;margin-top:16px">
 <div id="list">加载中...</div>
 <div>
-  <label style="font-size:12px">Staff Bearer Token</label><input id="tok" value="tok_admin_default_2026" style="margin-bottom:8px"/>
+  <label style="font-size:12px">Staff Bearer Token</label><input id="tok" type="password" placeholder="请输入授权工作人员 Bearer Token" style="margin-bottom:8px"/>
   <div style="display:flex;gap:8px;margin-bottom:8px"><select id="m" style="width:110px"><option>GET</option><option>POST</option><option>PUT</option></select><input id="u" value="/api/v1/time"/></div>
   <textarea id="b" rows="5" placeholder='{"key":"value"}'></textarea>
   <div style="margin-top:8px"><button onclick="send()">发送 API 请求</button></div>
