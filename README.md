@@ -1,0 +1,27 @@
+# XCPC 全流程数字化办赛协同平台 (`xcpc-hub`)
+
+`xcpc-hub` 是一套严格遵循 **ICPC Tools / CLICS Contest API (`2023-06` & `2026-01`)** 标准协议、面向国内高校线下/线上程序设计竞赛（ICPC / CCPC / 省赛 / 校赛 / 新生赛）打造的全生命周期数字化办赛协同操作系统。
+
+它无需部署笨重的官方 Java/Open Liberty CDS，即可让任何标准 OJ（如 **DOMjudge**）及国内定制平台（如 **ZJYYCOJ**）无缝驱动官方 **ICPC Resolver、Presentation Client/Admin、ICPC Live v3、CoachView、BalloonUtility**，同时内置全流程本土化赛务协同套件。
+
+## 核心设计原则
+
+1. **考生顺利完赛为第一要务（Offline-First Exam Continuity）**：所有客户端拉取配置后自动加密落盘；中心服务器宕机或网络闪断时，绝不踢出或锁死正在答题的考生，待恢复后自动静默重连补传。
+2. **两级精准 NTP 校时**：Go 核心服务端内置标准 NTPv4/SNTP 服务（上游同步公网权威 NTP 池，断外网自动平滑保持），全场客户端启动毫秒级校时。
+3. **四条协同总线贯穿五阶段**：统一主数据总线 + 增强型 CDS 事件总线 + WSS 全设备统一远控总线 (`/api/v1/control/ws`) + `XCPC1:` 全介质防伪扫码总线（覆盖屏幕动态 `DEV` 码与气球/打印/桌签/参赛证/证书）。
+4. **轻量统一启动器 + 分片 CAS + 同网段 LAN P2P**：机房仅预装 ~2MB 的 `xcpc-launcher.exe`，通过 2MB 内容寻址分片与同机房客户机局域网 P2P 互传完成首次装机与差量热更新，卸载中心 95%+ 带宽。
+5. **100% API 开放与 Excel 导出**：全平台操作公开至 `/api/docs`（OpenAPI 3.1 + Scoped Token 保护），所有管理列表支持一键导出 `.xlsx`。
+
+## 目录结构
+
+```text
+xcpc-hub/
+├── server/                     # Go (CGO_ENABLED=0) 单二进制核心中枢（增强型 CDS + NTP + P2P + 全业务域）
+├── web/                        # Vue 3 + TypeScript + Vite + UnoCSS 前端工作区 (admin / portal / screen / rider)
+├── clients/
+│   ├── launcher/               # Rust 单文件统一启动器 (CAS 分片 + 同网段 LAN P2P + NTP 校时)
+│   ├── balloon-printer/        # Python GUI ESC/POS 热敏小票(实时预览/可编模板/双签收) & 代码打印客户端
+│   └── exam-client/            # Electron 7阶段锁屏考试端 + Rust N-API 安全模块/探针/SYSTEM WFP 守护服务
+├── docs/                       # 协议规范与 ZJYYCOJ 上游协同扩展文档
+└── deploy/                     # Docker Compose 与官方 ICPC Tools 中文一键启动脚本包
+```

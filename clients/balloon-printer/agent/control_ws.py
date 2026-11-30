@@ -1,0 +1,611 @@
+"""Pure-stdlib RFC 6455 WebSocket Client & XCPC-Hub Control Plane Agent (`agent/control_ws.py`).
+
+Zero third-party dependencies (`socket`, `ssl`, `urllib`, `hashlib`, `base64`, `struct`).
+Connects to `/api/v1/control/ws`, calibrates clock via `/api/v1/time`, reports printer telemetry
+(online / paper_out / paused), handles `PRINT_BALLOON_TICKET`, `UPDATE_RECEIPT_TEMPLATE`,
+`SET_PAUSE`, and `PRINT_CODE_PDF` with `ACK` replies, and invokes `POST /api/v1/balloons/{id}/printed`.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import platform
+import socket
+import ssl
+import struct
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Callable, Dict, Optional, Tuple
+
+from storage.local_store import PrintCoordinator
+
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+class WebSocketClosedError(ConnectionError):
+    """Raised when the RFC 6455 WebSocket connection closes or fails handshake."""
+
+
+class StdlibWebSocketClient:
+    """Minimal, RFC 6455-compliant WebSocket client built purely on Python `socket` & `ssl`."""
+
+    def __init__(self, url: str, timeout: float = 15.0) -> None:
+        self.url = url
+        self.timeout = timeout
+        self._sock: Optional[socket.socket] = None
+        self._write_lock = threading.Lock()
+        self._closed = False
+
+    def connect(self) -> None:
+        parsed = urllib.parse.urlparse(self.url)
+        is_tls = parsed.scheme.lower() in ("wss", "https")
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if is_tls else 80)
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+
+        raw_sock = socket.create_connection((host, port), timeout=self.timeout)
+        if is_tls:
+            ctx = ssl.create_default_context()
+            raw_sock = ctx.wrap_socket(raw_sock, server_hostname=host)
+        raw_sock.settimeout(self.timeout)
+        self._sock = raw_sock
+
+        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+        handshake = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {ws_key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n"
+            f"User-Agent: xcpc-balloon-printer/2.0\r\n\r\n"
+        )
+        self._sock.sendall(handshake.encode("ascii"))
+
+        resp_buf = bytearray()
+        while b"\r\n\r\n" not in resp_buf:
+            chunk = self._sock.recv(1024)
+            if not chunk:
+                raise WebSocketClosedError("EOF during WebSocket HTTP Upgrade handshake")
+            resp_buf.extend(chunk)
+            if len(resp_buf) > 16384:
+                raise WebSocketClosedError("HTTP Upgrade header too large")
+
+        header_bytes, leftover = bytes(resp_buf).split(b"\r\n\r\n", 1)
+        header_lines = header_bytes.decode("latin1").split("\r\n")
+        status_line = header_lines[0]
+        if " 101 " not in status_line:
+            raise WebSocketClosedError(f"WebSocket Upgrade rejected: {status_line}")
+
+        headers: Dict[str, str] = {}
+        for line in header_lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+
+        expected_accept = base64.b64encode(
+            hashlib.sha1((ws_key + WS_GUID).encode("ascii")).digest()
+        ).decode("ascii")
+        if headers.get("sec-websocket-accept") != expected_accept:
+            raise WebSocketClosedError("Invalid Sec-WebSocket-Accept from server")
+
+        self._leftover = bytearray(leftover)
+        # Use a longer read timeout for steady-state frame loop (server pings every 25s)
+        self._sock.settimeout(65.0)
+
+    def _recv_exact(self, n: int) -> bytes:
+        out = bytearray()
+        if hasattr(self, "_leftover") and self._leftover:
+            take = min(n, len(self._leftover))
+            out.extend(self._leftover[:take])
+            del self._leftover[:take]
+        while len(out) < n:
+            if self._sock is None:
+                raise WebSocketClosedError("Socket is closed")
+            chunk = self._sock.recv(n - len(out))
+            if not chunk:
+                raise WebSocketClosedError("Remote peer closed WebSocket")
+            out.extend(chunk)
+        return bytes(out)
+
+    def recv_text(self) -> str:
+        fragments: bytearray = bytearray()
+        while True:
+            hdr = self._recv_exact(2)
+            b0, b1 = hdr[0], hdr[1]
+            fin = (b0 & 0x80) != 0
+            opcode = b0 & 0x0F
+            masked = (b1 & 0x80) != 0
+            length = b1 & 0x7F
+
+            if length == 126:
+                length = struct.unpack("!H", self._recv_exact(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", self._recv_exact(8))[0]
+
+            mask_key = self._recv_exact(4) if masked else b""
+            payload = bytearray(self._recv_exact(length)) if length > 0 else bytearray()
+            if masked:
+                for i in range(length):
+                    payload[i] ^= mask_key[i & 3]
+
+            if opcode == 0x8:  # Close
+                self.close()
+                raise WebSocketClosedError("Received WebSocket CLOSE frame")
+            if opcode == 0x9:  # Ping -> immediately send masked Pong
+                self._send_frame(0xA, bytes(payload))
+                continue
+            if opcode == 0xA:  # Pong
+                continue
+            if opcode in (0x0, 0x1, 0x2):
+                fragments.extend(payload)
+                if fin:
+                    return fragments.decode("utf-8", errors="replace")
+
+    def send_json(self, obj: Dict[str, Any]) -> None:
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self._send_frame(0x1, raw)
+
+    def send_ping(self) -> None:
+        self._send_frame(0x9, b"xcpc")
+
+    def _send_frame(self, opcode: int, payload: bytes) -> None:
+        with self._write_lock:
+            if self._closed or self._sock is None:
+                raise WebSocketClosedError("Cannot send on closed WebSocket")
+            frame = bytearray()
+            frame.append(0x80 | (opcode & 0x0F))  # FIN=1
+            n = len(payload)
+            if n < 126:
+                frame.append(0x80 | n)  # MASK=1
+            elif n < 65536:
+                frame.append(0x80 | 126)
+                frame.extend(struct.pack("!H", n))
+            else:
+                frame.append(0x80 | 127)
+                frame.extend(struct.pack("!Q", n))
+
+            mask_key = os.urandom(4)
+            frame.extend(mask_key)
+            masked_payload = bytearray(payload)
+            for i in range(n):
+                masked_payload[i] ^= mask_key[i & 3]
+            frame.extend(masked_payload)
+            self._sock.sendall(bytes(frame))
+
+    def close(self) -> None:
+        self._closed = True
+        sock = self._sock
+        self._sock = None
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+
+def detect_local_ip_and_subnet(server_url: str) -> Tuple[str, str]:
+    parsed = urllib.parse.urlparse(server_url)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 80
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((host, port))
+            ip = s.getsockname()[0]
+            parts = ip.split(".")
+            if len(parts) == 4:
+                return ip, f"{parts[0]}.{parts[1]}.{parts[2]}.0/24"
+    except Exception:
+        pass
+    return "127.0.0.1", "127.0.0.0/24"
+
+
+class ControlPlaneAgent:
+    """Manages NTP HTTP time calibration, `/api/v1/control/ws` command loop,
+    and `/api/v1/balloons/{id}/printed` confirmation callbacks."""
+
+    def __init__(
+        self,
+        coordinator: PrintCoordinator,
+        server_url: str = "http://127.0.0.1:8080",
+        contest_id: str = "demo2026",
+        room_id: str = "",
+        client_id: str = "",
+        mode: str = "balloon_printer",
+        staff_token: str = "tok_admin_default_2026",
+        on_status_change: Optional[Callable[[], None]] = None,
+    ) -> None:
+        self.coordinator = coordinator
+        self.server_url = server_url.rstrip("/")
+        self.contest_id = contest_id
+        self.room_id = room_id
+        self.mode = mode if mode in ("balloon_printer", "code_printer") else "balloon_printer"
+        self.staff_token = staff_token
+        self.on_status_change = on_status_change
+
+        hostname = platform.node() or "host"
+        fp = hashlib.sha256(f"{hostname}:{self.mode}:{self.room_id}".encode("utf-8")).hexdigest()[:12]
+        self.machine_fp = fp
+        self.client_id = client_id or f"{self.mode}_{hostname.lower()}_{fp[:6]}"
+
+        self.ws_connected: bool = False
+        self.http_online: bool = False
+        self.ntp_offset_ms: float = float(self.coordinator.store.get_config("ntp_offset_ms", 0.0))
+        self.signoff_mode: str = str(self.coordinator.store.get_config("signoff_mode", "MANUAL_SIGN"))
+        self.last_error: str = ""
+
+        self._ws: Optional[StdlibWebSocketClient] = None
+        self._stop_event = threading.Event()
+        self._bg_threads: list[threading.Thread] = []
+
+        # Hook balloon print completion callback so every printed ticket triggers POST /printed
+        self.coordinator.on_balloon_printed = self._on_local_balloon_printed
+
+    def calibrated_now_ms(self) -> int:
+        return int(time.time() * 1000 + self.ntp_offset_ms)
+
+    # ------------------------------------------------------------------
+    # HTTP Helpers & Time / Bootstrap Sync
+    # ------------------------------------------------------------------
+
+    def _http_json(
+        self,
+        method: str,
+        path: str,
+        body: Optional[Any] = None,
+        timeout: float = 4.0,
+    ) -> Any:
+        url = f"{self.server_url}{path}" if path.startswith("/") else path
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": f"xcpc-{self.mode}/2.0",
+        }
+        if self.staff_token:
+            headers["Authorization"] = f"Bearer {self.staff_token}"
+
+        raw_data = None
+        if body is not None:
+            raw_data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json; charset=utf-8"
+
+        req = urllib.request.Request(url, data=raw_data, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            txt = resp.read().decode("utf-8", errors="replace")
+            return json.loads(txt) if txt.strip() else {}
+
+    def sync_server_time(self) -> Optional[float]:
+        """Calls `GET /api/v1/time` to calibrate local clock offset (`ntp_offset_ms`)."""
+        try:
+            t1_ms = time.time() * 1000.0
+            data = self._http_json("GET", "/api/v1/time", timeout=3.0)
+            t4_ms = time.time() * 1000.0
+            srv_ms = float(data["server_time_ms"])
+            midpoint = (t1_ms + t4_ms) / 2.0
+            self.ntp_offset_ms = round(srv_ms - midpoint, 2)
+            self.http_online = True
+            self.coordinator.store.set_config("ntp_offset_ms", self.ntp_offset_ms)
+            self._emit_status()
+            return self.ntp_offset_ms
+        except Exception as exc:
+            self.http_online = False
+            self.last_error = f"校时离线: {exc}"
+            self._emit_status()
+            return None
+
+    def bootstrap_from_server(self) -> None:
+        """Pulls contest signoff_mode, receipt template, and existing tasks (safe if server is offline)."""
+        self.sync_server_time()
+
+        # 1. Contest metadata (signoff_mode & pause state)
+        try:
+            contests = self._http_json("GET", "/api/v1/contests", timeout=3.5)
+            if isinstance(contests, list):
+                for c in contests:
+                    if c.get("id") == self.contest_id:
+                        smode = str(c.get("balloon_signoff_mode") or "MANUAL_SIGN")
+                        self.signoff_mode = smode
+                        self.coordinator.store.set_config("signoff_mode", smode)
+                        break
+        except Exception:
+            pass
+
+        # 2. Receipt Template
+        try:
+            tpl_dict = self._http_json(
+                "GET", f"/api/v1/contests/{self.contest_id}/receipt-template", timeout=3.5
+            )
+            if isinstance(tpl_dict, dict) and tpl_dict:
+                self.coordinator.update_template(tpl_dict)
+        except Exception:
+            pass
+
+        # 3. Existing balloon tasks or code print jobs
+        if self.mode == "balloon_printer":
+            try:
+                q = f"?room_id={urllib.parse.quote(self.room_id)}" if self.room_id else ""
+                tasks = self._http_json(
+                    "GET", f"/api/v1/contests/{self.contest_id}/balloons{q}", timeout=4.0
+                )
+                if isinstance(tasks, list):
+                    for t in reversed(tasks):
+                        self.coordinator.store.upsert_history_from_server(t, job_kind="balloon")
+                        if t.get("status") == "PENDING":
+                            self.coordinator.handle_balloon_task(t)
+                    self._emit_status()
+            except Exception:
+                pass
+        else:
+            try:
+                jobs = self._http_json(
+                    "GET", f"/api/v1/contests/{self.contest_id}/prints", timeout=4.0
+                )
+                if isinstance(jobs, list):
+                    for j in reversed(jobs):
+                        if self.room_id and j.get("room_id") and j.get("room_id") != self.room_id:
+                            continue
+                        self.coordinator.store.upsert_history_from_server(j, job_kind="code_pdf")
+                        if j.get("status") == "QUEUED":
+                            self.coordinator.handle_code_pdf_task(j)
+                    self._emit_status()
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
+    # Server Action Callbacks (`/printed`, `/pause`, `/receipt-template`, `/reprint`)
+    # ------------------------------------------------------------------
+
+    def _on_local_balloon_printed(self, task_id: str, _task: Dict[str, Any]) -> None:
+        self.coordinator.store.add_pending_callback(task_id)
+        threading.Thread(
+            target=self.flush_printed_callbacks, daemon=True, name="xcpc-printed-cb"
+        ).start()
+
+    def flush_printed_callbacks(self) -> int:
+        """Calls `POST /api/v1/balloons/{id}/printed` for every locally printed ticket."""
+        confirmed = 0
+        for tid in self.coordinator.store.list_pending_callbacks():
+            try:
+                updated = self._http_json("POST", f"/api/v1/balloons/{tid}/printed", body={}, timeout=3.5)
+                self.coordinator.store.remove_pending_callback(tid)
+                if isinstance(updated, dict) and updated.get("id"):
+                    self.coordinator.store.upsert_history_from_server(updated, job_kind="balloon")
+                    if updated.get("status") == "DELIVERED":
+                        self.signoff_mode = "AUTO_SIGN_ON_PRINT"
+                confirmed += 1
+            except urllib.error.HTTPError as he:
+                if he.code in (400, 404):
+                    # Task doesn't exist on server (e.g. local offline demo ticket) -> drop from retry queue
+                    self.coordinator.store.remove_pending_callback(tid)
+            except Exception:
+                break
+        if confirmed > 0:
+            self._emit_status()
+        return confirmed
+
+    def push_template_to_server(self, tpl_dict: Dict[str, Any]) -> bool:
+        self.coordinator.update_template(tpl_dict)
+        try:
+            self._http_json(
+                "PUT",
+                f"/api/v1/contests/{self.contest_id}/receipt-template",
+                body=tpl_dict,
+                timeout=4.0,
+            )
+            return True
+        except Exception as exc:
+            self.last_error = f"模板已存本地 (服务端未同步: {exc})"
+            self._emit_status()
+            return False
+
+    def push_pause_to_server(self, paused: bool) -> int:
+        flushed = self.coordinator.set_paused(paused)
+        try:
+            self._http_json(
+                "POST",
+                f"/api/v1/contests/{self.contest_id}/balloons/pause",
+                body={"room_id": self.room_id, "paused": paused},
+                timeout=3.5,
+            )
+        except Exception:
+            pass
+        self.send_telemetry_now()
+        return flushed
+
+    def request_reprint(self, task_id: str) -> str:
+        """Triggers server `/api/v1/balloons/{id}/reprint` if online; always guarantees immediate local reprint!"""
+        res = self.coordinator.reprint_by_task_id(task_id)
+        try:
+            self._http_json("POST", f"/api/v1/balloons/{task_id}/reprint", body={}, timeout=3.0)
+        except Exception:
+            pass
+        return res
+
+    # ------------------------------------------------------------------
+    # WebSocket Control Plane (`/api/v1/control/ws`)
+    # ------------------------------------------------------------------
+
+    def build_ws_url(self) -> str:
+        parsed = urllib.parse.urlparse(self.server_url)
+        ws_scheme = "wss" if parsed.scheme.lower() == "https" else "ws"
+        qs = urllib.parse.urlencode(
+            {
+                "client_id": self.client_id,
+                "client_type": self.mode,
+                "room_id": self.room_id,
+                "contest_id": self.contest_id,
+            }
+        )
+        return f"{ws_scheme}://{parsed.netloc}/api/v1/control/ws?{qs}"
+
+    def build_telemetry_payload(self) -> Dict[str, Any]:
+        ip_addr, subnet = detect_local_ip_and_subnet(self.server_url)
+        tele_inner = {
+            "online": True,
+            "mode": self.mode,
+            "paused": self.coordinator.paused,
+            "paper_out": self.coordinator.paper_out,
+            "pending_queue_count": self.coordinator.store.pending_count(),
+            "backend": self.coordinator.escpos.backend_kind,
+            "ntp_offset_ms": self.ntp_offset_ms,
+            "signoff_mode": self.signoff_mode,
+        }
+        return {
+            "client_id": self.client_id,
+            "client_type": self.mode,
+            "name": f"{'气球小票机' if self.mode == 'balloon_printer' else '代码激光打印端'} ({self.room_id or '全场'})",
+            "machine_fp": self.machine_fp,
+            "subnet_cidr": subnet,
+            "ip_addr": ip_addr,
+            "room_id": self.room_id,
+            "contest_id": self.contest_id,
+            "version": "2.0.0",
+            "telemetry": tele_inner,
+        }
+
+    def send_telemetry_now(self) -> None:
+        ws = self._ws
+        if ws is None or not self.ws_connected:
+            return
+        try:
+            ws.send_json(
+                {
+                    "ver": 1,
+                    "msg_id": f"tele_{int(time.time() * 1000)}",
+                    "kind": "TELEMETRY",
+                    "payload": self.build_telemetry_payload(),
+                    "ts": self.calibrated_now_ms(),
+                }
+            )
+        except Exception:
+            pass
+
+    def handle_command_frame(self, frame: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Processes a single `CMD` frame from `/api/v1/control/ws` and returns the `ACK` frame dict."""
+        if frame.get("kind") != "CMD":
+            return None
+
+        msg_id = str(frame.get("msg_id") or "")
+        action = str(frame.get("action") or "").upper()
+        payload = frame.get("payload")
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except Exception:
+                payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+
+        ack_payload: Dict[str, Any] = {"ok": True, "action": action, "client_id": self.client_id}
+        try:
+            if action == "PRINT_BALLOON_TICKET":
+                outcome = self.coordinator.handle_balloon_task(payload)
+                ack_payload["outcome"] = outcome
+                ack_payload["task_id"] = payload.get("id", "")
+            elif action == "UPDATE_RECEIPT_TEMPLATE":
+                tpl = self.coordinator.update_template(payload)
+                ack_payload["paper_width_mm"] = tpl.paper_width_mm
+            elif action in ("SET_PAUSE", "PAUSE_BALLOON_PRINT"):
+                paused_val = bool(payload.get("paused", True))
+                flushed = self.coordinator.set_paused(paused_val)
+                ack_payload["paused"] = paused_val
+                ack_payload["flushed"] = flushed
+            elif action == "PRINT_CODE_PDF":
+                outcome = self.coordinator.handle_code_pdf_task(payload)
+                ack_payload["outcome"] = outcome
+                ack_payload["job_id"] = payload.get("id", "")
+            else:
+                ack_payload["ignored"] = True
+        except Exception as exc:
+            ack_payload["ok"] = False
+            ack_payload["error"] = str(exc)
+            self.last_error = f"指令 {action} 执行异常: {exc}"
+
+        self._emit_status()
+        return {
+            "ver": 1,
+            "msg_id": msg_id,
+            "kind": "ACK",
+            "action": action,
+            "payload": ack_payload,
+            "ts": self.calibrated_now_ms(),
+        }
+
+    def start_background(self) -> None:
+        self._stop_event.clear()
+        t_ws = threading.Thread(target=self._ws_loop, daemon=True, name="xcpc-control-ws")
+        t_hb = threading.Thread(target=self._telemetry_loop, daemon=True, name="xcpc-telemetry")
+        self._bg_threads = [t_ws, t_hb]
+        t_ws.start()
+        t_hb.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._ws is not None:
+            self._ws.close()
+
+    def _ws_loop(self) -> None:
+        self.bootstrap_from_server()
+        backoff = 1.5
+        while not self._stop_event.is_set():
+            ws = StdlibWebSocketClient(self.build_ws_url(), timeout=8.0)
+            try:
+                ws.connect()
+                self._ws = ws
+                self.ws_connected = True
+                self.http_online = True
+                self.last_error = ""
+                backoff = 1.5
+                self._emit_status()
+
+                # Send initial HELLO frame required by `server/internal/control/control_hub.go`
+                ws.send_json(
+                    {
+                        "ver": 1,
+                        "msg_id": f"hello_{int(time.time() * 1000)}",
+                        "kind": "HELLO",
+                        "payload": self.build_telemetry_payload(),
+                        "ts": self.calibrated_now_ms(),
+                    }
+                )
+                self.flush_printed_callbacks()
+
+                while not self._stop_event.is_set():
+                    raw_msg = ws.recv_text()
+                    frame = json.loads(raw_msg)
+                    ack = self.handle_command_frame(frame)
+                    if ack is not None:
+                        ws.send_json(ack)
+            except Exception as exc:
+                self.ws_connected = False
+                self._ws = None
+                self.last_error = str(exc)
+                self._emit_status()
+                ws.close()
+                if self._stop_event.wait(backoff):
+                    break
+                backoff = min(backoff * 1.6, 10.0)
+
+    def _telemetry_loop(self) -> None:
+        ticks = 0
+        while not self._stop_event.wait(12.0):
+            ticks += 1
+            if self.ws_connected:
+                self.send_telemetry_now()
+                self.flush_printed_callbacks()
+            if ticks % 5 == 0:
+                self.sync_server_time()
+
+    def _emit_status(self) -> None:
+        if self.on_status_change:
+            try:
+                self.on_status_change()
+            except Exception:
+                pass

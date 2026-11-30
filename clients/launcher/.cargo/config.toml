@@ -1,0 +1,9 @@
+[target.x86_64-pc-windows-gnu]
+linker = "rust-lld.exe"
+rustflags = [
+    "-C", "linker-flavor=ld.lld",
+    "-C", "link-self-contained=no",
+    "-L", "native=C:/Program Files/cgcc/x86_64-w64-mingw32/lib",
+    "-L", "native=C:/Program Files/cgcc/lib/gcc/x86_64-w64-mingw32/8.1.0",
+    "-C", "link-arg=C:/Program Files/cgcc/x86_64-w64-mingw32/lib/crt2.o",
+]
