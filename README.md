@@ -43,3 +43,9 @@ xcpc-hub/
 打开 `http://localhost:8080/` 进入系统首页。首页汇总赛事门户、后台、下载、大屏、各角色工作台和连接参数。赛事报名、寻座、公开榜单和证书核验位于 `/portal`。HTTP 监听地址可通过 `XCPC_HTTP_ADDR` 配置，启动日志会显示实际监听地址及首页 URL。
 
 首页参数区根据当前浏览器地址显示 Web、CLICS 和设备远控连接地址，NTP 监听配置来自 `/api/v1/time`。[首页源码](web/src/modules/landing/LandingView.vue) · [路由配置](web/src/router.ts) · [Go 服务入口](server/cmd/xcpc-hub/main.go)
+
+## 架构决策与演练报告
+
+- [架构决策与适用范围说明 (SQLite / 单 SPA / 用户态加固 / CGO 规范)](docs/architecture-decisions.md)
+- [Wave 4 架构评审记录](docs/wave4-command-screen-review.md)
+- [端到端全流程演练报告](docs/e2e-drill-report.md)
