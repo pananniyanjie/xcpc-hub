@@ -447,7 +447,13 @@ function registerIpcHandlers(): void {
       const items = await learningCollector.stopAndExport()
       const learnedDomains = await guardIPC.drainLearnedDomains()
       for (const dom of learnedDomains) {
-        items.push({ category: 'DOMAIN', value: dom, detail: 'guard_proxy_passthrough_capture' })
+        items.push({
+          category: 'WEB',
+          fingerprint: dom,
+          display_value: dom,
+          signer_or_parent: 'guard_proxy_passthrough_capture',
+          sha256: ''
+        })
       }
       await guardIPC.setLearningMode(false)
       const res = await fetchJSON(`${serverBase}/api/v1/contests/${contestId}/learning/samples`, 'POST', {
