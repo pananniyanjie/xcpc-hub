@@ -12,6 +12,7 @@ import (
 	"github.com/jung-kurt/gofpdf"
 	"xcpc-hub/server/internal/cds"
 	"xcpc-hub/server/internal/control"
+	"xcpc-hub/server/internal/pdfutil"
 	"xcpc-hub/server/internal/scan"
 	"xcpc-hub/server/internal/storage"
 )
@@ -402,12 +403,18 @@ type StickerGridSpec struct {
 	GapYMM     float64 `json:"gap_y_mm"`
 }
 
-// RenderMaterialsPDF generates printable PDFs for:
-// kind = "stickers" (A4 die-cut adhesive desk labels with SET QR!) | "passwords" | "signin" | "roster"
+// RenderMaterialsPDF generates printable UTF-8 CJK PDFs for:
+// kind = "stickers" (A4 die-cut adhesive desk labels with SET QR) | "badges" (TEM QR contestant badges) | "passwords" | "signin" | "roster"
 func (s *Service) RenderMaterialsPDF(contestID, kind string, spec StickerGridSpec) ([]byte, error) {
+	var contestName string
+	_ = s.Store.DB.QueryRow(`SELECT name FROM contests WHERE id = ?`, contestID).Scan(&contestName)
+	if contestName == "" {
+		contestName = contestID
+	}
+
 	rows, err := s.Store.DB.Query(`
 		SELECT COALESCE(st.id, t.id), COALESCE(st.seat_code, 'UNASSIGNED'), COALESCE(r.name, '未分机房'),
-		       t.id, t.name, COALESCE(o.name, ''), t.oj_username, t.oj_password
+		       t.id, t.name, COALESCE(o.name, ''), COALESCE(t.class_name, ''), t.oj_username, t.oj_password
 		FROM teams t
 		LEFT JOIN organizations o ON o.contest_id=t.contest_id AND o.id=t.org_id
 		LEFT JOIN seat_assignments sa ON sa.contest_id=t.contest_id AND sa.team_id=t.id
@@ -422,18 +429,25 @@ func (s *Service) RenderMaterialsPDF(contestID, kind string, spec StickerGridSpe
 	defer rows.Close()
 
 	type item struct {
-		SeatID, SeatCode, RoomName, TeamID, TeamName, OrgName, User, Pass string
+		SeatID, SeatCode, RoomName, TeamID, TeamName, OrgName, ClassName, User, Pass string
 	}
 	var items []item
 	for rows.Next() {
 		var it item
-		if rows.Scan(&it.SeatID, &it.SeatCode, &it.RoomName, &it.TeamID, &it.TeamName, &it.OrgName, &it.User, &it.Pass) == nil {
+		if rows.Scan(&it.SeatID, &it.SeatCode, &it.RoomName, &it.TeamID, &it.TeamName, &it.OrgName, &it.ClassName, &it.User, &it.Pass) == nil {
 			items = append(items, it)
 		}
 	}
 
 	pdf := gofpdf.New("P", "mm", "A4", "")
 	pdf.SetAutoPageBreak(false, 10)
+	fontFam, hasCJK := pdfutil.BindCJKFont(pdf)
+	safeText := func(s string) string {
+		if hasCJK {
+			return s
+		}
+		return s
+	}
 
 	switch kind {
 	case "stickers":
@@ -466,15 +480,23 @@ func (s *Service) RenderMaterialsPDF(contestID, kind string, spec StickerGridSpe
 			pdf.SetDrawColor(180, 180, 180)
 			pdf.Rect(x, y, cellW, cellH, "D")
 
-			pdf.SetFont("Courier", "B", 20)
-			pdf.SetXY(x+4, y+4)
-			pdf.CellFormat(cellW-32, 10, it.SeatCode, "", 0, "L", false, 0, "")
+			pdf.SetFont(fontFam, "B", 18)
+			pdf.SetXY(x+4, y+3)
+			pdf.CellFormat(cellW-32, 9, safeText(it.SeatCode+" · "+it.RoomName), "", 0, "L", false, 0, "")
 
-			pdf.SetFont("Helvetica", "", 9)
-			pdf.SetXY(x+4, y+16)
-			pdf.CellFormat(cellW-32, 6, "Team ID: "+it.TeamID, "", 0, "L", false, 0, "")
-			pdf.SetXY(x+4, y+23)
-			pdf.CellFormat(cellW-32, 6, "Account: "+it.User, "", 0, "L", false, 0, "")
+			pdf.SetFont(fontFam, "B", 11)
+			pdf.SetXY(x+4, y+13)
+			pdf.CellFormat(cellW-32, 6, safeText(it.TeamName), "", 0, "L", false, 0, "")
+
+			pdf.SetFont(fontFam, "", 9)
+			pdf.SetXY(x+4, y+20)
+			orgLine := it.OrgName
+			if it.ClassName != "" {
+				orgLine = orgLine + " / " + it.ClassName
+			}
+			pdf.CellFormat(cellW-32, 5, safeText(orgLine), "", 0, "L", false, 0, "")
+			pdf.SetXY(x+4, y+26)
+			pdf.CellFormat(cellW-32, 5, safeText("账号: "+it.User+" ("+it.TeamID+")"), "", 0, "L", false, 0, "")
 
 			setCode := s.Signer.Generate(scan.TypeSeat, contestID, it.SeatID)
 			if qrBytes, qerr := scan.RenderQRPNG(setCode, 180); qerr == nil {
@@ -483,6 +505,56 @@ func (s *Service) RenderMaterialsPDF(contestID, kind string, spec StickerGridSpe
 				pdf.RegisterImageOptionsReader(imgName, opt, bytes.NewReader(qrBytes))
 				qrSize := math.Min(24, cellH-6)
 				pdf.ImageOptions(imgName, x+cellW-qrSize-3, y+3, qrSize, qrSize, false, opt, 0, "")
+			}
+		}
+
+	case "badges":
+		// 2x4 A4 Contestant Badges with TEM QR code
+		cols, rowsPer := 2, 4
+		marginX, marginY, gapX, gapY := 10.0, 12.0, 6.0, 6.0
+		cellW := (210.0 - 2*marginX - gapX) / float64(cols)
+		cellH := (297.0 - 2*marginY - 3*gapY) / float64(rowsPer)
+		perPage := cols * rowsPer
+		for idx, it := range items {
+			pos := idx % perPage
+			if pos == 0 {
+				pdf.AddPage()
+			}
+			r := pos / cols
+			c := pos % cols
+			x := marginX + float64(c)*(cellW+gapX)
+			y := marginY + float64(r)*(cellH+gapY)
+
+			pdf.SetDrawColor(37, 99, 235)
+			pdf.SetLineWidth(0.6)
+			pdf.Rect(x, y, cellW, cellH, "D")
+			pdf.SetFillColor(30, 58, 138)
+			pdf.Rect(x, y, cellW, 13, "F")
+
+			pdf.SetTextColor(255, 255, 255)
+			pdf.SetFont(fontFam, "B", 10)
+			pdf.SetXY(x+4, y+3)
+			pdf.CellFormat(cellW-8, 7, safeText(contestName+" · 参赛证"), "", 0, "C", false, 0, "")
+
+			pdf.SetTextColor(15, 23, 42)
+			pdf.SetFont(fontFam, "B", 16)
+			pdf.SetXY(x+4, y+16)
+			pdf.CellFormat(cellW-34, 8, safeText(it.TeamName), "", 0, "L", false, 0, "")
+
+			pdf.SetFont(fontFam, "", 10)
+			pdf.SetXY(x+4, y+26)
+			pdf.CellFormat(cellW-34, 6, safeText("单位: "+it.OrgName), "", 0, "L", false, 0, "")
+			pdf.SetXY(x+4, y+33)
+			pdf.CellFormat(cellW-34, 6, safeText("机位: "+it.RoomName+" "+it.SeatCode), "", 0, "L", false, 0, "")
+			pdf.SetXY(x+4, y+40)
+			pdf.CellFormat(cellW-34, 6, safeText("编号: "+it.TeamID+"  账号: "+it.User), "", 0, "L", false, 0, "")
+
+			temCode := s.Signer.Generate(scan.TypeTeamBadge, contestID, it.TeamID)
+			if qrBytes, qerr := scan.RenderQRPNG(temCode, 180); qerr == nil {
+				imgName := fmt.Sprintf("qr_tem_%d", idx)
+				opt := gofpdf.ImageOptions{ImageType: "PNG", ReadDpi: true}
+				pdf.RegisterImageOptionsReader(imgName, opt, bytes.NewReader(qrBytes))
+				pdf.ImageOptions(imgName, x+cellW-29, y+17, 26, 26, false, opt, 0, "")
 			}
 		}
 
@@ -499,44 +571,48 @@ func (s *Service) RenderMaterialsPDF(contestID, kind string, spec StickerGridSpe
 			pdf.Rect(12, y, 186, 30, "D")
 			pdf.SetDashPattern([]float64{}, 0)
 
-			pdf.SetFont("Courier", "B", 14)
+			pdf.SetFont(fontFam, "B", 13)
 			pdf.SetXY(16, y+5)
-			pdf.CellFormat(178, 8, fmt.Sprintf("SEAT: %-12s   USER: %-14s   PASS: %s", it.SeatCode, it.User, it.Pass), "", 0, "L", false, 0, "")
-			pdf.SetFont("Helvetica", "", 10)
+			pdf.CellFormat(178, 8, safeText(fmt.Sprintf("机位: %s (%s)   账号: %s   密码: %s", it.SeatCode, it.RoomName, it.User, it.Pass)), "", 0, "L", false, 0, "")
+			pdf.SetFont(fontFam, "", 10)
 			pdf.SetXY(16, y+16)
-			pdf.CellFormat(178, 6, fmt.Sprintf("Contest: %s | TeamID: %s", contestID, it.TeamID), "", 0, "L", false, 0, "")
+			pdf.CellFormat(178, 6, safeText(fmt.Sprintf("赛事: %s | 队伍: %s | 单位: %s", contestName, it.TeamName, it.OrgName)), "", 0, "L", false, 0, "")
 		}
 
 	default: // "signin" or "roster"
 		perPage := 24
+		sheetTitle := "应急签到表"
+		if kind == "roster" {
+			sheetTitle = "分机房参赛名单"
+		}
 		for idx, it := range items {
 			pos := idx % perPage
 			if pos == 0 {
 				pdf.AddPage()
-				pdf.SetFont("Helvetica", "B", 13)
+				pdf.SetFont(fontFam, "B", 13)
 				pdf.SetXY(12, 10)
-				pdf.CellFormat(186, 8, fmt.Sprintf("XCPC Contest %s - Official Sheet (%s)", contestID, kind), "", 0, "C", false, 0, "")
-				pdf.SetFont("Courier", "B", 10)
+				pdf.CellFormat(186, 8, safeText(fmt.Sprintf("%s — %s", contestName, sheetTitle)), "", 0, "C", false, 0, "")
+				pdf.SetFont(fontFam, "B", 10)
 				pdf.SetXY(12, 20)
-				pdf.CellFormat(36, 8, "SEAT", "1", 0, "C", false, 0, "")
-				pdf.CellFormat(50, 8, "TEAM ID", "1", 0, "C", false, 0, "")
-				pdf.CellFormat(45, 8, "ACCOUNT", "1", 0, "C", false, 0, "")
-				pdf.CellFormat(55, 8, "SIGNATURE / NOTE", "1", 0, "C", false, 0, "")
+				pdf.CellFormat(32, 8, safeText("机位"), "1", 0, "C", false, 0, "")
+				pdf.CellFormat(56, 8, safeText("队伍名称"), "1", 0, "C", false, 0, "")
+				pdf.CellFormat(48, 8, safeText("学校 / 单位"), "1", 0, "C", false, 0, "")
+				pdf.CellFormat(50, 8, safeText("签到签字 / 备注"), "1", 0, "C", false, 0, "")
 			}
 			y := 28.0 + float64(pos)*10.5
-			pdf.SetFont("Courier", "", 9)
+			pdf.SetFont(fontFam, "", 9)
 			pdf.SetXY(12, y)
-			pdf.CellFormat(36, 10.5, it.SeatCode, "1", 0, "C", false, 0, "")
-			pdf.CellFormat(50, 10.5, it.TeamID, "1", 0, "C", false, 0, "")
-			pdf.CellFormat(45, 10.5, it.User, "1", 0, "C", false, 0, "")
-			pdf.CellFormat(55, 10.5, "", "1", 0, "C", false, 0, "")
+			pdf.CellFormat(32, 10.5, safeText(it.SeatCode), "1", 0, "C", false, 0, "")
+			pdf.CellFormat(56, 10.5, safeText(it.TeamName), "1", 0, "L", false, 0, "")
+			pdf.CellFormat(48, 10.5, safeText(it.OrgName), "1", 0, "L", false, 0, "")
+			pdf.CellFormat(50, 10.5, "", "1", 0, "C", false, 0, "")
 		}
 	}
 
 	if pdf.PageCount() == 0 {
 		pdf.AddPage()
-		pdf.SetFont("Helvetica", "", 12)
-		pdf.Text(20, 30, "No teams registered yet.")
+		pdf.SetFont(fontFam, "", 12)
+		pdf.Text(20, 30, safeText("暂无已报名参赛队伍。"))
 	}
 
 	var buf bytes.Buffer

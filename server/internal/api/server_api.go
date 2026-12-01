@@ -141,6 +141,8 @@ func (s *Server) RegisterAllRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/contests/{cid}/seats/hot-swap", s.requireScopedStaff("rooms", s.handleHotSwapSeat))
 	mux.HandleFunc("GET /api/v1/contests/{cid}/seats/locate", s.handleLocateSeat)
 	mux.HandleFunc("GET /api/v1/contests/{cid}/materials/{kind}", s.requireScopedStaff("rooms", s.handleRenderMaterialsPDF))
+	mux.HandleFunc("GET /api/v1/contests/{cid}/registration/seats", s.handleListRegistrationSeats)
+	mux.HandleFunc("POST /api/v1/contests/{cid}/registration/claim", s.handleClaimRegistrationSeat)
 
 	// 8. Balloon Receipt System (Signoff Modes, Start/Pause, Reprint, Template Editor) & Code Print System
 	mux.HandleFunc("GET /api/v1/contests/{cid}/balloons", s.handleListBalloons)
@@ -167,6 +169,9 @@ func (s *Server) RegisterAllRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/contests/{cid}/learning/tag", s.requireScopedStaff("proctor", s.handleTagLearningSamples))
 	mux.HandleFunc("GET /api/v1/contests/{cid}/proctor/alerts", s.requireScopedStaff("proctor", s.handleListAlerts))
 	mux.HandleFunc("POST /api/v1/contests/{cid}/proctor/alerts/{id}/status", s.requireScopedStaff("proctor", s.handleUpdateAlertStatus))
+	mux.HandleFunc("POST /api/v1/contests/{cid}/proctor/offline-flush", s.handleFlushOfflineAlerts)
+	mux.HandleFunc("GET /api/v1/contests/{cid}/network-policy", s.handleGetNetworkPolicy)
+	mux.HandleFunc("PUT /api/v1/contests/{cid}/network-policy", s.requireScopedStaff("proctor", s.handleSaveNetworkPolicy))
 	mux.HandleFunc("POST /api/v1/contests/{cid}/helpdesk", s.handleCreateTicket)
 	mux.HandleFunc("GET /api/v1/contests/{cid}/helpdesk", s.requireScopedStaff("proctor", s.handleListTickets))
 	mux.HandleFunc("POST /api/v1/contests/{cid}/helpdesk/{id}/resolve", s.requireScopedStaff("proctor", s.handleResolveTicket))
@@ -182,6 +187,7 @@ func (s *Server) RegisterAllRoutes(mux *http.ServeMux) {
 
 	// 12. Awards, Ceremony Slides, Certificates, Command Center 3-Domain BigScreen, Downloads & P2P CAS, Excel Export
 	mux.HandleFunc("POST /api/v1/contests/{cid}/awards/compute", s.requireScopedStaff("awards", s.handleComputeAwards))
+	mux.HandleFunc("PUT /api/v1/contests/{cid}/awards", s.requireScopedStaff("awards", s.handleSaveManualAwards))
 	mux.HandleFunc("GET /api/v1/contests/{cid}/ceremony/slides", s.handleGetCeremonySlides)
 	mux.HandleFunc("POST /api/v1/contests/{cid}/certificates/issue", s.requireScopedStaff("awards", s.handleIssueCertificates))
 	mux.HandleFunc("GET /api/v1/verify/certificate/{code}", s.handleVerifyCertificate)
@@ -473,6 +479,7 @@ func (s *Server) handleSetContestStage(w http.ResponseWriter, r *http.Request) {
 		_, _ = s.Store.DB.Exec(`UPDATE contests SET frozen_at=? WHERE id=?`, now, cid)
 	case "THAWED":
 		_, _ = s.Store.DB.Exec(`UPDATE contests SET thawed_at=?, finalized_at=? WHERE id=?`, now, now, cid)
+		s.CDS.ThawFrozenJudgements(cid)
 	case "ENDED_LOCKED":
 		_, _ = s.Store.DB.Exec(`UPDATE contests SET exam_stage='ENDED_LOCKED', ended_at=? WHERE id=?`, now, cid)
 	default:
@@ -490,6 +497,11 @@ func (s *Server) handleSetContestStage(w http.ResponseWriter, r *http.Request) {
 	cmdID, delivered := s.CtrlHub.DispatchCommand(cid, scope, "SET_EXAM_STAGE", map[string]string{
 		"contest_id": cid, "stage": req.Stage, "server_time": now,
 	}, "director")
+	if req.Stage == "SEAT_REGISTRATION" {
+		if snap, err := s.RoomSvc.ListRegistrationSeats(cid, req.RoomID); err == nil {
+			s.CtrlHub.DispatchCommand(cid, scope, "REGISTRATION_SEATS_UPDATED", snap, "director")
+		}
+	}
 
 	respondJSON(w, http.StatusOK, map[string]interface{}{"stage": req.Stage, "command_id": cmdID, "delivered_devices": delivered})
 }
@@ -612,6 +624,13 @@ func (s *Server) handleClientBootstrapConfig(w http.ResponseWriter, r *http.Requ
 		devQR = s.Signer.Generate(scan.TypeDevice, cid, clientID)
 	}
 
+	var regSeats interface{}
+	if stage == "SEAT_REGISTRATION" {
+		if snap, serr := s.RoomSvc.ListRegistrationSeats(cid, ""); serr == nil {
+			regSeats = snap
+		}
+	}
+
 	respondJSON(w, http.StatusOK, map[string]interface{}{
 		"offline_continuity_invariant": true, // Instructs client: NEVER lock or kick active student on server disconnect!
 		"server_time_ms":               s.NTP.Now().UnixMilli(),
@@ -622,10 +641,12 @@ func (s *Server) handleClientBootstrapConfig(w http.ResponseWriter, r *http.Requ
 			"banner_url": banner, "statement_pdf_url": stmt, "notice_markdown": notice,
 			"verify_fields": json.RawMessage(verifyRaw),
 		},
-		"seat_binding":     seatInfo,
-		"identity_warning": identityWarning,
-		"device_screen_qr": devQR,
-		"security_policy":  s.Proctor.GetRoomPolicyBundle(cid, roomID),
+		"seat_binding":       seatInfo,
+		"identity_warning":   identityWarning,
+		"device_screen_qr":   devQR,
+		"security_policy":    s.Proctor.GetRoomPolicyBundle(cid, roomID),
+		"network_policy":     s.Proctor.GetNetworkPolicy(cid, roomID),
+		"registration_seats": regSeats,
 	})
 }
 
@@ -1729,7 +1750,7 @@ func (s *Server) handleScanAction(w http.ResponseWriter, r *http.Request) {
 	case "mark_print_delivered":
 		_, _ = s.Store.DB.Exec(`UPDATE print_jobs SET status='DELIVERED', delivered_at=? WHERE id=?`, time.Now().Format(time.RFC3339), parsed.EntityID)
 	case "reprint_code":
-		_, _ = s.Store.DB.Exec(`UPDATE print_jobs SET reprint_count=reprint_count+1, status='QUEUED' WHERE id=?`, parsed.EntityID)
+		_, _ = s.LogiSvc.ReprintCodeJob(parsed.EntityID)
 	case "bind_seat":
 		seatID := req.Params["seat_id"]
 		var rid string
@@ -1777,6 +1798,106 @@ func (s *Server) handleComputeAwards(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respondJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSaveManualAwards(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	var req struct {
+		Awards []award.ManualAwardItem `json:"awards"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	res, err := s.AwardSvc.SaveManualAwards(cid, req.Awards)
+	if err != nil {
+		respondJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	respondJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleListRegistrationSeats(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	roomFilter := r.URL.Query().Get("room_id")
+	snap, err := s.RoomSvc.ListRegistrationSeats(cid, roomFilter)
+	if err != nil {
+		respondJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	respondJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleClaimRegistrationSeat(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	_, role := s.CDS.ResolveCaller(r)
+	var req struct {
+		SeatID    string `json:"seat_id"`
+		ClientID  string `json:"client_id"`
+		MachineFP string `json:"machine_fp"`
+		MAC       string `json:"mac"`
+		IP        string `json:"ip"`
+		Subnet    string `json:"subnet"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if req.IP == "" {
+		req.IP = strings.Split(r.RemoteAddr, ":")[0]
+	}
+	res, err := s.RoomSvc.ClaimSeatInRegistration(cid, req.SeatID, req.ClientID, req.MachineFP, req.MAC, req.IP, req.Subnet, cds.IsPrivilegedRole(role))
+	if err != nil {
+		respondJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	respondJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetNetworkPolicy(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	roomID := r.URL.Query().Get("room_id")
+	respondJSON(w, http.StatusOK, s.Proctor.GetNetworkPolicy(cid, roomID))
+}
+
+func (s *Server) handleSaveNetworkPolicy(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	user, _ := s.CDS.ResolveCaller(r)
+	var req proctor.NetworkPolicy
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	saved, delivered, err := s.Proctor.SaveAndBroadcastNetworkPolicy(cid, req.RoomID, req, user)
+	if err != nil {
+		respondJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]interface{}{
+		"policy":            saved,
+		"delivered_devices": delivered,
+	})
+}
+
+func (s *Server) handleFlushOfflineAlerts(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	var req struct {
+		ClientID string                     `json:"client_id"`
+		RoomID   string                     `json:"room_id"`
+		SeatCode string                     `json:"seat_code"`
+		TeamID   string                     `json:"team_id"`
+		Items    []proctor.OfflineEventItem `json:"items"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	accepted, err := s.Proctor.IngestOfflineAlertBatch(cid, req.ClientID, req.RoomID, req.SeatCode, req.TeamID, req.Items)
+	if err != nil {
+		respondJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]int{"accepted": accepted, "received": len(req.Items)})
 }
 
 func (s *Server) handleGetCeremonySlides(w http.ResponseWriter, r *http.Request) {

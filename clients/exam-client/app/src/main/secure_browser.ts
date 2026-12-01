@@ -3,6 +3,8 @@ import { URL } from 'node:url'
 export interface SecureBrowserConfig {
   serverBase: string
   allowedPrefixes: string[]
+  allowedDomains?: string[]
+  learningPassthrough?: boolean
   allowLocalFile?: boolean
   expectedOjUsername?: string
 }
@@ -13,10 +15,22 @@ export interface UrlDecision {
   normalizedUrl: string
 }
 
+function domainMatchesRule(host: string, rule: string): boolean {
+  const h = host.trim().toLowerCase()
+  const r = rule.trim().toLowerCase()
+  if (!h || !r) return false
+  if (r.startsWith('*.')) {
+    const suffix = r.slice(1)
+    return h === r.slice(2) || h.endsWith(suffix)
+  }
+  return h === r
+}
+
 /**
- * Evaluates whether a target URL is permitted under the contest path-level allowlist.
+ * Evaluates whether a target URL is permitted under the contest domain + path-level allowlist.
  * Blocks protocol escapes (devtools:, chrome:, javascript:, data:), host spoofing
  * (e.g. oj.edu.cn.evil.com), and path traversal outside allowed prefixes.
+ * Automatically allows HTTP(S)/WS(S) traffic when self-learning passthrough is active.
  */
 export function evaluateUrlAllowlist(rawUrl: string, config: SecureBrowserConfig): UrlDecision {
   const trimmed = (rawUrl || '').trim()
@@ -43,7 +57,17 @@ export function evaluateUrlAllowlist(rawUrl: string, config: SecureBrowserConfig
     return { allowed: false, reason: `blocked_protocol:${proto}`, normalizedUrl: parsed.href }
   }
 
-  // Always allow the contest hub origin itself
+  // Self-learning passthrough: never block normal HTTP/HTTPS traffic during baseline recording
+  if (config.learningPassthrough) {
+    return { allowed: true, reason: 'learning_passthrough', normalizedUrl: parsed.href }
+  }
+
+  // Always allow loopback and the contest hub origin itself
+  const h = parsed.hostname.toLowerCase()
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') {
+    return { allowed: true, reason: 'loopback_exempt', normalizedUrl: parsed.href }
+  }
+
   const candidates = [config.serverBase, ...config.allowedPrefixes].filter(Boolean)
   for (const prefix of candidates) {
     try {
@@ -53,7 +77,7 @@ export function evaluateUrlAllowlist(rawUrl: string, config: SecureBrowserConfig
         (rule.protocol === 'http:' && parsed.protocol === 'ws:') ||
         (rule.protocol === 'https:' && parsed.protocol === 'wss:')
       if (!sameScheme) continue
-      if (rule.hostname.toLowerCase() !== parsed.hostname.toLowerCase()) continue
+      if (rule.hostname.toLowerCase() !== h) continue
       if ((rule.port || defaultPort(rule.protocol)) !== (parsed.port || defaultPort(parsed.protocol))) continue
 
       // Normalize pathname (URL constructor already resolves /../ segments)
@@ -64,6 +88,12 @@ export function evaluateUrlAllowlist(rawUrl: string, config: SecureBrowserConfig
       }
     } catch {
       continue
+    }
+  }
+
+  for (const dom of config.allowedDomains || []) {
+    if (domainMatchesRule(h, dom)) {
+      return { allowed: true, reason: `matched_domain:${dom}`, normalizedUrl: parsed.href }
     }
   }
 

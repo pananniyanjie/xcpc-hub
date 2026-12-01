@@ -28,6 +28,7 @@ type PresClient struct {
 	FPS          int               `json:"fps"`
 	LastSnapshot string            `json:"last_snapshot,omitempty"`
 	Props        map[string]string `json:"props"`
+	PingDeltas   []int64           `json:"-"`
 	Conn         *websocket.Conn   `json:"-"`
 	SendCh       chan string       `json:"-"`
 }
@@ -152,7 +153,35 @@ func (h *Hub) readPump(c *PresClient) {
 		switch strings.ToLower(t) {
 		case "ping":
 			if clientTs, ok := msg["time"].(float64); ok {
-				delta := time.Now().UnixMilli() - int64(clientTs)
+				rawDelta := time.Now().UnixMilli() - int64(clientTs)
+				h.mu.Lock()
+				c.PingDeltas = append(c.PingDeltas, rawDelta)
+				if len(c.PingDeltas) > 5 {
+					c.PingDeltas = c.PingDeltas[len(c.PingDeltas)-5:]
+				}
+				// Outlier-filtered average when >= 3 samples exist (matches official CDS Client.java)
+				delta := rawDelta
+				if len(c.PingDeltas) >= 3 {
+					var sum, maxAbs int64
+					outlierIdx := 0
+					for i, d := range c.PingDeltas {
+						abs := d
+						if abs < 0 {
+							abs = -abs
+						}
+						if i == 0 || abs > maxAbs {
+							maxAbs = abs
+							outlierIdx = i
+						}
+					}
+					for i, d := range c.PingDeltas {
+						if i != outlierIdx {
+							sum += d
+						}
+					}
+					delta = sum / int64(len(c.PingDeltas)-1)
+				}
+				h.mu.Unlock()
 				resp, _ := json.Marshal(map[string]interface{}{
 					"type":       "ping",
 					"time_delta": delta,
@@ -245,10 +274,32 @@ func (h *Hub) writePump(c *PresClient) {
 func (h *Hub) SetProperties(uids []uint32, props map[string]string) int {
 	h.mu.Lock()
 	var targets []*PresClient
+	immediate := map[string]string{}
 	for k, v := range props {
 		if strings.HasPrefix(k, "default:") {
 			h.defProps[strings.TrimPrefix(k, "default:")] = v
+			continue
 		}
+		// Schedule timed properties: "time:+<ms>:<propKey>"
+		if strings.HasPrefix(k, "time:+") {
+			rest := strings.TrimPrefix(k, "time:+")
+			if sep := strings.Index(rest, ":"); sep > 0 {
+				if delayMs, err := strconv.ParseInt(rest[:sep], 10, 64); err == nil && delayMs >= 0 {
+					propKey := rest[sep+1:]
+					propVal := v
+					uidsCopy := append([]uint32(nil), uids...)
+					time.AfterFunc(time.Duration(delayMs)*time.Millisecond, func() {
+						h.SetProperties(uidsCopy, map[string]string{propKey: propVal})
+					})
+					continue
+				}
+			}
+		}
+		immediate[k] = v
+	}
+	if len(immediate) == 0 {
+		h.mu.Unlock()
+		return 0
 	}
 	if len(uids) == 0 {
 		for _, c := range h.clients {
@@ -264,16 +315,14 @@ func (h *Hub) SetProperties(uids []uint32, props map[string]string) int {
 		}
 	}
 	for _, c := range targets {
-		for k, v := range props {
-			if !strings.HasPrefix(k, "default:") {
-				c.Props[k] = v
-			}
+		for k, v := range immediate {
+			c.Props[k] = v
 		}
 	}
 	h.mu.Unlock()
 
 	for _, c := range targets {
-		h.sendPropsToClient(c, props)
+		h.sendPropsToClient(c, immediate)
 	}
 	return len(targets)
 }

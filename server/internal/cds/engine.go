@@ -158,6 +158,49 @@ func (e *Engine) IsContestFrozenForPublic(contestID string) bool {
 	return frozenAt.Valid && frozenAt.String != "" && (!thawedAt.Valid || thawedAt.String == "")
 }
 
+// ThawFrozenJudgements unfreezes all frozen judgements for a contest and appends fresh unmasked
+// judgement events to clics_events so already-connected public event-feed consumers receive them.
+func (e *Engine) ThawFrozenJudgements(contestID string) int {
+	rows, err := e.Store.DB.Query(`
+		SELECT id, submission_id, judgement_type_id, start_time, start_contest_time, end_time, end_contest_time
+		FROM judgements WHERE contest_id = ? AND is_frozen = 1
+		ORDER BY start_contest_time ASC, id ASC
+	`, contestID)
+	if err != nil {
+		return 0
+	}
+	type thawedRow struct {
+		id, subID, jtype, st, sct, et, ect string
+	}
+	var list []thawedRow
+	for rows.Next() {
+		var tr thawedRow
+		if rows.Scan(&tr.id, &tr.subID, &tr.jtype, &tr.st, &tr.sct, &tr.et, &tr.ect) == nil {
+			list = append(list, tr)
+		}
+	}
+	rows.Close()
+
+	_, _ = e.Store.DB.Exec(`UPDATE judgements SET is_frozen = 0 WHERE contest_id = ? AND is_frozen = 1`, contestID)
+	emitted := 0
+	for _, tr := range list {
+		idCopy := tr.id
+		payload := map[string]interface{}{
+			"id":                 tr.id,
+			"submission_id":      tr.subID,
+			"judgement_type_id":  tr.jtype,
+			"start_time":         tr.st,
+			"start_contest_time": tr.sct,
+			"end_time":           tr.et,
+			"end_contest_time":   tr.ect,
+		}
+		if _, err := e.AppendEvent(contestID, "judgements", &idCopy, payload, false); err == nil {
+			emitted++
+		}
+	}
+	return emitted
+}
+
 // BuildGraftedTeams outputs CLICS-compliant teams enriched with seat labels, room 3D coordinates, org mapping, and desktop HLS stream links.
 func (e *Engine) BuildGraftedTeams(contestID string, privileged bool) ([]map[string]interface{}, error) {
 	var mode string
@@ -290,6 +333,12 @@ type ScoreboardRow struct {
 }
 
 func (e *Engine) ComputeScoreboard(contestID string, privileged bool) (map[string]interface{}, error) {
+	return e.ComputeScoreboardWithMode(contestID, privileged, "standard")
+}
+
+// ComputeScoreboardWithMode computes standard, optimistic (all pending frozen solved),
+// or projected (pending frozen solved when historical problem AC rate >= 40%) standings.
+func (e *Engine) ComputeScoreboardWithMode(contestID string, privileged bool, mode string) (map[string]interface{}, error) {
 	var penaltyMin int
 	err := e.Store.DB.QueryRow(`SELECT penalty_minutes FROM contests WHERE id = ?`, contestID).Scan(&penaltyMin)
 	if err != nil {
@@ -388,6 +437,20 @@ func (e *Engine) ComputeScoreboard(contestID string, privileged bool) (map[strin
 		grid[tm.ID] = m
 	}
 
+	// Pre-compute visible problem AC rates for projected scoreboard mode
+	probVisibleTotal := make(map[string]int)
+	probVisibleAC := make(map[string]int)
+	if mode == "projected" {
+		for _, s := range subs {
+			if s.Verdict != "" && !(hideFrozen && s.IsFrozen) && s.Verdict != "CE" {
+				probVisibleTotal[s.ProbID]++
+				if s.Verdict == "AC" {
+					probVisibleAC[s.ProbID]++
+				}
+			}
+		}
+	}
+
 	firstSolveSec := make(map[string]float64)
 	for _, s := range subs {
 		tmMap, ok := grid[s.TeamID]
@@ -399,6 +462,22 @@ func (e *Engine) ComputeScoreboard(contestID string, privileged bool) (map[strin
 			continue
 		}
 		if s.Verdict == "" || (hideFrozen && s.IsFrozen) {
+			if mode == "optimistic" {
+				sec := parseRelTimeSec(s.ContestTime)
+				cell.judged++
+				cell.solved = true
+				cell.solveMin = int(sec) / 60
+				cell.solveSec = sec
+				continue
+			}
+			if mode == "projected" && probVisibleTotal[s.ProbID] > 0 && float64(probVisibleAC[s.ProbID])/float64(probVisibleTotal[s.ProbID]) >= 0.4 {
+				sec := parseRelTimeSec(s.ContestTime)
+				cell.judged++
+				cell.solved = true
+				cell.solveMin = int(sec) / 60
+				cell.solveSec = sec
+				continue
+			}
 			cell.pending++
 			continue
 		}

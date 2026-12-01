@@ -14,6 +14,7 @@ import (
 
 	"github.com/jung-kurt/gofpdf"
 	"xcpc-hub/server/internal/cds"
+	"xcpc-hub/server/internal/pdfutil"
 	"xcpc-hub/server/internal/scan"
 	"xcpc-hub/server/internal/storage"
 )
@@ -126,12 +127,15 @@ func (s *Service) ComputeAndPersistAwards(contestID string, rule RuleSpec) ([]ma
 
 	orgWonCount := map[string]int{}
 	var tier1IDs, tier2IDs, tier3IDs, honIDs []string
-	var bestGirlTeamID string
+	var bestGirlTeamID, bestFreshmanTeamID string
 
 	for _, r := range eligible {
 		ti := tMap[r.TeamID]
 		if bestGirlTeamID == "" && ti.IsGirl {
 			bestGirlTeamID = r.TeamID
+		}
+		if bestFreshmanTeamID == "" && ti.IsFresh {
+			bestFreshmanTeamID = r.TeamID
 		}
 		orgKey := ti.OrgID
 		if orgKey == "" {
@@ -184,6 +188,44 @@ func (s *Service) ComputeAndPersistAwards(contestID string, rule RuleSpec) ([]ma
 		if bestGirlTeamID != "" {
 			generated = append(generated, awardRow{"group-winner-girls", "最佳女队奖", "GROUP_BEST", "DETAIL", 10, []string{bestGirlTeamID}})
 		}
+		if bestFreshmanTeamID != "" {
+			generated = append(generated, awardRow{"group-winner-freshman", "最佳新生队奖", "GROUP_BEST", "DETAIL", 11, []string{bestFreshmanTeamID}})
+		}
+		// First-to-solve (一血) awards per problem
+		fbOrder := 20
+		pRows, pErr := s.Store.DB.Query(`SELECT id, label FROM problems WHERE contest_id=? ORDER BY ordinal ASC, label ASC`, contestID)
+		if pErr == nil {
+			type pMeta struct{ id, label string }
+			var probs []pMeta
+			for pRows.Next() {
+				var pm pMeta
+				if pRows.Scan(&pm.id, &pm.label) == nil {
+					probs = append(probs, pm)
+				}
+			}
+			pRows.Close()
+			for _, pm := range probs {
+				var fbTeam string
+				_ = s.Store.DB.QueryRow(`
+					SELECT s.team_id FROM judgements j
+					JOIN submissions s ON s.contest_id=j.contest_id AND s.id=j.submission_id
+					JOIN teams t ON t.contest_id=s.contest_id AND t.id=s.team_id
+					WHERE j.contest_id=? AND s.problem_id=? AND j.judgement_type_id='AC' AND t.disqualified=0
+					ORDER BY length(s.contest_time) ASC, s.contest_time ASC LIMIT 1
+				`, contestID, pm.id).Scan(&fbTeam)
+				if fbTeam != "" {
+					generated = append(generated, awardRow{
+						ID:       "first-to-solve-" + pm.id,
+						Citation: fmt.Sprintf("最快解题奖 (%s 题一血)", pm.label),
+						Tier:     "FIRST_BLOOD",
+						Mode:     "DETAIL",
+						Order:    fbOrder,
+						TeamIDs:  []string{fbTeam},
+					})
+					fbOrder++
+				}
+			}
+		}
 		// Tenacity award: latest valid AC submission in the contest
 		var lastACTeam string
 		_ = s.Store.DB.QueryRow(`
@@ -191,10 +233,10 @@ func (s *Service) ComputeAndPersistAwards(contestID string, rule RuleSpec) ([]ma
 			JOIN submissions s ON s.contest_id=j.contest_id AND s.id=j.submission_id
 			JOIN teams t ON t.contest_id=s.contest_id AND t.id=s.team_id
 			WHERE j.contest_id=? AND j.judgement_type_id='AC' AND t.disqualified=0
-			ORDER BY s.contest_time DESC LIMIT 1
+			ORDER BY length(s.contest_time) DESC, s.contest_time DESC LIMIT 1
 		`, contestID).Scan(&lastACTeam)
 		if lastACTeam != "" {
-			generated = append(generated, awardRow{"honors-tenacity", "顽强拼搏奖", "TENACITY", "DETAIL", 11, []string{lastACTeam}})
+			generated = append(generated, awardRow{"honors-tenacity", "顽强拼搏奖", "TENACITY", "DETAIL", 90, []string{lastACTeam}})
 		}
 	}
 
@@ -315,10 +357,57 @@ func (s *Service) BuildCeremonySlides(contestID string, perSlide int) (map[strin
 	}, nil
 }
 
-// IssueCertificates generates verifiable AWD QR-coded PDF certificates for all award-winning teams.
+// ManualAwardItem allows organizers to manually fine-tune award team lists and persist back to CLICS /awards.
+type ManualAwardItem struct {
+	ID          string   `json:"id"`
+	Citation    string   `json:"citation"`
+	AwardTier   string   `json:"award_tier"`
+	DisplayMode string   `json:"display_mode"`
+	SortOrder   int      `json:"sort_order"`
+	TeamIDs     []string `json:"team_ids"`
+}
+
+func (s *Service) SaveManualAwards(contestID string, items []ManualAwardItem) ([]map[string]interface{}, error) {
+	_, _ = s.Store.DB.Exec(`DELETE FROM awards WHERE contest_id=?`, contestID)
+	var out []map[string]interface{}
+	for idx, a := range items {
+		if a.TeamIDs == nil {
+			a.TeamIDs = []string{}
+		}
+		if a.DisplayMode == "" {
+			a.DisplayMode = "DETAIL"
+		}
+		if a.SortOrder == 0 {
+			a.SortOrder = idx + 1
+		}
+		tidsJSON, _ := json.Marshal(a.TeamIDs)
+		_, _ = s.Store.DB.Exec(`
+			INSERT INTO awards (id, contest_id, citation, award_tier, display_mode, sort_order, team_ids_json)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`, a.ID, contestID, a.Citation, a.AwardTier, a.DisplayMode, a.SortOrder, string(tidsJSON))
+		aid := a.ID
+		payload := map[string]interface{}{
+			"id":           a.ID,
+			"citation":     a.Citation,
+			"award_tier":   a.AwardTier,
+			"display_mode": strings.ToLower(a.DisplayMode),
+			"team_ids":     a.TeamIDs,
+		}
+		if s.CDS != nil {
+			_, _ = s.CDS.AppendEvent(contestID, "awards", &aid, payload, false)
+		}
+		out = append(out, payload)
+	}
+	return out, nil
+}
+
+// IssueCertificates generates verifiable AWD QR-coded UTF-8 CJK PDF certificates for all award-winning teams.
 func (s *Service) IssueCertificates(contestID string) (int, error) {
 	var contestName string
 	_ = s.Store.DB.QueryRow(`SELECT name FROM contests WHERE id=?`, contestID).Scan(&contestName)
+	if contestName == "" {
+		contestName = contestID
+	}
 
 	rows, err := s.Store.DB.Query(`SELECT id, citation, team_ids_json FROM awards WHERE contest_id=? ORDER BY sort_order ASC`, contestID)
 	if err != nil {
@@ -352,18 +441,34 @@ func (s *Service) IssueCertificates(contestID string) (int, error) {
 			WHERE t.contest_id=? AND t.id=?
 		`, contestID, p.tid).Scan(&tname, &oname, &coach)
 
+		var memberNames []string
+		pRows, pErr := s.Store.DB.Query(`SELECT name FROM persons WHERE contest_id=? AND team_id=? AND role='contestant' ORDER BY id ASC`, contestID, p.tid)
+		if pErr == nil {
+			for pRows.Next() {
+				var pn string
+				if pRows.Scan(&pn) == nil && pn != "" {
+					memberNames = append(memberNames, pn)
+				}
+			}
+			pRows.Close()
+		}
+		membersText := strings.Join(memberNames, "、")
+		if membersText == "" {
+			membersText = tname
+		}
+
 		code := fmt.Sprintf("CERT-%s-%s", strings.ToUpper(contestID[maxInt(0, len(contestID)-4):]), strings.ToUpper(shortHex()))
 		scanCode := s.Signer.Generate(scan.TypeAwardCert, contestID, code)
 		pdfPath := filepath.Join(certDir, code+".pdf")
 
-		if pdfBytes, err := renderCertificatePDF(code, contestName, p.cit, p.tid, scanCode); err == nil {
+		if pdfBytes, err := renderCertificatePDF(code, contestName, p.cit, p.tid, tname, oname, membersText, coach, scanCode); err == nil {
 			_ = os.WriteFile(pdfPath, pdfBytes, 0644)
 		}
 
 		_, err := s.Store.DB.Exec(`
 			INSERT OR REPLACE INTO certificates (code, contest_id, award_id, team_id, citation, team_name, org_name, members_text, coach_name, scan_code, pdf_path, issued_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, code, contestID, p.aid, p.tid, p.cit, tname, oname, tname, coach, scanCode, pdfPath, now)
+		`, code, contestID, p.aid, p.tid, p.cit, tname, oname, membersText, coach, scanCode, pdfPath, now)
 		if err == nil {
 			issued++
 		}
@@ -371,9 +476,10 @@ func (s *Service) IssueCertificates(contestID string) (int, error) {
 	return issued, nil
 }
 
-func renderCertificatePDF(certCode, contestName, citation, teamID, scanCode string) ([]byte, error) {
+func renderCertificatePDF(certCode, contestName, citation, teamID, teamName, orgName, membersText, coachName, scanCode string) ([]byte, error) {
 	pdf := gofpdf.New("L", "mm", "A4", "")
 	pdf.AddPage()
+	fontFam, hasCJK := pdfutil.BindCJKFont(pdf)
 
 	pdf.SetDrawColor(180, 140, 50)
 	pdf.SetLineWidth(1.8)
@@ -381,23 +487,62 @@ func renderCertificatePDF(certCode, contestName, citation, teamID, scanCode stri
 	pdf.SetLineWidth(0.5)
 	pdf.Rect(14, 14, 269, 182, "D")
 
-	pdf.SetFont("Times", "B", 30)
-	pdf.SetXY(20, 32)
-	pdf.CellFormat(257, 16, "CERTIFICATE OF ACHIEVEMENT", "", 1, "C", false, 0, "")
+	pdf.SetTextColor(146, 64, 14)
+	pdf.SetFont(fontFam, "B", 30)
+	pdf.SetXY(20, 24)
+	if hasCJK {
+		pdf.CellFormat(257, 15, "获 奖 证 书", "", 1, "C", false, 0, "")
+	} else {
+		pdf.CellFormat(257, 15, "CERTIFICATE OF ACHIEVEMENT", "", 1, "C", false, 0, "")
+	}
 
-	pdf.SetFont("Helvetica", "", 14)
-	pdf.SetXY(20, 62)
-	pdf.CellFormat(257, 10, "Official XCPC Programming Contest Award Certificate", "", 1, "C", false, 0, "")
+	pdf.SetTextColor(30, 41, 59)
+	pdf.SetFont(fontFam, "B", 16)
+	pdf.SetXY(20, 46)
+	if hasCJK {
+		pdf.CellFormat(257, 10, contestName, "", 1, "C", false, 0, "")
+	} else {
+		pdf.CellFormat(257, 10, toASCII(contestName), "", 1, "C", false, 0, "")
+	}
 
-	pdf.SetFont("Courier", "B", 18)
+	pdf.SetTextColor(185, 28, 28)
+	pdf.SetFont(fontFam, "B", 26)
+	pdf.SetXY(20, 68)
+	if hasCJK {
+		pdf.CellFormat(257, 14, citation, "", 1, "C", false, 0, "")
+	} else {
+		pdf.CellFormat(257, 14, toASCII(citation), "", 1, "C", false, 0, "")
+	}
+
+	pdf.SetTextColor(15, 23, 42)
+	pdf.SetFont(fontFam, "B", 18)
 	pdf.SetXY(20, 92)
-	pdf.CellFormat(257, 12, fmt.Sprintf("TEAM ID: %s   |   AWARD ID: %s", teamID, toASCII(citation)), "", 1, "C", false, 0, "")
+	if hasCJK {
+		line := teamName
+		if orgName != "" {
+			line = orgName + " · " + teamName
+		}
+		pdf.CellFormat(257, 11, line, "", 1, "C", false, 0, "")
+	} else {
+		pdf.CellFormat(257, 11, fmt.Sprintf("TEAM: %s (%s)", toASCII(teamName), teamID), "", 1, "C", false, 0, "")
+	}
 
-	pdf.SetFont("Courier", "", 11)
-	pdf.SetXY(24, 162)
-	pdf.CellFormat(180, 8, "Certificate Serial: "+certCode, "", 1, "L", false, 0, "")
-	pdf.SetXY(24, 170)
-	pdf.CellFormat(180, 8, "Verify QR Payload: "+scanCode, "", 1, "L", false, 0, "")
+	pdf.SetFont(fontFam, "", 13)
+	pdf.SetXY(20, 110)
+	if hasCJK {
+		pdf.CellFormat(257, 9, "参赛队员: "+membersText, "", 1, "C", false, 0, "")
+		if coachName != "" {
+			pdf.SetXY(20, 121)
+			pdf.CellFormat(257, 9, "指导教师: "+coachName, "", 1, "C", false, 0, "")
+		}
+	}
+
+	pdf.SetTextColor(71, 85, 105)
+	pdf.SetFont(fontFam, "", 10)
+	pdf.SetXY(24, 160)
+	pdf.CellFormat(190, 7, "证书编号 / Serial: "+certCode, "", 1, "L", false, 0, "")
+	pdf.SetXY(24, 168)
+	pdf.CellFormat(190, 7, "防伪核验码 / Verify QR: "+scanCode, "", 1, "L", false, 0, "")
 
 	if qrBytes, err := scan.RenderQRPNG(scanCode, 220); err == nil {
 		opt := gofpdf.ImageOptions{ImageType: "PNG", ReadDpi: true}

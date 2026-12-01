@@ -13,7 +13,7 @@ ENV CGO_ENABLED=0
 RUN go build -ldflags="-s -w" -o /out/xcpc-hub ./cmd/xcpc-hub
 
 FROM alpine:3.20
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata font-noto-cjk
 ENV TZ=Asia/Shanghai
 WORKDIR /app
 COPY --from=server-builder /out/xcpc-hub /app/xcpc-hub

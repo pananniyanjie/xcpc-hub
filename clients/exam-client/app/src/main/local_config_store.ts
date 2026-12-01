@@ -2,6 +2,36 @@ import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
+export interface NetworkPolicy {
+  enforce_mode: 'disabled' | 'allowlist_enforce' | 'learning_passthrough'
+  allowed_domains: string[]
+  allowed_urls: string[]
+  allowed_cidrs: string[]
+  policy_version: number
+}
+
+export interface RegistrationSeatItem {
+  seat_id: string
+  seat_code: string
+  room_id: string
+  room_name: string
+  bound: boolean
+  device_id?: string
+  team_id?: string
+  team_name?: string
+  organization?: string
+  class_name?: string
+  members?: string[]
+}
+
+export interface RegistrationSeatsSnapshot {
+  contest_id: string
+  unbound: RegistrationSeatItem[]
+  bound: RegistrationSeatItem[]
+  total: number
+  bound_count: number
+}
+
 export interface BootstrapBundle {
   offline_continuity_invariant: boolean
   server_time_ms: number
@@ -38,6 +68,8 @@ export interface BootstrapBundle {
     room_id: string
     rules: Array<{ category: string; pattern: string; match_type: string; action: 'IGNORE' | 'WATCH' | 'BLOCK' }>
   }
+  network_policy?: NetworkPolicy
+  registration_seats?: RegistrationSeatsSnapshot
 }
 
 /**

@@ -154,8 +154,12 @@ func buildFullOpenAPISpec() map[string]interface{} {
 			"/api/v1/contests/{cid}/seats":             map[string]interface{}{"get": opDoc("Rooms", "查询赛事排座总表", false)},
 			"/api/v1/contests/{cid}/seats/auto-assign": map[string]interface{}{"post": opDoc("Rooms", "防作弊同校隔位自动排座", true)},
 			"/api/v1/contests/{cid}/seats/hot-swap":    map[string]interface{}{"post": opDoc("Rooms", "1 秒 8 路联动事务热换座", true)},
-			"/api/v1/contests/{cid}/seats/locate":      map[string]interface{}{"get": opDoc("Rooms", "按姓名/学号查询所属机房、座位与矢量坐标", false)},
-			"/api/v1/contests/{cid}/materials/{kind}":  map[string]interface{}{"get": opDoc("Rooms", "生成 A4 带码桌签/密码条/名单/签到表 PDF", true)},
+			"/api/v1/contests/{cid}/seats/locate":           map[string]interface{}{"get": opDoc("Rooms", "按姓名/学号查询所属机房、座位与矢量坐标", false)},
+			"/api/v1/contests/{cid}/materials/{kind}":       map[string]interface{}{"get": opDoc("Rooms", "生成 A4 带码桌签/参赛证/密码条/名单/签到表 UTF-8 中文 PDF", true)},
+			"/api/v1/contests/{cid}/registration/seats":     map[string]interface{}{"get": opDoc("Registration", "全屏登记模式：获取自然升序排列的未绑定/已绑定机位实时列表", false)},
+			"/api/v1/contests/{cid}/registration/claim":     map[string]interface{}{"post": opDoc("Registration", "全屏登记模式：后来者抢占绑定机位并自动释放原绑定机器", false)},
+			"/api/v1/contests/{cid}/network-policy":         map[string]interface{}{"get": opDoc("Proctor", "获取考场 UFW/WFP/VPN 网络白名单策略", false), "put": opDoc("Proctor", "更新考场网站/域名白名单并实时热推全场客户端", true)},
+			"/api/v1/contests/{cid}/proctor/offline-flush":  map[string]interface{}{"post": opDoc("Proctor", "考试端断网恢复后批量补传离线缓存违规事件", false)},
 
 			// Balloons & Code Print
 			"/api/v1/contests/{cid}/balloons":          map[string]interface{}{"get": opDoc("Logistics", "查询气球任务列表", false)},

@@ -17,6 +17,7 @@ import (
 	"xcpc-hub/server/internal/bus"
 	"xcpc-hub/server/internal/cds"
 	"xcpc-hub/server/internal/control"
+	"xcpc-hub/server/internal/pdfutil"
 	"xcpc-hub/server/internal/scan"
 	"xcpc-hub/server/internal/storage"
 )
@@ -359,7 +360,7 @@ func (s *Service) SubmitCodePrint(contestID, teamID, filename, language, sourceC
 	pdfRel := fmt.Sprintf("/api/v1/prints/%s/pdf", jobID)
 	pdfDisk := filepath.Join(pdfsDir, jobID+".pdf")
 
-	if pdfBytes, err := renderCodePrintPDF(jobID, seatCode, teamID, filename, language, scanCode, lines); err == nil {
+	if pdfBytes, err := renderCodePrintPDF(jobID, roomName, seatCode, teamID, teamName, filename, language, scanCode, lines); err == nil {
 		_ = os.WriteFile(pdfDisk, pdfBytes, 0644)
 	}
 
@@ -468,22 +469,80 @@ func (s *Service) SaveTeamSitePhoto(contestID, teamID, seatCode, tag, photograph
 	}, nil
 }
 
-func renderCodePrintPDF(jobID, seatCode, teamID, filename, language, scanCode string, lines []string) ([]byte, error) {
+// ReprintCodeJob increments reprint_count, marks the job QUEUED, and dispatches PRINT_CODE_PDF to the target room laser printer.
+func (s *Service) ReprintCodeJob(jobID string) (map[string]interface{}, error) {
+	_, err := s.Store.DB.Exec(`UPDATE print_jobs SET reprint_count = reprint_count + 1, status = 'QUEUED' WHERE id = ?`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	var cid, tid, rid, rname, scode, fn, lang, sc string
+	var pc, rc int
+	err = s.Store.DB.QueryRow(`
+		SELECT contest_id, team_id, room_id, room_name, seat_code, filename, language, page_count, reprint_count, scan_code
+		FROM print_jobs WHERE id = ?
+	`, jobID).Scan(&cid, &tid, &rid, &rname, &scode, &fn, &lang, &pc, &rc, &sc)
+	if err != nil {
+		return nil, errors.New("print job not found")
+	}
+	payload := map[string]interface{}{
+		"id":            jobID,
+		"contest_id":    cid,
+		"team_id":       tid,
+		"room_id":       rid,
+		"room_name":     rname,
+		"seat_code":     scode,
+		"filename":      fn,
+		"language":      lang,
+		"page_count":    pc,
+		"reprint_count": rc,
+		"is_reprint":    true,
+		"status":        "QUEUED",
+		"scan_code":     sc,
+		"pdf_url":       fmt.Sprintf("/api/v1/prints/%s/pdf", jobID),
+	}
+	if s.CtrlHub != nil {
+		scope := control.Scope{Type: "TYPE", Target: "code_printer"}
+		if rid != "" {
+			scope = control.Scope{Type: "ROOM", Target: rid}
+		}
+		s.CtrlHub.DispatchCommand(cid, scope, "PRINT_CODE_PDF", payload, "reprint_code")
+	}
+	return payload, nil
+}
+
+func renderCodePrintPDF(jobID, roomName, seatCode, teamID, teamName, filename, language, scanCode string, lines []string) ([]byte, error) {
 	pdf := gofpdf.New("P", "mm", "A4", "")
 	pdf.SetAutoPageBreak(true, 14)
 	pdf.AddPage()
+	fontFam, hasCJK := pdfutil.BindCJKFont(pdf)
 
 	// Big Cover Banner Header for fast runner delivery
 	pdf.SetFillColor(240, 244, 255)
-	pdf.Rect(10, 10, 190, 34, "FD")
-	pdf.SetFont("Courier", "B", 24)
+	pdf.Rect(10, 10, 190, 36, "FD")
+	pdf.SetTextColor(15, 23, 42)
+	pdf.SetFont(fontFam, "B", 22)
 	pdf.SetXY(14, 13)
-	pdf.CellFormat(140, 12, "SEAT: "+seatCode, "", 0, "L", false, 0, "")
-	pdf.SetFont("Helvetica", "", 10)
-	pdf.SetXY(14, 27)
-	pdf.CellFormat(140, 6, fmt.Sprintf("Job: %s | Team: %s | File: %s (%s)", jobID, teamID, filename, language), "", 0, "L", false, 0, "")
+	seatBanner := "SEAT: " + seatCode
+	if roomName != "" {
+		seatBanner = roomName + "  " + seatCode
+	}
+	if !hasCJK {
+		seatBanner = toASCIIPrintable(seatBanner)
+	}
+	pdf.CellFormat(148, 11, seatBanner, "", 0, "L", false, 0, "")
+	pdf.SetFont(fontFam, "", 10)
+	pdf.SetXY(14, 26)
+	teamHeader := fmt.Sprintf("队伍: %s (%s) | 文件: %s (%s)", teamName, teamID, filename, language)
+	if !hasCJK {
+		teamHeader = fmt.Sprintf("Job: %s | Team: %s | File: %s (%s)", jobID, teamID, filename, language)
+	}
+	pdf.CellFormat(148, 6, teamHeader, "", 0, "L", false, 0, "")
 	pdf.SetXY(14, 34)
-	pdf.CellFormat(140, 6, "Printed at: "+time.Now().Format("15:04:05")+" | Scan QR to confirm delivery or reprint", "", 0, "L", false, 0, "")
+	subHeader := "打印时间: " + time.Now().Format("15:04:05") + " | 扫码核销派送或卡纸一键重打"
+	if !hasCJK {
+		subHeader = "Printed at: " + time.Now().Format("15:04:05") + " | Scan QR to confirm delivery or reprint"
+	}
+	pdf.CellFormat(148, 6, subHeader, "", 0, "L", false, 0, "")
 
 	if qrBytes, err := scan.RenderQRPNG(scanCode, 180); err == nil {
 		opt := gofpdf.ImageOptions{ImageType: "PNG", ReadDpi: true}
@@ -491,21 +550,47 @@ func renderCodePrintPDF(jobID, seatCode, teamID, filename, language, scanCode st
 		pdf.ImageOptions("prt_qr", 168, 12, 29, 29, false, opt, 0, "")
 	}
 
-	pdf.SetXY(10, 50)
-	pdf.SetFont("Courier", "", 9)
-	for i, line := range lines {
-		safeLine := toASCIIPrintable(line)
-		if len(safeLine) > 96 {
-			safeLine = safeLine[:96] + "..."
+	pdf.SetXY(10, 52)
+	pdf.SetFont(fontFam, "", 9)
+	for i, rawLine := range lines {
+		line := strings.ReplaceAll(strings.TrimRight(rawLine, "\r"), "\t", "    ")
+		if !hasCJK {
+			line = toASCIIPrintable(line)
 		}
-		pdf.CellFormat(190, 4.5, fmt.Sprintf("%4d | %s", i+1, safeLine), "", 1, "L", false, 0, "")
+		trimmed := strings.TrimSpace(line)
+		// Syntax-aware color coding: comments green, preprocessor purple, keywords navy, normal slate
+		switch {
+		case strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "# "):
+			pdf.SetTextColor(21, 128, 61)
+		case strings.HasPrefix(trimmed, "#include") || strings.HasPrefix(trimmed, "#define") || strings.HasPrefix(trimmed, "import ") || strings.HasPrefix(trimmed, "package "):
+			pdf.SetTextColor(126, 34, 206)
+		case hasLeadingKeyword(trimmed):
+			pdf.SetTextColor(29, 78, 216)
+		default:
+			pdf.SetTextColor(15, 23, 42)
+		}
+		runes := []rune(line)
+		if len(runes) > 96 {
+			line = string(runes[:96]) + "..."
+		}
+		pdf.CellFormat(190, 4.6, fmt.Sprintf("%4d | %s", i+1, line), "", 1, "L", false, 0, "")
 	}
+	pdf.SetTextColor(15, 23, 42)
 
 	var buf bytes.Buffer
 	if err := pdf.Output(&buf); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func hasLeadingKeyword(trimmed string) bool {
+	for _, kw := range []string{"int ", "long ", "void ", "return ", "if ", "if(", "for ", "for(", "while ", "while(", "class ", "struct ", "def ", "public ", "using "} {
+		if strings.HasPrefix(trimmed, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func toASCIIPrintable(s string) string {

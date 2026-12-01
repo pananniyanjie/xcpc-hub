@@ -14,6 +14,9 @@ pub struct PreflightReport {
     pub ffmpeg_ready: bool,
     pub ntp_reachable: bool,
     pub ntp_offset_ms: i64,
+    pub vm_detected: bool,
+    pub proxy_configured: bool,
+    pub firewall_ready: bool,
     pub network_adapters: Vec<String>,
 }
 
@@ -83,6 +86,57 @@ fn detect_adapters() -> Vec<String> {
     vec!["loopback".to_string()]
 }
 
+fn detect_vm() -> bool {
+    if cfg!(target_os = "windows") {
+        if let Ok(out) = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "(Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).Model",
+            ])
+            .output()
+        {
+            let txt = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            for m in ["vmware", "virtualbox", "kvm", "qemu", "virtual machine"] {
+                if txt.contains(m) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn detect_proxy() -> bool {
+    if env::var("HTTP_PROXY").is_ok() || env::var("HTTPS_PROXY").is_ok() {
+        return true;
+    }
+    if cfg!(target_os = "windows") {
+        if let Ok(out) = Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+                "/v",
+                "ProxyEnable",
+            ])
+            .output()
+        {
+            return String::from_utf8_lossy(&out.stdout).contains("0x1");
+        }
+    }
+    false
+}
+
+fn detect_firewall_ready() -> bool {
+    if cfg!(target_os = "linux") {
+        return Command::new("ufw").arg("status").output().is_ok();
+    }
+    if cfg!(target_os = "windows") {
+        return Command::new("netsh").args(["advfirewall", "show", "allprofiles", "state"]).output().is_ok();
+    }
+    false
+}
+
 pub fn run_preflight(ntp_addr: &str) -> PreflightReport {
     let hostname = env::var("COMPUTERNAME")
         .or_else(|_| env::var("HOSTNAME"))
@@ -99,6 +153,9 @@ pub fn run_preflight(ntp_addr: &str) -> PreflightReport {
         ffmpeg_ready,
         ntp_reachable: ntp_res.is_some(),
         ntp_offset_ms: ntp_res.unwrap_or(0),
+        vm_detected: detect_vm(),
+        proxy_configured: detect_proxy(),
+        firewall_ready: detect_firewall_ready(),
         network_adapters: detect_adapters(),
     }
 }
@@ -118,7 +175,7 @@ fn main() {
         .map(|a| format!("\"{}\"", a))
         .collect();
     println!(
-        "{{\"hostname\":\"{}\",\"os_arch\":\"{}\",\"cpu_threads\":{},\"display_count\":{},\"ffmpeg_ready\":{},\"ntp_reachable\":{},\"ntp_offset_ms\":{},\"multi_monitor_warning\":{},\"network_adapters\":[{}]}}",
+        "{{\"hostname\":\"{}\",\"os_arch\":\"{}\",\"cpu_threads\":{},\"display_count\":{},\"ffmpeg_ready\":{},\"ntp_reachable\":{},\"ntp_offset_ms\":{},\"vm_detected\":{},\"proxy_configured\":{},\"firewall_ready\":{},\"multi_monitor_warning\":{},\"network_adapters\":[{}]}}",
         rep.hostname,
         rep.os_arch,
         rep.cpu_threads,
@@ -126,6 +183,9 @@ fn main() {
         rep.ffmpeg_ready,
         rep.ntp_reachable,
         rep.ntp_offset_ms,
+        rep.vm_detected,
+        rep.proxy_configured,
+        rep.firewall_ready,
         rep.display_count > 1,
         adapters_json.join(",")
     );

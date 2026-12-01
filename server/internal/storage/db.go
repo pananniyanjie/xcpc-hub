@@ -133,6 +133,15 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migrate stmt [%s]: %w", stmt[:minInt(len(stmt), 60)], err)
 		}
 	}
+	// Idempotent schema upgrades for existing databases
+	alterStmts := []string{
+		`ALTER TABLE policy_profiles ADD COLUMN network_enforce_mode TEXT NOT NULL DEFAULT 'MANDATORY'`,
+		`ALTER TABLE policy_profiles ADD COLUMN allowed_domains TEXT NOT NULL DEFAULT '["acm.creative3605.com"]'`,
+		`ALTER TABLE policy_profiles ADD COLUMN policy_version INTEGER NOT NULL DEFAULT 1`,
+	}
+	for _, alt := range alterStmts {
+		_, _ = s.DB.Exec(alt)
+	}
 	return nil
 }
 

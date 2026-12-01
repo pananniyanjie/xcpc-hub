@@ -1,12 +1,20 @@
 # Compiled artifacts and dependency directories
 /bin/
 **/node_modules/
+**/.pnpm-store/
+**/.npm/
+**/.yarn/
 **/target/
 **/dist/
 **/dist-electron/
 **/dist-renderer/
 **/build/
 **/coverage/
+**/.cache/
+**/.vite/
+**/.turbo/
+*.tsbuildinfo
+.eslintcache
 
 # Python caches and virtual environments
 **/__pycache__/
@@ -14,6 +22,10 @@
 *.egg-info/
 .venv/
 venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
 
 # Go test outputs
 *.test
@@ -24,22 +36,46 @@ coverage.out
 .env
 .env.*
 !.env.example
+config.yaml
+config.yml
+config.json
+**/config.local.*
+credentials.json
+**/credentials*.json
+secrets*.json
 **/data/
+**/uploads/
 *.db
 *.db-*
 *.sqlite
 *.sqlite3
 *.log
+logs/
 
 # Local keys and certificates
 *.pem
 *.key
 *.p12
 *.pfx
+*.jks
+*.keystore
+.npmrc
+.netrc
 
 # Editor and operating-system files
 .idea/
 .vscode/
+.fleet/
+*.swp
+*.swo
+*~
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Platform-specific build outputs
+*.exe
+*.dll
+*.so
+*.dylib
+*.dSYM/

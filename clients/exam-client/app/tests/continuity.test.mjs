@@ -15,6 +15,12 @@ const {
   checkAccountConsistency
 } = require('../dist-electron/main/secure_browser.js')
 const { signReleaseManifest, verifySignedUpdate } = require('../dist-electron/main/updater.js')
+const {
+  createRegistrationNavState,
+  getPageInfo,
+  handleRegistrationKey
+} = require('../dist-electron/main/registration_nav.js')
+const { evaluateProcessAgainstRules } = require('../dist-electron/main/runtime_monitor.js')
 
 test('Offline-First Exam Continuity Invariant: local cache survives server outage and never locks active student', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcpc-exam-test-'))
@@ -164,4 +170,78 @@ test('Signed Auto-Updater: verifies HMAC signature, anti-downgrade, and SHA-256 
   // Corrupted payload rejected
   const tamperedPayload = Buffer.from('xcpc-exam-client-v2.1.0-bundle-TAMPR')
   assert.equal(verifySignedUpdate(validManifest, tamperedPayload, '2.0.0', key).reason, 'payload_sha256_mismatch')
+})
+
+test('Fullscreen Seat Registration Navigation: vertical list Up/Down, Left/Right pagination, Tab switch & Space/Enter confirm', () => {
+  const unbound = Array.from({ length: 15 }, (_, i) => ({ seat_id: `s${i + 1}`, seat_code: `A-${i + 1}` }))
+  const bound = [{ seat_id: 'b1', seat_code: 'B-1' }]
+
+  let nav = createRegistrationNavState(12)
+  assert.equal(nav.activeTab, 'unbound')
+  assert.equal(nav.selectedIndex, 0)
+
+  // ArrowDown moves to next seat
+  let r = handleRegistrationKey('ArrowDown', nav, unbound, bound)
+  nav = r.state
+  assert.equal(nav.selectedIndex, 1)
+
+  // ArrowUp wraps back to 0 then to last item (14)
+  r = handleRegistrationKey('ArrowUp', nav, unbound, bound)
+  nav = r.state
+  assert.equal(nav.selectedIndex, 0)
+  r = handleRegistrationKey('ArrowUp', nav, unbound, bound)
+  nav = r.state
+  assert.equal(nav.selectedIndex, 14)
+  assert.equal(getPageInfo(unbound, nav).pageIndex, 1)
+
+  // ArrowLeft flips back to page 0
+  r = handleRegistrationKey('ArrowLeft', nav, unbound, bound)
+  nav = r.state
+  assert.equal(r.action, 'page')
+  assert.equal(nav.selectedIndex, 0)
+
+  // ArrowRight flips to page 1 (index 12)
+  r = handleRegistrationKey('ArrowRight', nav, unbound, bound)
+  nav = r.state
+  assert.equal(nav.selectedIndex, 12)
+
+  // Space confirms highlighted seat A-13
+  r = handleRegistrationKey(' ', nav, unbound, bound)
+  assert.equal(r.action, 'confirm')
+  assert.equal(r.confirmedItem.seat_code, 'A-13')
+
+  // Tab switches to bound tab and Enter confirms B-1
+  r = handleRegistrationKey('Tab', nav, unbound, bound)
+  nav = r.state
+  assert.equal(nav.activeTab, 'bound')
+  assert.equal(nav.selectedIndex, 0)
+  r = handleRegistrationKey('Enter', nav, unbound, bound)
+  assert.equal(r.action, 'confirm')
+  assert.equal(r.confirmedItem.seat_code, 'B-1')
+})
+
+test('Secure Browser Domain Allowlist & Self-Learning Passthrough + Runtime Process Monitor Rules', () => {
+  const cfg = {
+    serverBase: 'http://10.30.2.1:8080',
+    allowedPrefixes: ['https://acm.edu.cn/contest/2026'],
+    allowedDomains: ['*.cdn-oj.edu.cn', 'docs.cppreference.com'],
+    learningPassthrough: false
+  }
+  assert.equal(evaluateUrlAllowlist('https://static.cdn-oj.edu.cn/app.js', cfg).allowed, true)
+  assert.equal(evaluateUrlAllowlist('https://docs.cppreference.com/w/cpp', cfg).allowed, true)
+  assert.equal(evaluateUrlAllowlist('https://evil.com/leak', cfg).allowed, false)
+
+  // Self-learning passthrough allows normal HTTP/HTTPS traffic
+  assert.equal(evaluateUrlAllowlist('https://evil.com/leak', { ...cfg, learningPassthrough: true }).allowed, true)
+
+  // Runtime monitor evaluates IGNORE / WATCH / BLOCK
+  const rules = [
+    { category: 'PROCESS', pattern: 'code.exe', match_type: 'exact', action: 'IGNORE' },
+    { category: 'PROCESS', pattern: 'wechat', match_type: 'contains', action: 'BLOCK' },
+    { category: 'PROCESS', pattern: 'powershell', match_type: 'prefix', action: 'WATCH' }
+  ]
+  assert.equal(evaluateProcessAgainstRules('code.exe', rules)?.action, 'IGNORE')
+  assert.equal(evaluateProcessAgainstRules('WeChatAppEx.exe', rules)?.action, 'BLOCK')
+  assert.equal(evaluateProcessAgainstRules('powershell.exe', rules)?.action, 'WATCH')
+  assert.equal(evaluateProcessAgainstRules('notepad.exe', rules), null)
 })

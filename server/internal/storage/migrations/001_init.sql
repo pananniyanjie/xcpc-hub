@@ -287,6 +287,9 @@ CREATE TABLE IF NOT EXISTS policy_profiles (
     name TEXT NOT NULL,
     allowed_cidrs TEXT NOT NULL DEFAULT '["127.0.0.0/8","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"]',
     allowed_urls TEXT NOT NULL DEFAULT '["https://acm.creative3605.com/*"]',
+    network_enforce_mode TEXT NOT NULL DEFAULT 'MANDATORY', -- MANDATORY | AUDIT_ONLY | DISABLED
+    allowed_domains TEXT NOT NULL DEFAULT '["acm.creative3605.com"]',
+    policy_version INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL
 );
 

@@ -14,7 +14,7 @@ export class EdgeHLSRecorder {
     fs.mkdirSync(baseVideoDir, { recursive: true })
   }
 
-  public async start(fps = 5): Promise<{ hlsUrl: string; startedAtIso: string }> {
+  public async start(fps = 5, lanIp = '127.0.0.1'): Promise<{ hlsUrl: string; listenPort: number; startedAtIso: string }> {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
     this.sessionDir = path.join(this.baseVideoDir, stamp)
     fs.mkdirSync(this.sessionDir, { recursive: true })
@@ -50,11 +50,17 @@ export class EdgeHLSRecorder {
       this.ffmpegProc = null
     }
 
+    const host = (lanIp || '127.0.0.1').trim() || '127.0.0.1'
     const sessionName = path.basename(this.sessionDir)
     return {
-      hlsUrl: `http://127.0.0.1:${this.listenPort}/${sessionName}/live.m3u8`,
+      hlsUrl: `http://${host}:${this.listenPort}/${sessionName}/live.m3u8`,
+      listenPort: this.listenPort,
       startedAtIso: new Date(this.startedAtMs).toISOString()
     }
+  }
+
+  public getListenPort(): number {
+    return this.listenPort
   }
 
   public currentOffsetSec(): number {

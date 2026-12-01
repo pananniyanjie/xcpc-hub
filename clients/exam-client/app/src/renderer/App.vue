@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import QRCode from 'qrcode'
+import SeatRegistrationOverlay from './SeatRegistrationOverlay.vue'
 
 const state = ref<any>({
   client_id: 'pc_local',
+  primary_ip: '',
   current_stage: 'PRE_LOCKED',
   calibrated_now_ms: Date.now(),
   clock_offset_ms: 0,
+  ws_connected: false,
+  guard_status: { connected: false, enforced: false, learning: false, backend: 'none', policy_version: 0, blocked: 0 },
   self_learning_active: false,
   active_broadcast: null,
+  displaced_notice: '',
   bootstrap: null
 })
 
@@ -36,6 +41,13 @@ const roomName = computed(() => state.value.bootstrap?.seat_binding?.room_name |
 const teamName = computed(() => state.value.bootstrap?.seat_binding?.team_name || '等待分配参赛选手')
 const orgName = computed(() => state.value.bootstrap?.seat_binding?.organization || '')
 
+const firewallBadgeText = computed(() => {
+  const gs = state.value.guard_status
+  if (state.value.self_learning_active || gs?.learning) return '自学习放行中'
+  if (gs?.enforced) return `网络白名单已锁 v${gs.policy_version || 1}`
+  return '网络放行'
+})
+
 const countdownText = computed(() => {
   const st = state.value.bootstrap?.contest?.start_time
   const dur = (state.value.bootstrap?.contest?.duration_sec || 14400) * 1000
@@ -54,6 +66,28 @@ const countdownText = computed(() => {
 async function renderQR() {
   const payload = state.value.bootstrap?.device_screen_qr || `XCPC1:DEV:INIT:${state.value.client_id}:0000:00000000`
   qrDataUrl.value = await QRCode.toDataURL(payload, { width: 200, margin: 1 })
+}
+
+async function claimRegistrationSeat(seatId: string) {
+  try {
+    const res = await api?.claimRegistrationSeat(seatId)
+    if (res?.state) state.value = res.state
+    await renderQR()
+  } catch (e: any) {
+    statusMsg.value = e.message || '机位登记失败，请重试'
+  }
+}
+
+async function openContestBrowser() {
+  await api?.openContestBrowser()
+}
+
+async function dismissBroadcast() {
+  if (api) {
+    state.value = await api.dismissBroadcast()
+  } else {
+    state.value.active_broadcast = null
+  }
 }
 
 async function moveStage(nextStage: string, inputs?: Record<string, string>) {
@@ -99,7 +133,7 @@ async function submitSelfLearning() {
     const res = await api?.toggleSelfLearning(superPass.value)
     superPass.value = ''
     activeModal.value = null
-    statusMsg.value = res?.recording ? '已开启机房基线自学习录制' : `已结束录制并归并上传 ${res?.uploaded || 0} 条环境特征`
+    statusMsg.value = res?.recording ? '已开启机房基线自学习录制（已自动切为全放行抓包）' : `已结束录制并归并上传 ${res?.uploaded || 0} 条环境特征`
   } catch (e: any) {
     statusMsg.value = e.message || '超级密码校验失败'
   }
@@ -121,15 +155,52 @@ onMounted(async () => {
 </script>
 
 <template>
+  <!-- GLOBAL BROADCAST BANNER -->
+  <div
+    v-if="state.active_broadcast"
+    style="position:fixed;top:0;left:0;right:0;z-index:1200;background:#b45309;color:#fff;padding:10px 20px;display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #fbbf24;"
+  >
+    <div>
+      <strong>📢 {{ state.active_broadcast.title }}：</strong>
+      <span>{{ state.active_broadcast.content }}</span>
+    </div>
+    <button @click="dismissBroadcast" style="background:rgba(0,0,0,0.3);color:#fff;border:0;padding:4px 12px;border-radius:6px;cursor:pointer;">知道了</button>
+  </div>
+
+  <!-- FULLSCREEN SEAT REGISTRATION MODE -->
+  <SeatRegistrationOverlay
+    v-if="state.current_stage === 'SEAT_REGISTRATION'"
+    :contest-name="contestName"
+    :client-id="state.client_id"
+    :primary-ip="state.primary_ip"
+    :qr-data-url="qrDataUrl"
+    :seat-binding="state.bootstrap?.seat_binding"
+    :registration-seats="state.bootstrap?.registration_seats"
+    :displaced-notice="state.displaced_notice"
+    @claim="claimRegistrationSeat"
+    @open-learn="activeModal = 'learn'"
+  />
+
   <!-- RUNNING TOP DOCK BAR (Offline IDE Continuity Mode) -->
-  <div v-if="state.current_stage === 'RUNNING'" style="display:flex;align-items:center;justify-content:space-between;height:56px;padding:0 18px;background:linear-gradient(90deg,#0f172a,#1e293b);border-bottom:2px solid #3b82f6;">
-    <div style="display:flex;align-items:center;gap:14px;">
+  <div v-else-if="state.current_stage === 'RUNNING'" style="display:flex;align-items:center;justify-content:space-between;height:56px;padding:0 18px;background:linear-gradient(90deg,#0f172a,#1e293b);border-bottom:2px solid #3b82f6;">
+    <div style="display:flex;align-items:center;gap:12px;">
       <span style="background:#2563eb;padding:4px 10px;border-radius:6px;font-weight:800;font-size:16px;">{{ seatCode }}</span>
       <span style="font-weight:700;font-size:14px;">{{ teamName }}</span>
-      <span style="color:#94a3b8;font-size:12px;">{{ roomName }} · 本地容灾保护已启用</span>
+      <span style="color:#94a3b8;font-size:12px;">{{ roomName }}</span>
+      <span
+        :style="{
+          background: state.self_learning_active ? '#0284c7' : state.guard_status?.enforced ? '#15803d' : '#475569',
+          color: '#fff',
+          padding: '2px 8px',
+          borderRadius: '999px',
+          fontSize: '11px',
+          fontWeight: '700'
+        }"
+      >{{ firewallBadgeText }}</span>
     </div>
     <div style="font-family:monospace;font-size:22px;font-weight:800;color:#38bdf8;">剩余 {{ countdownText }}</div>
     <div style="display:flex;gap:8px;align-items:center;">
+      <button @click="openContestBrowser" style="background:#0284c7;color:#fff;border:0;padding:6px 12px;border-radius:6px;cursor:pointer;font-size:12px;">竞赛网页</button>
       <button @click="activeModal = 'qr'" style="background:#334155;color:#fff;border:0;padding:6px 12px;border-radius:6px;cursor:pointer;font-size:12px;">二维码(热换座)</button>
       <button @click="activeModal = 'pdf'" style="background:#0f766e;color:#fff;border:0;padding:6px 12px;border-radius:6px;cursor:pointer;font-size:12px;">电子题面 PDF</button>
       <button @click="activeModal = 'print'" style="background:#2563eb;color:#fff;border:0;padding:6px 12px;border-radius:6px;cursor:pointer;font-size:12px;">代码打印</button>
@@ -144,7 +215,9 @@ onMounted(async () => {
   <div v-else style="height:100vh;display:flex;flex-direction:column;justify-content:space-between;padding:36px 48px;box-sizing:border-box;background:radial-gradient(circle at top,#1e293b,#090d16);">
     <header style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #334155;padding-bottom:18px;">
       <div>
-        <div style="color:#38bdf8;font-size:13px;font-weight:700;letter-spacing:1px;">XCPC 数字化竞赛协同终端 · NTP 偏移 {{ state.clock_offset_ms }}ms</div>
+        <div style="color:#38bdf8;font-size:13px;font-weight:700;letter-spacing:1px;">
+          XCPC 数字化竞赛协同终端 · NTP 偏移 {{ state.clock_offset_ms }}ms · {{ state.ws_connected ? 'WSS 已连接' : '离线容灾模式' }} · {{ firewallBadgeText }}
+        </div>
         <h1 style="margin:6px 0 0;font-size:28px;">{{ contestName }}</h1>
       </div>
       <div style="text-align:right;">
@@ -219,13 +292,13 @@ onMounted(async () => {
     </main>
 
     <footer style="display:flex;justify-content:space-between;color:#64748b;font-size:12px;">
-      <span>设备标识：{{ state.client_id }}</span>
+      <span>设备标识：{{ state.client_id }} ({{ state.primary_ip || 'LAN' }})</span>
       <span>{{ statusMsg || '离线防中断容灾保护已就绪：中心网络波动绝不中断答题' }}</span>
     </footer>
   </div>
 
   <!-- MODAL OVERLAYS (QR / PDF Statement / Code Print / Helpdesk / SuperPass Self-Learning) -->
-  <div v-if="activeModal" style="position:fixed;inset:0;background:rgba(2,6,23,0.82);display:flex;align-items:center;justify-content:center;z-index:999;">
+  <div v-if="activeModal" style="position:fixed;inset:0;background:rgba(2,6,23,0.82);display:flex;align-items:center;justify-content:center;z-index:1100;">
     <div style="background:#1e293b;border:1px solid #475569;border-radius:14px;padding:24px;width:520px;max-width:92vw;">
       <div v-if="activeModal === 'qr'" style="text-align:center;">
         <h3>机位动态二维码（扫码快速热换座）</h3>

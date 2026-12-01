@@ -67,8 +67,8 @@ func (e *Engine) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/contests/{cid}/awards", e.handleAwards)
 	mux.HandleFunc("GET /api/contests/{cid}/awards/{id}", e.handleAwardByID)
 	mux.HandleFunc("GET /api/contests/{cid}/scoreboard", e.handleScoreboard)
-	mux.HandleFunc("GET /api/contests/{cid}/optimisticScoreboard", e.handleScoreboard)
-	mux.HandleFunc("GET /api/contests/{cid}/projectedScoreboard", e.handleScoreboard)
+	mux.HandleFunc("GET /api/contests/{cid}/optimisticScoreboard", e.handleOptimisticScoreboard)
+	mux.HandleFunc("GET /api/contests/{cid}/projectedScoreboard", e.handleProjectedScoreboard)
 	mux.HandleFunc("GET /api/contests/{cid}/event-feed", e.handleEventFeed)
 }
 
@@ -581,6 +581,26 @@ func (e *Engine) handleAwardByID(w http.ResponseWriter, r *http.Request) {
 func (e *Engine) handleScoreboard(w http.ResponseWriter, r *http.Request) {
 	_, role := e.ResolveCaller(r)
 	sb, err := e.ComputeScoreboard(r.PathValue("cid"), IsPrivilegedRole(role))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, sb)
+}
+
+func (e *Engine) handleOptimisticScoreboard(w http.ResponseWriter, r *http.Request) {
+	_, role := e.ResolveCaller(r)
+	sb, err := e.ComputeScoreboardWithMode(r.PathValue("cid"), IsPrivilegedRole(role), "optimistic")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, sb)
+}
+
+func (e *Engine) handleProjectedScoreboard(w http.ResponseWriter, r *http.Request) {
+	_, role := e.ResolveCaller(r)
+	sb, err := e.ComputeScoreboardWithMode(r.PathValue("cid"), IsPrivilegedRole(role), "projected")
 	if err != nil {
 		http.NotFound(w, r)
 		return
