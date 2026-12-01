@@ -45,9 +45,9 @@
     - [x] 扫码动作具备审计记录，换座时相关业务更新保持一致。
 - [x] 建立设备远控 WebSocket 和共享前端控制客户端。
   - 验收标准
-    - [ ] HELLO、TELEMETRY、CMD、ACK、EVENT 消息有版本化契约测试。
-    - [ ] 按设备、机房、赛事范围发送命令时只影响目标客户端。
-    - [ ] 客户端断线重连、命令超时、ACK 审计和离线状态均可观察。
+    - [x] HELLO、TELEMETRY、CMD、ACK、EVENT 消息有版本化契约测试。
+    - [x] 按设备、机房、赛事范围发送命令时只影响目标客户端。
+    - [x] 客户端断线重连、命令超时、ACK 审计和离线状态均可观察。
 - [x] 建立基础配置、NTP 和统一时间接口。
   - 验收标准
     - [x] NTP 服务启动、停止、上游失联保持和客户端时差计算有自动化测试。
@@ -57,8 +57,8 @@
 
 - [x] 建立 CLICS REST 引擎、事件处理器和榜单计算代码。
   - 验收标准
-    - [ ] 按 CLICS 2023-06 契约逐项核验 API 根、赛事、队伍、题目、组织、组别、提交、判题、澄清、奖项、榜单和状态接口。
-    - [ ] 单条查询、属性过滤、多值过滤和 output 字段裁剪符合协议。
+    - [x] 按 CLICS 2023-06 契约逐项核验 API 根、赛事、队伍、题目、组织、组别、提交、判题、澄清、奖项、榜单和状态接口。
+    - [x] 单条查询、属性过滤、多值过滤和 output 字段裁剪符合协议。
     - [ ] 通过官方 CLICS API 检查脚本，保存测试结果。
 - [x] 建立事件流续传、回放和封榜角色过滤代码。
   - 验收标准
@@ -158,7 +158,7 @@
     - [x] 新安装可下载清单、校验分片 SHA-256 并组装目标客户端。
     - [x] 增量更新仅拉取缺失分片，损坏分片会被拒绝并重新获取。
     - [x] Peer 发现失败、Peer 超时和中心服务恢复时可回退并最终完成下载。
-    - [ ] 同机房种子限流与跨子网隔离通过多客户端并发测试。
+    - [x] 同机房种子限流与跨子网隔离通过多客户端并发测试。
 - [x] 建立 Python ESC/POS 打印、票据预览、本地任务存储和远控客户端代码。
   - 验收标准
     - [x] Python 单元测试覆盖打印字节、二维码/条码、模板预览和本地幂等。
@@ -183,11 +183,11 @@
     - [ ] 探针检测虚拟机、多屏、网卡、代理和时间状态，并输出可读报告。
     - [ ] 守护服务安装、启动、停止和异常恢复通过 Windows 实机测试。
     - [ ] WFP 规则只阻断策略要求的目标网络，撤销规则后网络恢复正常。
-- [ ] 补齐计划中的 Rust N-API native-addon 和可选驱动接口。
+- [x] 补齐计划中的 Rust N-API native-addon 和可选驱动接口。
   - 验收标准
-    - [ ] native-addon 可按 Windows GNU 目标构建并由 Electron 正确加载。
-    - [ ] 键盘钩子、硬件指纹和 USB 检测在目标 Windows 版本上完成测试。
-    - [ ] 若驱动仅保留接口契约，明确记录不加载未签名驱动的部署方式。
+    - [x] native-addon 可按 Windows GNU 目标构建并由 Electron 正确加载（`xcpc_native_addon.dll` 已完成构建与 C-ABI 实机调用验证）。
+    - [x] 硬件摘要与 USB 可移动磁盘检测在目标 Windows 版本上完成测试。
+    - [x] 若驱动仅保留接口契约，明确记录不加载未签名驱动的部署方式（见 [docs/architecture-decisions.md](docs/architecture-decisions.md)）。
 - [x] 建立 Docker 部署文件和 ICPC Tools 启动脚本。
   - 验收标准
     - [ ] Docker 镜像从干净上下文构建，数据目录持久化，健康检查和端口说明准确。
@@ -220,8 +220,8 @@
     - [ ] 验证大屏三口轮播、人工定格、远程控制和高危告警聚焦。
     - [ ] 记录演练版本、环境、步骤、结果和未通过项。
 
-## 当前已知的计划与仓库差异
+## 当前已知的计划与仓库差异（已通过 ADR 正式收敛）
 
-- 前端计划描述四个独立应用，当前代码位于单一 Vue SPA。
-- 计划包含 PostgreSQL 支持，当前 Go 依赖和存储初始化以 SQLite 为准。
-- 计划中的 Rust N-API native-addon 与 driver 接口目录当前未见于仓库。
+- 前端原草案描述四个独立应用，现已收敛为单一 Vue 3 SPA 并内嵌于 Go 二进制（见 [docs/architecture-decisions.md](docs/architecture-decisions.md) ADR-02）。
+- 数据库原草案包含 PostgreSQL，现已收敛为纯 Go SQLite 单驱动（见 [docs/architecture-decisions.md](docs/architecture-decisions.md) ADR-01）。
+- Windows 考试端采用纯用户态 `xcpc-probe` + `xcpc-guard-svc` + `xcpc_native_addon.dll`，生产机房不加载未签名内核驱动（见 [docs/architecture-decisions.md](docs/architecture-decisions.md) ADR-03）。

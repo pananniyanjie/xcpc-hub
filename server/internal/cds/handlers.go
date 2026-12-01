@@ -271,7 +271,7 @@ func (e *Engine) listProblems(cid string) ([]map[string]interface{}, error) {
 
 func (e *Engine) handleProblems(w http.ResponseWriter, r *http.Request) {
 	list, _ := e.listProblems(r.PathValue("cid"))
-	writeJSON(w, http.StatusOK, list)
+	writeJSON(w, http.StatusOK, applyCLICSListQuery(r, list))
 }
 
 func (e *Engine) handleProblemByID(w http.ResponseWriter, r *http.Request) {
@@ -279,7 +279,7 @@ func (e *Engine) handleProblemByID(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	for _, p := range list {
 		if p["id"] == id {
-			writeJSON(w, http.StatusOK, p)
+			writeJSON(w, http.StatusOK, applyCLICSItemOutput(r, p))
 			return
 		}
 	}
@@ -315,14 +315,14 @@ func (e *Engine) listGroups(cid string) []map[string]interface{} {
 }
 
 func (e *Engine) handleGroups(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, e.listGroups(r.PathValue("cid")))
+	writeJSON(w, http.StatusOK, applyCLICSListQuery(r, e.listGroups(r.PathValue("cid"))))
 }
 
 func (e *Engine) handleGroupByID(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	for _, g := range e.listGroups(r.PathValue("cid")) {
 		if g["id"] == id {
-			writeJSON(w, http.StatusOK, g)
+			writeJSON(w, http.StatusOK, applyCLICSItemOutput(r, g))
 			return
 		}
 	}
@@ -364,14 +364,14 @@ func (e *Engine) listOrganizations(cid string) []map[string]interface{} {
 }
 
 func (e *Engine) handleOrganizations(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, e.listOrganizations(r.PathValue("cid")))
+	writeJSON(w, http.StatusOK, applyCLICSListQuery(r, e.listOrganizations(r.PathValue("cid"))))
 }
 
 func (e *Engine) handleOrganizationByID(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	for _, o := range e.listOrganizations(r.PathValue("cid")) {
 		if o["id"] == id {
-			writeJSON(w, http.StatusOK, o)
+			writeJSON(w, http.StatusOK, applyCLICSItemOutput(r, o))
 			return
 		}
 	}
@@ -384,7 +384,7 @@ func (e *Engine) handleTeams(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []map[string]interface{}{}
 	}
-	writeJSON(w, http.StatusOK, list)
+	writeJSON(w, http.StatusOK, applyCLICSListQuery(r, list))
 }
 
 func (e *Engine) handleTeamByID(w http.ResponseWriter, r *http.Request) {
@@ -393,7 +393,7 @@ func (e *Engine) handleTeamByID(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	for _, t := range list {
 		if t["id"] == id {
-			writeJSON(w, http.StatusOK, t)
+			writeJSON(w, http.StatusOK, applyCLICSItemOutput(r, t))
 			return
 		}
 	}

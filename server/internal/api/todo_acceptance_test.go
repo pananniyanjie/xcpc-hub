@@ -316,4 +316,86 @@ func TestCLICSReplayAndContractVerification(t *testing.T) {
 	if len(sb.Rows) != 2 || sb.Rows[0].TeamID != "t1" || sb.Rows[0].Score.NumSolved != 1 || sb.Rows[1].Score.NumSolved != 1 {
 		t.Fatalf("unexpected replayed scoreboard: %+v", sb.Rows)
 	}
+
+	// Verify CLICS multi-value ids + output field projection over HTTP
+	recProj := httptest.NewRecorder()
+	mux.ServeHTTP(recProj, httptest.NewRequest("GET", "/api/contests/"+cid+"/teams?ids=t1&output=id,name", nil))
+	if recProj.Code != http.StatusOK || !strings.Contains(recProj.Body.String(), `"Alpha"`) || strings.Contains(recProj.Body.String(), `"Beta"`) {
+		t.Fatalf("unexpected CLICS filtered/projected teams: status=%d body=%s", recProj.Code, recProj.Body.String())
+	}
 }
+
+func TestWave3MaterialsCheckinGuardAndCertVerify(t *testing.T) {
+	srv, mux := newTestAPIServer(t)
+	cid := "mat2026"
+	auth := "Bearer tok_admin_default_2026"
+
+	doPost := func(path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		req.Header.Set("Authorization", auth)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := doPost("/api/v1/contests", `{"id":"mat2026","name":"物料演练赛","mode":"multi_school","problem_count":3}`); rec.Code != 200 {
+		t.Fatalf("create contest: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doPost("/api/v1/rooms/vector-batch", `{"room_id":"room_m1","room_name":"实训101","rows":2,"cols":2,"prefix":"101-"}`); rec.Code != 200 {
+		t.Fatalf("create room: %d", rec.Code)
+	}
+	if rec := doPost("/api/v1/contests/mat2026/teams/batch", `{"teams":[{"id":"M01","name":"测试一队","organization_name":"育英","members":["张三"],"student_nos":["20260001"]}]}`); rec.Code != 200 {
+		t.Fatalf("batch teams: %d", rec.Code)
+	}
+	doPost("/api/v1/contests/mat2026/seats/auto-assign", `{}`)
+
+	// 1. All 4 PDF material kinds must render valid PDF documents
+	for _, kind := range []string{"stickers", "passwords", "roster", "signin"} {
+		req := httptest.NewRequest("GET", "/api/v1/contests/"+cid+"/materials/"+kind, nil)
+		req.Header.Set("Authorization", auth)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != 200 || !bytes.HasPrefix(rec.Body.Bytes(), []byte("%PDF")) {
+			t.Fatalf("material %s expected valid PDF, got status=%d len=%d", kind, rec.Code, rec.Body.Len())
+		}
+	}
+
+	// 2. Check-in rejects mismatched student_no
+	badChk := doPost("/api/v1/contests/mat2026/checkin/advance", `{"team_id":"M01","target_stage":"COUNTDOWN_LOCKED","verify_inputs":{"student_no":"WRONG_999"}}`)
+	if badChk.Code == 200 {
+		t.Fatalf("expected mismatched student_no check-in to be rejected, got 200")
+	}
+	goodChk := doPost("/api/v1/contests/mat2026/checkin/advance", `{"team_id":"M01","target_stage":"COUNTDOWN_LOCKED","verify_inputs":{"student_no":"20260001"}}`)
+	if goodChk.Code != 200 {
+		t.Fatalf("expected valid student_no check-in to succeed, got %d: %s", goodChk.Code, goodChk.Body.String())
+	}
+
+	// 3. Certificate issuance & public verification (valid vs forged)
+	_ = srv.CDS.IngestUpstreamEvent(cid, "submissions", strPtr("s1"), []byte(`{"id":"s1","team_id":"M01","problem_id":"prob_A","language_id":"cpp","time":"2026-11-30T09:10:00+08:00","contest_time":"0:10:00.000"}`))
+	_ = srv.CDS.IngestUpstreamEvent(cid, "judgements", strPtr("j1"), []byte(`{"id":"j1","submission_id":"s1","judgement_type_id":"AC","start_time":"2026-11-30T09:10:01+08:00","end_time":"2026-11-30T09:10:01+08:00"}`))
+	doPost("/api/v1/contests/mat2026/awards/compute", `{"scheme":"PRIZE","use_percentage":false,"tier1_quota":1}`)
+	certRec := doPost("/api/v1/contests/mat2026/certificates/issue", `{}`)
+	if certRec.Code != 200 {
+		t.Fatalf("issue certs failed: %d %s", certRec.Code, certRec.Body.String())
+	}
+
+	var certCode string
+	_ = srv.Store.DB.QueryRow(`SELECT code FROM certificates WHERE contest_id = ? LIMIT 1`, cid).Scan(&certCode)
+	if certCode == "" {
+		t.Fatalf("expected at least 1 issued certificate code")
+	}
+	recValid := httptest.NewRecorder()
+	mux.ServeHTTP(recValid, httptest.NewRequest("GET", "/api/v1/verify/certificate/"+certCode, nil))
+	if recValid.Code != 200 || !strings.Contains(recValid.Body.String(), `"authentic":true`) {
+		t.Fatalf("expected valid cert verify 200, got %d %s", recValid.Code, recValid.Body.String())
+	}
+
+	recForged := httptest.NewRecorder()
+	mux.ServeHTTP(recForged, httptest.NewRequest("GET", "/api/v1/verify/certificate/XCPC1:AWD:mat2026:fake:0000:DEADBEEF", nil))
+	if strings.Contains(recForged.Body.String(), `"authentic":true`) {
+		t.Fatalf("forged certificate code must not validate: %s", recForged.Body.String())
+	}
+}
+
+func strPtr(s string) *string { return &s }

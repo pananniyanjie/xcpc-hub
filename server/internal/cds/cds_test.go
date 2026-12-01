@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"xcpc-hub/server/internal/adapter"
@@ -110,7 +111,14 @@ func TestEnhancedCDSFreezeFilterAndPresentationWS(t *testing.T) {
 	}
 	defer wsConn.Close()
 
-	updated := presHub.SetProperties(nil, map[string]string{"presentation": "scoreboard"})
+	var updated int
+	deadline := time.Now().Add(1 * time.Second)
+	for updated == 0 && time.Now().Before(deadline) {
+		updated = presHub.SetProperties(nil, map[string]string{"presentation": "scoreboard"})
+		if updated == 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	if updated != 1 {
 		t.Fatalf("expected 1 presentation client updated, got %d", updated)
 	}
