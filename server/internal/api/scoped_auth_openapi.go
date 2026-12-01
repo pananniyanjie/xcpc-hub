@@ -124,6 +124,7 @@ func buildFullOpenAPISpec() map[string]interface{} {
 			"/presentation/ws":                         map[string]interface{}{"get": opDoc("Presentation", "ICPC Tools Presentation Client/Admin WebSocket", false)},
 			"/api/v1/control/ws":                       map[string]interface{}{"get": opDoc("Control", "全终端统一远程控制 WSS 通道", false)},
 			"/api/v1/time":                             map[string]interface{}{"get": opDoc("System", "两级 NTP 校准毫秒时钟状态", false)},
+			"/api/v1/system/db-status":                 map[string]interface{}{"get": opDoc("System", "数据库驱动、连接池健康度与延迟只读监控（脱敏不含密码）", true)},
 
 			// Auth & OAuth2 & Registration
 			"/api/v1/auth/login":                       map[string]interface{}{"post": opDoc("Auth", "统一角色账号密码登录", false)},

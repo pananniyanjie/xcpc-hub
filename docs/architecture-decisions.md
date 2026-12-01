@@ -2,11 +2,13 @@
 
 本文档记录 `xcpc-hub` 在落地实施过程中与早期草案的架构收敛决策，作为部署、运维与验收的正式依据。
 
-## ADR-01：单文件 SQLite 存储引擎（取代双驱动 PostgreSQL）
+## ADR-01：嵌入式 SQLite 默认 + 可选 MySQL 8 / PostgreSQL 多引擎支持
 
-- **决策**：核心服务端采用纯 Go 实现的 SQLite 驱动（`modernc.org/sqlite` + `CGO_ENABLED=0` + WAL 模式），不强依赖外部 PostgreSQL 实例。
-- **理由**：校赛/省赛现场多为内网隔离机房，运维窗口紧；单文件 SQLite 配合单二进制 `xcpc-hub.exe` 可实现零依赖一键启动、文件级秒级热备与断电后自动恢复。
-- **适用范围**：单场赛事 ≤ 2,000 支队伍、≤ 100,000 条判题与监考事件；若未来需要跨校区多活写库，可在 `server/internal/storage` 抽象层之上独立扩展 PostgreSQL 驱动。
+- **决策**：核心服务端默认采用纯 Go SQLite（`modernc.org/sqlite` + `CGO_ENABLED=0` + WAL 模式），同时内建纯 Go MySQL 8（`go-sql-driver/mysql`）与 PostgreSQL（`lib/pq`）驱动，通过启动配置文件 `config.yaml`（参考 [config.example.yaml](../config.example.yaml)）或 `XCPC_DB_*` 环境变量切换并配置连接池参数（`max_open_conns`、`max_idle_conns`、`conn_max_lifetime_sec`）。
+- **设计边界**：数据库引擎与 DSN 仅在启动配置中指定，不支持在运行时网页配置中心热切换（避免双写脑裂）；管理员可通过 `GET /api/v1/system/db-status` 只读查看脱敏后的数据库类型、延迟与连接池健康度。
+- **适用范围**：
+  - **SQLite（默认）**：校赛与中小省赛（≤ 500 支队伍），零外部数据库运维、单二进制秒级备份；
+  - **MySQL 8 / PostgreSQL（可选）**：千人级以上高并发赛场或多节点高可用部署。
 
 ## ADR-02：统一 Vue 3 SPA + 路由懒加载（取代 4 个独立前端工程）
 

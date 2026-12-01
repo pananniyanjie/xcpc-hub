@@ -107,6 +107,7 @@ func (s *Server) RegisterAllRoutes(mux *http.ServeMux) {
 
 	// 4. Time, Health & Auth (Admin / Team / Coach / Proctor / Photographer)
 	mux.HandleFunc("GET /api/v1/time", s.handleTimeSync)
+	mux.HandleFunc("GET /api/v1/system/db-status", s.requireScopedStaff("admin", s.handleSystemDBStatus))
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/v1/auth/users", s.requireScopedStaff("admin", s.handleUpsertPortalUser))
 	mux.HandleFunc("GET /api/v1/auth/users", s.requireScopedStaff("admin", s.handleListPortalUsers))
@@ -223,6 +224,10 @@ func (s *Server) handleTimeSync(w http.ResponseWriter, _ *http.Request) {
 		"server_time_iso": now.Format(time.RFC3339Nano),
 		"ntp_status":      s.NTP.Status(),
 	})
+}
+
+func (s *Server) handleSystemDBStatus(w http.ResponseWriter, _ *http.Request) {
+	respondJSON(w, http.StatusOK, s.Store.HealthStatus())
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {

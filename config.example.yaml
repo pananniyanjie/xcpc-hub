@@ -1,0 +1,37 @@
+# XCPC-Hub 启动配置文件示例
+# 复制为 config.yaml 放在运行目录，或通过环境变量 XCPC_CONFIG_FILE=/path/to/config.yaml 指定。
+# 环境变量（XCPC_*）优先级高于配置文件。
+
+server:
+  http_addr: ":8080"
+  ntp_addr: ":1123"
+  ntp_sync_interval_sec: 120
+  data_dir: "./data"
+
+# 数据库配置：默认使用零运维嵌入式 SQLite；大规模并发（1000+ 终端）或多节点高可用可切换为 MySQL 8 / PostgreSQL
+database:
+  # 可选值: sqlite | mysql | postgres
+  driver: "sqlite"
+
+  # SQLite 示例（默认）:
+  dsn: "./data/xcpc_hub.db"
+
+  # MySQL 8 示例（切换时将 driver 改为 "mysql"）:
+  # dsn: "xcpc:StrongPass2026@tcp(127.0.0.1:3306)/xcpc_hub?parseTime=true&charset=utf8mb4&multiStatements=true"
+
+  # PostgreSQL 示例（切换时将 driver 改为 "postgres"）:
+  # dsn: "postgres://xcpc:StrongPass2026@127.0.0.1:5432/xcpc_hub?sslmode=disable"
+
+  # 连接池参数（0 表示按驱动自动选择：SQLite 默认 4/4，MySQL/PostgreSQL 默认 32/8）
+  max_open_conns: 0
+  max_idle_conns: 0
+  conn_max_lifetime_sec: 300
+  conn_max_idle_time_sec: 120
+
+p2p:
+  max_seeders_per_subnet: 2
+  chunk_size_bytes: 2097152
+
+admin:
+  username: "admin"
+  password: "ChangeMeBeforeContest!"

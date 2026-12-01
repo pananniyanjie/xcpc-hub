@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"xcpc-hub/server/internal/api"
 	"xcpc-hub/server/internal/config"
@@ -18,11 +19,17 @@ var embeddedWeb embed.FS
 
 func main() {
 	cfg := config.Load()
-	store, err := storage.Open(cfg.DBDriver, cfg.DBDsn, cfg.DefaultAdminUser, cfg.DefaultAdminPass)
+	store, err := storage.OpenWithOptions(cfg.DBDriver, cfg.DBDsn, cfg.DefaultAdminUser, cfg.DefaultAdminPass, storage.PoolOptions{
+		MaxOpenConns:    cfg.DBMaxOpenConns,
+		MaxIdleConns:    cfg.DBMaxIdleConns,
+		ConnMaxLifetime: time.Duration(cfg.DBConnMaxLifetimeSec) * time.Second,
+		ConnMaxIdleTime: time.Duration(cfg.DBConnMaxIdleTimeSec) * time.Second,
+	})
 	if err != nil {
 		log.Fatalf("[XCPC-Hub] DB open failed: %v", err)
 	}
 	defer store.Close()
+	log.Printf("[XCPC-Hub] Storage ready: driver=%s target=%s", store.Driver, storage.SanitizeDSN(store.Driver, store.RawDSN))
 
 	srv, err := api.NewServer(cfg, store)
 	if err != nil {

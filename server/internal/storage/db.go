@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	_ "github.com/go-sql-driver/mysql"
+	_ "github.com/lib/pq"
 	_ "modernc.org/sqlite"
 )
 
@@ -21,10 +23,22 @@ var initSQL string
 type Store struct {
 	DB     *sql.DB
 	Driver string
+	RawDSN string
 }
 
 func Open(driver, dsn, defaultAdminUser, defaultAdminPass string) (*Store, error) {
-	if driver == "sqlite" {
+	return OpenWithOptions(driver, dsn, defaultAdminUser, defaultAdminPass, PoolOptions{})
+}
+
+func OpenWithOptions(driver, dsn, defaultAdminUser, defaultAdminPass string, opts PoolOptions) (*Store, error) {
+	driver = strings.ToLower(strings.TrimSpace(driver))
+	if driver == "" {
+		driver = "sqlite"
+	}
+	rawDSN := dsn
+
+	switch driver {
+	case "sqlite":
 		if dsn != ":memory:" && !strings.HasPrefix(dsn, "file:") {
 			if err := os.MkdirAll(filepath.Dir(dsn), 0755); err != nil {
 				return nil, fmt.Errorf("mkdir db dir: %w", err)
@@ -35,25 +49,51 @@ func Open(driver, dsn, defaultAdminUser, defaultAdminPass string) (*Store, error
 			sep = "&"
 		}
 		dsn = dsn + sep + "_pragma=journal_mode(WAL)&_pragma=busy_timeout(8000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)"
+	case "mysql", "postgres":
+		// Pure-Go MySQL (go-sql-driver/mysql) or PostgreSQL (lib/pq) DSN used directly
+	default:
+		return nil, fmt.Errorf("unsupported db driver %q (supported: sqlite, mysql, postgres)", driver)
 	}
 
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
-		return nil, fmt.Errorf("sql open: %w", err)
+		return nil, fmt.Errorf("sql open (%s): %w", driver, err)
 	}
-	if driver == "sqlite" {
-		db.SetMaxOpenConns(4)
-		db.SetMaxIdleConns(4)
-	} else {
-		db.SetMaxOpenConns(32)
-		db.SetMaxIdleConns(8)
+
+	maxOpen := opts.MaxOpenConns
+	maxIdle := opts.MaxIdleConns
+	if maxOpen <= 0 {
+		if driver == "sqlite" {
+			maxOpen = 4
+		} else {
+			maxOpen = 32
+		}
+	}
+	if maxIdle <= 0 {
+		if driver == "sqlite" {
+			maxIdle = 4
+		} else {
+			maxIdle = 8
+		}
+	}
+	db.SetMaxOpenConns(maxOpen)
+	db.SetMaxIdleConns(maxIdle)
+	if opts.ConnMaxLifetime > 0 {
+		db.SetConnMaxLifetime(opts.ConnMaxLifetime)
+	} else if driver != "sqlite" {
+		db.SetConnMaxLifetime(5 * time.Minute)
+	}
+	if opts.ConnMaxIdleTime > 0 {
+		db.SetConnMaxIdleTime(opts.ConnMaxIdleTime)
+	} else if driver != "sqlite" {
+		db.SetConnMaxIdleTime(2 * time.Minute)
 	}
 
 	if err := db.Ping(); err != nil {
-		return nil, fmt.Errorf("db ping: %w", err)
+		return nil, fmt.Errorf("db ping (%s %s): %w", driver, SanitizeDSN(driver, rawDSN), err)
 	}
 
-	s := &Store{DB: db, Driver: driver}
+	s := &Store{DB: db, Driver: driver, RawDSN: rawDSN}
 	if err := s.migrate(); err != nil {
 		return nil, err
 	}
@@ -63,6 +103,24 @@ func Open(driver, dsn, defaultAdminUser, defaultAdminPass string) (*Store, error
 	return s, nil
 }
 
+func (s *Store) HealthStatus() DBHealthStatus {
+	t0 := time.Now()
+	err := s.DB.Ping()
+	pingMs := float64(time.Since(t0).Microseconds()) / 1000.0
+	st := s.DB.Stats()
+	return DBHealthStatus{
+		Driver:          s.Driver,
+		Target:          SanitizeDSN(s.Driver, s.RawDSN),
+		Healthy:         err == nil,
+		PingMs:          pingMs,
+		OpenConnections: st.OpenConnections,
+		InUse:           st.InUse,
+		Idle:            st.Idle,
+		MaxOpenConns:    st.MaxOpenConnections,
+		WaitCount:       st.WaitCount,
+	}
+}
+
 func (s *Store) migrate() error {
 	stmts := strings.Split(initSQL, ";")
 	for _, raw := range stmts {
@@ -70,6 +128,7 @@ func (s *Store) migrate() error {
 		if stmt == "" {
 			continue
 		}
+		stmt = TranslateDDLForDriver(s.Driver, stmt)
 		if _, err := s.DB.Exec(stmt); err != nil {
 			return fmt.Errorf("migrate stmt [%s]: %w", stmt[:minInt(len(stmt), 60)], err)
 		}
@@ -126,10 +185,10 @@ func (s *Store) seedDefaults(adminUser, adminPass string) error {
 		adminToken = GenerateSecureToken()
 	}
 
-	_, err := s.DB.Exec(`
+	_, err := s.DB.Exec(TranslateQueryForDriver(s.Driver, `
 		INSERT OR IGNORE INTO portal_users (id, username, password_hash, role, contest_id, org_id, team_id, room_scopes, api_token, display_name, created_at)
 		VALUES ('usr_admin', ?, ?, 'admin', '', '', '', '[]', ?, '系统总控管理员', ?)
-	`, adminUser, HashPassword(adminPass), adminToken, now)
+	`), adminUser, HashPassword(adminPass), adminToken, now)
 	if err != nil {
 		return fmt.Errorf("seed admin user: %w", err)
 	}
