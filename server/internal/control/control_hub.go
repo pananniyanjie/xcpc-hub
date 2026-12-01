@@ -4,7 +4,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -113,8 +115,19 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	if hello.ClientID == "" {
 		hello.ClientID = newID("dev")
 	}
+	if hello.MachineFP == "" {
+		hello.MachineFP = strings.TrimSpace(r.Header.Get("X-Machine-FP"))
+	}
 	if hello.ClientType == "" {
 		hello.ClientType = "exam"
+	}
+
+	if err := h.authenticateAndBindDevice(r, &hello); err != nil {
+		_ = ws.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(4403, err.Error()),
+			time.Now().Add(time.Second))
+		_ = ws.Close()
+		return
 	}
 
 	cc := &ClientConn{
@@ -127,6 +140,79 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	h.register(cc)
 	go h.writePump(cc)
 	h.readPump(cc)
+}
+
+func (h *Hub) isAuthorizedStaffToken(r *http.Request) bool {
+	tok := ""
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+		tok = strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	}
+	if tok == "" {
+		tok = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	if tok == "" {
+		return false
+	}
+	var role string
+	if err := h.store.DB.QueryRow(`SELECT role FROM portal_users WHERE api_token = ?`, tok).Scan(&role); err != nil {
+		return false
+	}
+	switch role {
+	case "admin", "staff", "proctor", "balloon", "presAdmin":
+		return true
+	default:
+		return false
+	}
+}
+
+// authenticateAndBindDevice verifies device credentials before registering or replacing
+// an existing WebSocket connection, and enforces server-side room/contest/role bindings.
+func (h *Hub) authenticateAndBindDevice(r *http.Request, hello *HelloPayload) error {
+	isStaff := h.isAuthorizedStaffToken(r)
+
+	var dbFP, dbType, dbRoom, dbSeat, dbContest string
+	err := h.store.DB.QueryRow(`
+		SELECT COALESCE(machine_fp,''), COALESCE(client_type,''), COALESCE(room_id,''), COALESCE(seat_id,''), COALESCE(contest_id,'')
+		FROM devices WHERE client_id = ?
+	`, hello.ClientID).Scan(&dbFP, &dbType, &dbRoom, &dbSeat, &dbContest)
+	hasDB := err == nil
+
+	h.mu.RLock()
+	live, hasLive := h.clients[hello.ClientID]
+	var liveFP string
+	if hasLive {
+		liveFP = live.Info.MachineFP
+	}
+	h.mu.RUnlock()
+
+	if !isStaff {
+		// Prevent spoofing an already-registered device's client_id
+		if hasDB && dbFP != "" && hello.MachineFP != dbFP {
+			return errors.New("device identity mismatch with registered fingerprint")
+		}
+		if hasLive {
+			if liveFP == "" || hello.MachineFP != liveFP {
+				return errors.New("cannot replace active device connection without matching fingerprint")
+			}
+		}
+	}
+
+	// Enforce server-authoritative device bindings when already registered
+	if hasDB {
+		if dbType != "" {
+			hello.ClientType = dbType
+		}
+		if dbRoom != "" {
+			hello.RoomID = dbRoom
+		}
+		if dbSeat != "" {
+			hello.SeatID = dbSeat
+		}
+		if dbContest != "" {
+			hello.ContestID = dbContest
+		}
+	}
+	return nil
 }
 
 func (h *Hub) register(cc *ClientConn) {

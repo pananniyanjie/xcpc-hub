@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -1086,20 +1087,65 @@ func (s *Server) handleSubmitCodePrint(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListCodePrints(w http.ResponseWriter, r *http.Request) {
 	cid := r.PathValue("cid")
-	rows, _ := s.Store.DB.Query(`
-		SELECT id, team_id, room_id, room_name, seat_code, filename, language, page_count, status, reprint_count, scan_code, created_at
-		FROM print_jobs WHERE contest_id=? ORDER BY created_at DESC
-	`, cid)
-	defer func() {
-		if rows != nil {
-			rows.Close()
+	user, role := s.CDS.ResolveCaller(r)
+	if user == "anonymous" && role == "public" {
+		respondJSON(w, http.StatusUnauthorized, map[string]string{"error": "需要登录对应队伍或工作人员账号"})
+		return
+	}
+
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if cds.IsPrivilegedRole(role) {
+		rows, err = s.Store.DB.Query(`
+			SELECT id, team_id, room_id, room_name, seat_code, filename, language, page_count, status, reprint_count, scan_code, created_at
+			FROM print_jobs WHERE contest_id=? ORDER BY created_at DESC
+		`, cid)
+	} else if role == "team" {
+		var ownedTeam string
+		_ = s.Store.DB.QueryRow(`SELECT COALESCE(team_id,'') FROM portal_users WHERE username=?`, user).Scan(&ownedTeam)
+		if ownedTeam == "" {
+			respondJSON(w, http.StatusForbidden, map[string]string{"error": "当前账号未绑定参赛队伍"})
+			return
 		}
-	}()
+		rows, err = s.Store.DB.Query(`
+			SELECT id, team_id, room_id, room_name, seat_code, filename, language, page_count, status, reprint_count, scan_code, created_at
+			FROM print_jobs WHERE contest_id=? AND team_id=? ORDER BY created_at DESC
+		`, cid, ownedTeam)
+	} else {
+		respondJSON(w, http.StatusForbidden, map[string]string{"error": "无权查看代码打印任务列表"})
+		return
+	}
+	if err != nil {
+		respondJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	defer rows.Close()
+
+	// Optional room scope filter for room-scoped staff
+	var allowedRooms map[string]bool
+	if cds.IsPrivilegedRole(role) {
+		var scopesRaw string
+		_ = s.Store.DB.QueryRow(`SELECT COALESCE(room_scopes,'[]') FROM portal_users WHERE username=?`, user).Scan(&scopesRaw)
+		var rs []string
+		_ = json.Unmarshal([]byte(scopesRaw), &rs)
+		if len(rs) > 0 {
+			allowedRooms = make(map[string]bool, len(rs))
+			for _, rm := range rs {
+				allowedRooms[rm] = true
+			}
+		}
+	}
+
 	out := []map[string]interface{}{}
-	for rows != nil && rows.Next() {
+	for rows.Next() {
 		var id, tid, rid, rname, scode, fn, lang, st, sc, cat string
 		var pc, rc int
 		if rows.Scan(&id, &tid, &rid, &rname, &scode, &fn, &lang, &pc, &st, &rc, &sc, &cat) == nil {
+			if len(allowedRooms) > 0 && !allowedRooms["*"] && rid != "" && !allowedRooms[rid] {
+				continue
+			}
 			out = append(out, map[string]interface{}{
 				"id": id, "team_id": tid, "room_id": rid, "room_name": rname, "seat_code": scode,
 				"filename": fn, "language": lang, "page_count": pc, "status": st,
@@ -1111,19 +1157,58 @@ func (s *Server) handleListCodePrints(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetPrintPDF(w http.ResponseWriter, r *http.Request) {
-	var pdfPath string
-	err := s.Store.DB.QueryRow(`SELECT pdf_path FROM print_jobs WHERE id=?`, r.PathValue("id")).Scan(&pdfPath)
+	user, role := s.CDS.ResolveCaller(r)
+	if user == "anonymous" && role == "public" {
+		respondJSON(w, http.StatusUnauthorized, map[string]string{"error": "下载代码打印 PDF 需要身份认证"})
+		return
+	}
+
+	var pdfPath, jobContest, jobTeam, jobRoom string
+	err := s.Store.DB.QueryRow(`SELECT pdf_path, contest_id, team_id, COALESCE(room_id,'') FROM print_jobs WHERE id=?`, r.PathValue("id")).
+		Scan(&pdfPath, &jobContest, &jobTeam, &jobRoom)
 	if err != nil || pdfPath == "" {
 		http.NotFound(w, r)
 		return
 	}
+
+	if cds.IsPrivilegedRole(role) {
+		var scopesRaw string
+		_ = s.Store.DB.QueryRow(`SELECT COALESCE(room_scopes,'[]') FROM portal_users WHERE username=?`, user).Scan(&scopesRaw)
+		var rs []string
+		_ = json.Unmarshal([]byte(scopesRaw), &rs)
+		if len(rs) > 0 && jobRoom != "" {
+			okRoom := false
+			for _, rm := range rs {
+				if rm == "*" || rm == jobRoom {
+					okRoom = true
+					break
+				}
+			}
+			if !okRoom {
+				respondJSON(w, http.StatusForbidden, map[string]string{"error": "无权下载其他机房的代码打印文件"})
+				return
+			}
+		}
+	} else if role == "team" {
+		var ownedTeam, ownedContest string
+		_ = s.Store.DB.QueryRow(`SELECT COALESCE(team_id,''), COALESCE(contest_id,'') FROM portal_users WHERE username=?`, user).Scan(&ownedTeam, &ownedContest)
+		if ownedTeam != jobTeam || (ownedContest != "" && ownedContest != jobContest) {
+			respondJSON(w, http.StatusForbidden, map[string]string{"error": "无权下载其他队伍的参赛源代码 PDF"})
+			return
+		}
+	} else {
+		respondJSON(w, http.StatusForbidden, map[string]string{"error": "无权下载参赛源代码 PDF"})
+		return
+	}
+
 	http.ServeFile(w, r, pdfPath)
 }
 
-// Photography Center (/photo): lists teams ordered by internal unfrozen scoreboard rank so photographers prioritize medal contenders!
+// Photography Center (/photo): uses internal unfrozen rank only for authorized staff; public callers strictly obey freeze rules.
 func (s *Server) handlePhotoChecklist(w http.ResponseWriter, r *http.Request) {
 	cid := r.PathValue("cid")
-	sb, _ := s.CDS.ComputeScoreboard(cid, true)
+	_, role := s.CDS.ResolveCaller(r)
+	sb, _ := s.CDS.ComputeScoreboard(cid, cds.IsPrivilegedRole(role))
 	rankMap := map[string]int{}
 	solvedMap := map[string]int{}
 	if rows, ok := sb["rows"].([]cds.ScoreboardRow); ok {
@@ -1489,6 +1574,46 @@ func (s *Server) handleDispatchDeviceCommand(w http.ResponseWriter, r *http.Requ
 		respondJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+
+	// Enforce caller room_scopes against actual command target(s) in request body
+	var scopesRaw string
+	_ = s.Store.DB.QueryRow(`SELECT COALESCE(room_scopes, '[]') FROM portal_users WHERE username = ?`, user).Scan(&scopesRaw)
+	var roomScopes []string
+	_ = json.Unmarshal([]byte(scopesRaw), &roomScopes)
+	if len(roomScopes) > 0 {
+		allowed := make(map[string]bool, len(roomScopes))
+		for _, rs := range roomScopes {
+			allowed[rs] = true
+		}
+		if !allowed["*"] {
+			switch strings.ToUpper(strings.TrimSpace(req.Scope.Type)) {
+			case "ROOM":
+				if !allowed[req.Scope.Target] {
+					respondJSON(w, http.StatusForbidden, map[string]string{"error": "command target room outside token room scope"})
+					return
+				}
+			case "CLIENT":
+				var devRoom string
+				_ = s.Store.DB.QueryRow(`SELECT COALESCE(room_id,'') FROM devices WHERE client_id = ?`, req.Scope.Target).Scan(&devRoom)
+				if devRoom == "" {
+					for _, online := range s.CtrlHub.OnlineSnapshot() {
+						if online.ClientID == req.Scope.Target {
+							devRoom = online.RoomID
+							break
+						}
+					}
+				}
+				if devRoom == "" || !allowed[devRoom] {
+					respondJSON(w, http.StatusForbidden, map[string]string{"error": "command target device outside token room scope"})
+					return
+				}
+			default:
+				respondJSON(w, http.StatusForbidden, map[string]string{"error": "room-scoped token cannot dispatch global/multi-room commands"})
+				return
+			}
+		}
+	}
+
 	cmdID, delivered := s.CtrlHub.DispatchCommand(req.ContestID, req.Scope, req.Action, req.Payload, user)
 	respondJSON(w, http.StatusOK, map[string]interface{}{"command_id": cmdID, "delivered": delivered})
 }
@@ -1693,21 +1818,28 @@ func (s *Server) handleVerifyCertificate(w http.ResponseWriter, r *http.Request)
 }
 
 // handleCommandCenterThreeDomains feeds the rotating Command Center BigScreen (竞赛口 / 系统口 / 监考口)!
+// Unprivileged callers strictly receive public freeze-compliant standings and AC counts.
 func (s *Server) handleCommandCenterThreeDomains(w http.ResponseWriter, r *http.Request) {
 	cid := r.PathValue("cid")
+	_, role := s.CDS.ResolveCaller(r)
+	isPriv := cds.IsPrivilegedRole(role)
 
 	// 1. 竞赛口 (Contest Operations View)
 	var totalTeams, checkedInTeams, totalSubs, totalAC, balPending, balDelivered, prtQueued, prtDone int
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM teams WHERE contest_id=?`, cid).Scan(&totalTeams)
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM teams WHERE contest_id=? AND checkin_stage IN ('COUNTDOWN_LOCKED','RUNNING')`, cid).Scan(&checkedInTeams)
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM submissions WHERE contest_id=?`, cid).Scan(&totalSubs)
-	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM judgements WHERE contest_id=? AND judgement_type_id='AC'`, cid).Scan(&totalAC)
+	if isPriv {
+		_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM judgements WHERE contest_id=? AND judgement_type_id='AC'`, cid).Scan(&totalAC)
+	} else {
+		_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM judgements WHERE contest_id=? AND judgement_type_id='AC' AND is_frozen=0`, cid).Scan(&totalAC)
+	}
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM balloon_tasks WHERE contest_id=? AND status != 'DELIVERED'`, cid).Scan(&balPending)
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM balloon_tasks WHERE contest_id=? AND status = 'DELIVERED'`, cid).Scan(&balDelivered)
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM print_jobs WHERE contest_id=? AND status = 'QUEUED'`, cid).Scan(&prtQueued)
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM print_jobs WHERE contest_id=? AND status != 'QUEUED'`, cid).Scan(&prtDone)
 
-	sb, _ := s.CDS.ComputeScoreboard(cid, true)
+	sb, _ := s.CDS.ComputeScoreboard(cid, isPriv)
 	topRows := []cds.ScoreboardRow{}
 	if rows, ok := sb["rows"].([]cds.ScoreboardRow); ok {
 		if len(rows) > 10 {

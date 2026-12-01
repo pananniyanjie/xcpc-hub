@@ -209,8 +209,8 @@ impl PackageManifest {
     /// Computes HMAC-SHA256 signature matching `server/internal/p2p/cas_tracker.go:signManifest`.
     pub fn compute_hmac_signature(&self, secret: &[u8]) -> String {
         let mut msg = format!(
-            "{}|{}|{}|{}",
-            self.app_id, self.version, self.total_size, self.published_at
+            "{}|{}|{}|{}|{}",
+            self.app_id, self.version, self.total_size, self.published_at, self.entry_exe
         )
         .into_bytes();
         for f in &self.files {
@@ -222,11 +222,35 @@ impl PackageManifest {
     }
 
     pub fn verify_hmac_signature(&self, secret: &[u8]) -> bool {
-        if self.signature.is_empty() {
+        if self.signature.is_empty() || secret.is_empty() {
             return false;
         }
-        self.compute_hmac_signature(secret)
-            .eq_ignore_ascii_case(&self.signature)
+        let expected = self.compute_hmac_signature(secret);
+        constant_time_eq_ascii_ignore_case(expected.as_bytes(), self.signature.as_bytes())
+    }
+
+    /// Verifies that the assembled entry executable is explicitly covered by the signed manifest
+    /// and its on-disk SHA-256 matches the signed file digest.
+    pub fn verify_entry_executable(&self, entry_path: &Path) -> Result<(), String> {
+        let norm_entry = self.entry_exe.replace('\\', "/");
+        if norm_entry.is_empty() || norm_entry.starts_with('/') || norm_entry.contains("..") {
+            return Err(format!("invalid entry_exe path in manifest: '{}'", self.entry_exe));
+        }
+        let entry_meta = self
+            .files
+            .iter()
+            .find(|f| f.rel_path.replace('\\', "/") == norm_entry)
+            .ok_or_else(|| format!("entry_exe '{}' not listed in signed manifest files", self.entry_exe))?;
+
+        let (actual_sha, actual_size) = sha256_file_hex(entry_path)
+            .map_err(|e| format!("failed to hash entry_exe {:?}: {}", entry_path, e))?;
+        if actual_size != entry_meta.size || !actual_sha.eq_ignore_ascii_case(&entry_meta.sha256) {
+            return Err(format!(
+                "entry_exe integrity mismatch: expected sha256={} size={}, got sha256={} size={}",
+                entry_meta.sha256, entry_meta.size, actual_sha, actual_size
+            ));
+        }
+        Ok(())
     }
 
     /// Returns unique chunks required by this manifest in deterministic order.
@@ -254,6 +278,32 @@ pub struct ManifestResolution {
 pub struct CasCache {
     base_dir: PathBuf,
     chunks_dir: PathBuf,
+}
+
+pub fn active_manifest_sign_key() -> Vec<u8> {
+    if let Ok(v) = std::env::var("XCPC_MANIFEST_SIGN_KEY") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return trimmed.as_bytes().to_vec();
+        }
+    }
+    if let Some(built_in) = option_env!("XCPC_MANIFEST_SIGN_KEY") {
+        if !built_in.trim().is_empty() {
+            return built_in.trim().as_bytes().to_vec();
+        }
+    }
+    b"xcpc-p2p-manifest-secret-2026".to_vec()
+}
+
+fn constant_time_eq_ascii_ignore_case(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x.to_ascii_lowercase() ^ y.to_ascii_lowercase();
+    }
+    diff == 0
 }
 
 impl CasCache {
@@ -418,6 +468,7 @@ impl CasCache {
     }
 
     pub fn load_manifest_cache(&self, role: &str) -> Result<PackageManifest, String> {
+        let sign_key = active_manifest_sign_key();
         let candidates = [
             self.manifest_cache_path(role),
             self.app_install_dir(role).join("manifest.cache.json"),
@@ -427,6 +478,9 @@ impl CasCache {
         for path in &candidates {
             if let Ok(raw) = fs::read_to_string(path) {
                 if let Ok(pm) = PackageManifest::from_json_str(&raw) {
+                    if !pm.verify_hmac_signature(&sign_key) {
+                        continue;
+                    }
                     if pm.app_id == role || path != &self.root_manifest_cache_path() {
                         return Ok(pm);
                     }
@@ -434,20 +488,22 @@ impl CasCache {
             }
         }
         Err(format!(
-            "no valid local manifest.cache.json found for role '{}'",
+            "no valid signed local manifest.cache.json found for role '{}'",
             role
         ))
     }
 
     /// Resolves manifest from central server `GET /api/v1/p2p/manifests/{role}`.
+    /// Enforces manifest signature verification BEFORE persisting cache or launching.
     /// Offline-First Continuity Invariant: if server is unreachable, returns 5xx/404, or times out,
-    /// seamlessly falls back to persisted `manifest.cache.json` so contestants launch uninterrupted!
+    /// seamlessly falls back to verified `manifest.cache.json` so contestants launch uninterrupted!
     pub fn resolve_manifest(
         &self,
         server_url: &str,
         role: &str,
         timeout: Duration,
     ) -> Result<ManifestResolution, String> {
+        let sign_key = active_manifest_sign_key();
         let url = format!(
             "{}/api/v1/p2p/manifests/{}",
             server_url.trim_end_matches('/'),
@@ -457,6 +513,12 @@ impl CasCache {
             Ok(resp) if resp.status == 200 => {
                 let text = resp.text()?;
                 let manifest = PackageManifest::from_json_str(&text)?;
+                if !manifest.verify_hmac_signature(&sign_key) {
+                    return Err(format!(
+                        "remote manifest signature verification failed for role '{}'",
+                        role
+                    ));
+                }
                 self.save_manifest_cache(role, &manifest)?;
                 Ok(ManifestResolution {
                     manifest,
@@ -695,7 +757,7 @@ mod tests {
         let p_sha = sha256_hex(payload);
         cache.put_chunk(&p_sha, payload).unwrap();
 
-        let manifest = PackageManifest {
+        let mut manifest = PackageManifest {
             app_id: "exam-client".to_string(),
             version: "2.0.0".to_string(),
             platform: "windows-amd64".to_string(),
@@ -715,11 +777,12 @@ mod tests {
             published_at: "2026-11-30T09:00:00Z".to_string(),
             signature: String::new(),
         };
+        manifest.signature = manifest.compute_hmac_signature(&active_manifest_sign_key());
         cache
             .save_manifest_cache("exam-client", &manifest)
             .expect("persist manifest.cache.json");
 
-        // Point to an unreachable closed local port -> must fall back to manifest.cache.json!
+        // Point to an unreachable closed local port -> must fall back to verified manifest.cache.json!
         let res = cache
             .resolve_manifest("http://127.0.0.1:9", "exam-client", Duration::from_millis(200))
             .expect("offline fallback must succeed when central server crashes");
@@ -731,6 +794,19 @@ mod tests {
             .assemble_to_dir(&res.manifest, &cache.app_install_dir("exam-client"))
             .expect("assemble from offline cache");
         assert!(entry.exists());
+        res.manifest
+            .verify_entry_executable(&entry)
+            .expect("signed entry_exe must pass integrity check");
+
+        // Tampering the on-disk executable must fail verify_entry_executable
+        fs::write(&entry, b"@echo TAMPERED\r\n").unwrap();
+        assert!(res.manifest.verify_entry_executable(&entry).is_err());
+
+        // Unsigned or tampered cached manifest must be rejected
+        let mut unsigned = manifest.clone();
+        unsigned.signature = String::new();
+        cache.save_manifest_cache("exam-client", &unsigned).unwrap();
+        assert!(cache.load_manifest_cache("exam-client").is_err());
 
         let _ = fs::remove_dir_all(&root);
     }

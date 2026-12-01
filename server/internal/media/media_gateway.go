@@ -1,11 +1,14 @@
 package media
 
 import (
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"html"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,26 +74,66 @@ func (g *Gateway) handleOrgBadgeSVG(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(svg))
 }
 
+func normalizeHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if h, _, err := net.SplitHostPort(raw); err == nil {
+		return strings.ToLower(h)
+	}
+	return strings.ToLower(strings.Trim(raw, "[]"))
+}
+
+func validateEdgeHLSURL(rawURL, registeredIP string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return errors.New("invalid edge HLS URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("edge HLS scheme must be http or https")
+	}
+	targetHost := strings.ToLower(u.Hostname())
+	allowedHost := normalizeHost(registeredIP)
+	if targetHost == "" || allowedHost == "" || targetHost != allowedHost {
+		return errors.New("edge HLS host does not match registered device IP")
+	}
+	return nil
+}
+
 // handleTeamDesktopHLSProxy bridges edge exam-client HLS segments (/stream/:cid/teams/:tid/desktop/live.m3u8) for Web Proctor, CoachView, and ICPC Live v3.
 func (g *Gateway) handleTeamDesktopHLSProxy(w http.ResponseWriter, r *http.Request) {
 	cid := r.PathValue("cid")
 	tid := r.PathValue("tid")
 	rest := r.PathValue("rest")
 
-	_, role := g.CDS.ResolveCaller(r)
+	user, role := g.CDS.ResolveCaller(r)
 	if !cds.IsPrivilegedRole(role) && role != "coach" {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
 
-	var baseHLS string
+	// Bind coach viewing strictly to their own organization's teams
+	if role == "coach" {
+		var coachOrg, teamOrg string
+		_ = g.Store.DB.QueryRow(`SELECT COALESCE(org_id,'') FROM portal_users WHERE username = ?`, user).Scan(&coachOrg)
+		_ = g.Store.DB.QueryRow(`SELECT COALESCE(org_id,'') FROM teams WHERE contest_id = ? AND id = ?`, cid, tid).Scan(&teamOrg)
+		if coachOrg == "" || teamOrg == "" || coachOrg != teamOrg {
+			http.Error(w, "coach forbidden from viewing other organization desktop stream", http.StatusForbidden)
+			return
+		}
+	}
+
+	if strings.Contains(rest, "..") || strings.Contains(rest, "\\") {
+		http.Error(w, "invalid stream segment path", http.StatusBadRequest)
+		return
+	}
+
+	var baseHLS, registeredIP string
 	err := g.Store.DB.QueryRow(`
-		SELECT COALESCE(d.hls_stream_url, '')
+		SELECT COALESCE(d.hls_stream_url, ''), COALESCE(d.ip_addr, '')
 		FROM seat_assignments sa
 		JOIN devices d ON d.seat_id = sa.seat_id
 		WHERE sa.contest_id = ? AND sa.team_id = ?
 		LIMIT 1
-	`, cid, tid).Scan(&baseHLS)
+	`, cid, tid).Scan(&baseHLS, &registeredIP)
 	if err != nil || baseHLS == "" {
 		http.Error(w, "edge HLS stream not active for team", http.StatusNotFound)
 		return
@@ -103,7 +146,23 @@ func (g *Gateway) handleTeamDesktopHLSProxy(w http.ResponseWriter, r *http.Reque
 		targetURL = baseHLS[:slashIdx+1] + rest
 	}
 
-	resp, err := g.Client.Get(targetURL)
+	if err := validateEdgeHLSURL(targetURL, registeredIP); err != nil {
+		http.Error(w, "edge HLS origin rejected: "+err.Error(), http.StatusForbidden)
+		return
+	}
+
+	// Pin redirect hops strictly to the same registered edge device IP (prevents redirect SSRF)
+	pinnedClient := &http.Client{
+		Timeout: g.Client.Timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("too many redirects")
+			}
+			return validateEdgeHLSURL(req.URL.String(), registeredIP)
+		},
+	}
+
+	resp, err := pinnedClient.Get(targetURL)
 	if err != nil {
 		http.Error(w, "edge HLS unreachable: "+err.Error(), http.StatusBadGateway)
 		return

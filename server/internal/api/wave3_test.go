@@ -40,7 +40,7 @@ func TestFullLifecycleEndToEnd(t *testing.T) {
 	ts := httptest.NewServer(srv.WithCORS(mux))
 	defer ts.Close()
 
-	staffToken := "tok_admin_default_2026"
+	staffToken := store.AdminToken()
 	doReq := func(method, path string, body interface{}) (*http.Response, []byte) {
 		var rdr io.Reader
 		if body != nil {

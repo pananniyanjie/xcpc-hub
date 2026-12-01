@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	_ "embed"
@@ -81,28 +82,83 @@ func HashPassword(plain string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func GenerateSecureToken() string {
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	return "tok_" + hex.EncodeToString(b)
+}
+
+var legacyHardcodedTokens = []string{
+	"tok_admin_default_2026",
+	"tok_presadmin_default_2026",
+	"tok_pres_default_2026",
+	"tok_balloon_default_2026",
+	"tok_proctor_default_2026",
+	"tok_coach_default_2026",
+	"tok_public_default_2026",
+}
+
+// revokeLegacyHardcodedTokens rotates any legacy fixed tokens in existing databases
+// so upgraded deployments immediately reject publicly known default tokens.
+func (s *Store) revokeLegacyHardcodedTokens() error {
+	for _, legacy := range legacyHardcodedTokens {
+		var id string
+		if err := s.DB.QueryRow(`SELECT id FROM portal_users WHERE api_token = ?`, legacy).Scan(&id); err == nil && id != "" {
+			if _, err := s.DB.Exec(`UPDATE portal_users SET api_token = ? WHERE id = ?`, GenerateSecureToken(), id); err != nil {
+				return fmt.Errorf("revoke legacy token for %s: %w", id, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) AdminToken() string {
+	var tok string
+	_ = s.DB.QueryRow(`SELECT api_token FROM portal_users WHERE id = 'usr_admin' LIMIT 1`).Scan(&tok)
+	return tok
+}
+
 func (s *Store) seedDefaults(adminUser, adminPass string) error {
 	now := time.Now().Format(time.RFC3339)
-	defaultAccounts := []struct {
-		id, user, pass, role, name, token string
-	}{
-		{"usr_admin", adminUser, adminPass, "admin", "系统总控管理员", "tok_admin_default_2026"},
-		{"usr_pres_admin", "presadmin", "presadmin123", "presAdmin", "ICPC 播控管理员", "tok_presadmin_default_2026"},
-		{"usr_presentation", "presentation", "pres123", "presentation", "ICPC 大屏展示账号", "tok_pres_default_2026"},
-		{"usr_balloon", "balloon", "balloon123", "balloon", "气球与打印协同员", "tok_balloon_default_2026"},
-		{"usr_proctor", "proctor", "proctor123", "proctor", "默认全场监考员", "tok_proctor_default_2026"},
-		{"usr_coach_demo", "coach", "coach123", "coach", "示范高校带队教练", "tok_coach_default_2026"},
-		{"usr_public", "public", "public", "public", "公开只读访问账号", "tok_public_default_2026"},
+
+	adminToken := strings.TrimSpace(os.Getenv("XCPC_ADMIN_TOKEN"))
+	if adminToken == "" {
+		adminToken = GenerateSecureToken()
 	}
 
-	for _, a := range defaultAccounts {
-		_, err := s.DB.Exec(`
-			INSERT OR IGNORE INTO portal_users (id, username, password_hash, role, contest_id, org_id, team_id, room_scopes, api_token, display_name, created_at)
-			VALUES (?, ?, ?, ?, '', '', '', '[]', ?, ?, ?)
-		`, a.id, a.user, HashPassword(a.pass), a.role, a.token, a.name, now)
-		if err != nil {
-			return fmt.Errorf("seed user %s: %w", a.user, err)
+	_, err := s.DB.Exec(`
+		INSERT OR IGNORE INTO portal_users (id, username, password_hash, role, contest_id, org_id, team_id, room_scopes, api_token, display_name, created_at)
+		VALUES ('usr_admin', ?, ?, 'admin', '', '', '', '[]', ?, '系统总控管理员', ?)
+	`, adminUser, HashPassword(adminPass), adminToken, now)
+	if err != nil {
+		return fmt.Errorf("seed admin user: %w", err)
+	}
+
+	demoMode := strings.ToLower(strings.TrimSpace(os.Getenv("XCPC_ENABLE_DEMO_ACCOUNTS")))
+	if demoMode == "1" || demoMode == "true" || demoMode == "yes" {
+		demoAccounts := []struct {
+			id, user, pass, role, name string
+		}{
+			{"usr_pres_admin", "presadmin", "presadmin123", "presAdmin", "ICPC 播控管理员"},
+			{"usr_presentation", "presentation", "pres123", "presentation", "ICPC 大屏展示账号"},
+			{"usr_balloon", "balloon", "balloon123", "balloon", "气球与打印协同员"},
+			{"usr_proctor", "proctor", "proctor123", "proctor", "默认全场监考员"},
+			{"usr_coach_demo", "coach", "coach123", "coach", "示范高校带队教练"},
+			{"usr_public", "public", "public", "public", "公开只读访问账号"},
 		}
+		for _, a := range demoAccounts {
+			_, err := s.DB.Exec(`
+				INSERT OR IGNORE INTO portal_users (id, username, password_hash, role, contest_id, org_id, team_id, room_scopes, api_token, display_name, created_at)
+				VALUES (?, ?, ?, ?, '', '', '', '[]', ?, ?, ?)
+			`, a.id, a.user, HashPassword(a.pass), a.role, GenerateSecureToken(), a.name, now)
+			if err != nil {
+				return fmt.Errorf("seed demo user %s: %w", a.user, err)
+			}
+		}
+	}
+
+	if err := s.revokeLegacyHardcodedTokens(); err != nil {
+		return err
 	}
 
 	_, _ = s.DB.Exec(`INSERT OR IGNORE INTO buildings (id, name, address) VALUES ('b_main', '数字技术实训大楼', '主赛区')`)

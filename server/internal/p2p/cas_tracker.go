@@ -316,7 +316,7 @@ func (m *Manager) Stats() Metrics {
 
 func (m *Manager) signManifest(pm *PackageManifest) string {
 	mac := hmac.New(sha256.New, m.signKey)
-	mac.Write([]byte(fmt.Sprintf("%s|%s|%d|%s", pm.AppID, pm.Version, pm.TotalSize, pm.PublishedAt)))
+	mac.Write([]byte(fmt.Sprintf("%s|%s|%d|%s|%s", pm.AppID, pm.Version, pm.TotalSize, pm.PublishedAt, pm.EntryExe)))
 	for _, f := range pm.Files {
 		mac.Write([]byte(f.RelPath + ":" + f.SHA256))
 	}

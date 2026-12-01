@@ -72,7 +72,7 @@ func TestCommandCenterProctorAlertCounts(t *testing.T) {
 		t.Helper()
 		path := "/api/v1/contests/" + contest + "/proctor/alerts/" + id + "/status"
 		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"status":"DISMISSED"}`))
-		request.Header.Set("Authorization", "Bearer tok_admin_default_2026")
+		request.Header.Set("Authorization", "Bearer "+store.AdminToken())
 		response := httptest.NewRecorder()
 		mux.ServeHTTP(response, request)
 		if response.Code != http.StatusOK {

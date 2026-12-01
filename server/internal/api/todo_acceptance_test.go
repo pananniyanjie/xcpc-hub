@@ -132,7 +132,7 @@ func TestZJYYOAuth2AndImportMappingLoop(t *testing.T) {
 		"T04,星火女队,育英学院,数字学院,25计科,王教练,周八,20251005,false,true",
 	}, "\n")
 	impReq := httptest.NewRequest("POST", "/api/v1/contests/"+cid+"/teams/import-csv", strings.NewReader(csvBody))
-	impReq.Header.Set("Authorization", "Bearer tok_admin_default_2026")
+	impReq.Header.Set("Authorization", "Bearer "+srv.Store.AdminToken())
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, impReq)
 	if rec.Code != http.StatusOK {
@@ -150,7 +150,7 @@ func TestZJYYOAuth2AndImportMappingLoop(t *testing.T) {
 
 	// 8. Export upstream account mapping (CSV & JSON)
 	mapReq := httptest.NewRequest("GET", "/api/v1/contests/"+cid+"/teams/upstream-mapping?format=csv", nil)
-	mapReq.Header.Set("Authorization", "Bearer tok_admin_default_2026")
+	mapReq.Header.Set("Authorization", "Bearer "+srv.Store.AdminToken())
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, mapReq)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "zjyy_chenjing") || !strings.Contains(rec.Body.String(), "T01") {
@@ -195,9 +195,13 @@ func TestOpenAPICoverageAndScopedTokenEnforcement(t *testing.T) {
 		t.Fatalf("anonymous staff request expected 401, got %d", rec.Code)
 	}
 
+	// Seed scoped test accounts cleanly
+	_, _ = srv.Store.DB.Exec(`INSERT INTO portal_users (id, username, password_hash, role, room_scopes, api_token, display_name, created_at) VALUES ('u_coach', 'coach_t', 'h', 'coach', '[]', 'tok_test_coach', 'Coach', '2026-11-30T00:00:00Z')`)
+	_, _ = srv.Store.DB.Exec(`INSERT INTO portal_users (id, username, password_hash, role, room_scopes, api_token, display_name, created_at) VALUES ('u_bal', 'bal_t', 'h', 'balloon', '[]', 'tok_test_balloon', 'Balloon', '2026-11-30T00:00:00Z')`)
+
 	// 4. Coach role rejected with 403 on staff endpoint
 	reqCoach := httptest.NewRequest("GET", "/api/v1/contests/"+cid+"/proctor/alerts", nil)
-	reqCoach.Header.Set("Authorization", "Bearer tok_coach_default_2026")
+	reqCoach.Header.Set("Authorization", "Bearer tok_test_coach")
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, reqCoach)
 	if rec.Code != http.StatusForbidden {
@@ -206,7 +210,7 @@ func TestOpenAPICoverageAndScopedTokenEnforcement(t *testing.T) {
 
 	// 5. Balloon token allowed on balloons module, forbidden on proctor module
 	reqBalOK := httptest.NewRequest("POST", "/api/v1/contests/"+cid+"/balloons/pause", bytes.NewBufferString(`{"paused":true}`))
-	reqBalOK.Header.Set("Authorization", "Bearer tok_balloon_default_2026")
+	reqBalOK.Header.Set("Authorization", "Bearer tok_test_balloon")
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, reqBalOK)
 	if rec.Code != http.StatusOK {
@@ -214,7 +218,7 @@ func TestOpenAPICoverageAndScopedTokenEnforcement(t *testing.T) {
 	}
 
 	reqBalDenied := httptest.NewRequest("GET", "/api/v1/contests/"+cid+"/proctor/alerts", nil)
-	reqBalDenied.Header.Set("Authorization", "Bearer tok_balloon_default_2026")
+	reqBalDenied.Header.Set("Authorization", "Bearer tok_test_balloon")
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, reqBalDenied)
 	if rec.Code != http.StatusForbidden {
@@ -293,7 +297,7 @@ func TestCLICSReplayAndContractVerification(t *testing.T) {
 	for _, ep := range endpoints {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("GET", ep, nil)
-		req.Header.Set("Authorization", "Bearer tok_admin_default_2026")
+		req.Header.Set("Authorization", "Bearer "+srv.Store.AdminToken())
 		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("CLICS endpoint %s expected 200, got %d: %s", ep, rec.Code, rec.Body.String())
@@ -328,7 +332,7 @@ func TestCLICSReplayAndContractVerification(t *testing.T) {
 func TestWave3MaterialsCheckinGuardAndCertVerify(t *testing.T) {
 	srv, mux := newTestAPIServer(t)
 	cid := "mat2026"
-	auth := "Bearer tok_admin_default_2026"
+	auth := "Bearer " + srv.Store.AdminToken()
 
 	doPost := func(path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", path, strings.NewReader(body))

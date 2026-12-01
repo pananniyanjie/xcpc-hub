@@ -370,7 +370,13 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // Step 5: Spawn entry_exe with calibrated NTP offset & contest context env vars
+    // Step 5: Verify entry executable against signed manifest before launching
+    if let Err(e) = resolution.manifest.verify_entry_executable(&entry_path) {
+        eprintln!("[SECURITY] Refusing to launch {:?}: {}", entry_path, e);
+        return ExitCode::from(1);
+    }
+
+    // Step 6: Spawn entry_exe with calibrated NTP offset & contest context env vars
     match spawn_entry_executable(&entry_path, &app_dir, &opts, clock.offset_ms()) {
         Ok(pid) => {
             println!(

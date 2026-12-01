@@ -14,12 +14,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"xcpc-hub/server/internal/cds"
 )
 
 type oauthPendingState struct {
-	ContestID string
-	TeamID    string
-	ExpiresAt time.Time
+	ContestID     string
+	TeamID        string
+	InitiatorUser string
+	InitiatorRole string
+	ExpiresAt     time.Time
 }
 
 type oauthStateStore struct {
@@ -31,7 +35,7 @@ var zjyyOAuthStates = &oauthStateStore{
 	states: make(map[string]oauthPendingState),
 }
 
-func (st *oauthStateStore) issue(contestID, teamID string, ttl time.Duration) (string, time.Time) {
+func (st *oauthStateStore) issue(contestID, teamID, initiatorUser, initiatorRole string, ttl time.Duration) (string, time.Time) {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	token := hex.EncodeToString(b)
@@ -46,9 +50,11 @@ func (st *oauthStateStore) issue(contestID, teamID string, ttl time.Duration) (s
 		}
 	}
 	st.states[token] = oauthPendingState{
-		ContestID: contestID,
-		TeamID:    teamID,
-		ExpiresAt: exp,
+		ContestID:     contestID,
+		TeamID:        teamID,
+		InitiatorUser: initiatorUser,
+		InitiatorRole: initiatorRole,
+		ExpiresAt:     exp,
 	}
 	return token, exp
 }
@@ -85,6 +91,7 @@ func zjyyOAuthConfig() (baseURL, clientID, clientSecret, redirectURI string) {
 }
 
 // handleZJYYOAuthAuthorize generates an OAuth2 authorization URL with CSRF state protection.
+// Binding to a specific existing team_id requires an authenticated session owning that team or privileged staff.
 func (s *Server) handleZJYYOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 	cid := strings.TrimSpace(r.URL.Query().Get("contest_id"))
 	tid := strings.TrimSpace(r.URL.Query().Get("team_id"))
@@ -92,8 +99,25 @@ func (s *Server) handleZJYYOAuthAuthorize(w http.ResponseWriter, r *http.Request
 		respondJSON(w, http.StatusBadRequest, map[string]string{"error": "contest_id required"})
 		return
 	}
+
+	callerUser, callerRole := s.CDS.ResolveCaller(r)
+	if tid != "" {
+		if callerUser == "anonymous" && callerRole == "public" {
+			respondJSON(w, http.StatusUnauthorized, map[string]string{"error": "绑定指定队伍需要登录对应队伍账号或工作人员凭据"})
+			return
+		}
+		if !cds.IsPrivilegedRole(callerRole) {
+			var ownedTeam, ownedContest string
+			_ = s.Store.DB.QueryRow(`SELECT COALESCE(team_id,''), COALESCE(contest_id,'') FROM portal_users WHERE username = ?`, callerUser).Scan(&ownedTeam, &ownedContest)
+			if ownedTeam != tid || (ownedContest != "" && ownedContest != cid) {
+				respondJSON(w, http.StatusForbidden, map[string]string{"error": "无权为其他队伍发起 OAuth 账号绑定"})
+				return
+			}
+		}
+	}
+
 	baseURL, clientID, _, redirectURI := zjyyOAuthConfig()
-	state, exp := zjyyOAuthStates.issue(cid, tid, 10*time.Minute)
+	state, exp := zjyyOAuthStates.issue(cid, tid, callerUser, callerRole, 10*time.Minute)
 
 	q := url.Values{}
 	q.Set("response_type", "code")
@@ -186,9 +210,20 @@ func (s *Server) handleZJYYOAuthCallback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Bind verified upstream account to existing team (if team_id given) or create/update bound team record
+	// Bind verified upstream account:
+	// - If state targeted an existing local team_id, re-verify initiator authorization before writing.
+	// - If anonymous self-registration (pending.TeamID == ""), only allow oauth_<username> (never overwrite arbitrary teams).
 	tid := pending.TeamID
-	if tid == "" {
+	if tid != "" {
+		if !cds.IsPrivilegedRole(pending.InitiatorRole) {
+			var ownedTeam, ownedContest string
+			_ = s.Store.DB.QueryRow(`SELECT COALESCE(team_id,''), COALESCE(contest_id,'') FROM portal_users WHERE username = ?`, pending.InitiatorUser).Scan(&ownedTeam, &ownedContest)
+			if ownedTeam != tid || (ownedContest != "" && ownedContest != pending.ContestID) {
+				respondJSON(w, http.StatusForbidden, map[string]string{"error": "oauth callback team ownership check failed"})
+				return
+			}
+		}
+	} else {
 		tid = "oauth_" + profile.Username
 	}
 	orgID := ""
