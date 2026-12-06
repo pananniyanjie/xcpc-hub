@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>证书 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .tpl { border: 1px solid var(--border-strong); border-radius: var(--radius-lg); padding: 10px; cursor: pointer; background: #fff; transition: all .15s; }
+  .tpl:hover { border-color: var(--brand-200); }
+  .tpl.active { border-color: var(--brand-500); box-shadow: 0 0 0 1px var(--brand-500) inset; }
+  .tpl .thumb { aspect-ratio: 297/210; border-radius: 6px; position: relative; overflow: hidden; }
+  .tpl .name { margin-top: 8px; font-size: 13px; font-weight: 500; display: flex; justify-content: space-between; }
+  .th-classic { background: #fbf8f1; border: 6px double #c9a24b; }
+  .th-modern { background: linear-gradient(120deg, #fff 60%, #eef4ff 60%); border: 1px solid var(--border); }
+  .th-dark { background: #0d1b3a; }
+  .thumb i.l { position: absolute; left: 20%; right: 20%; height: 4px; border-radius: 2px; background: rgba(0,0,0,0.12); }
+  .th-dark i.l { background: rgba(255,255,255,0.2); }
+  .cert-stage { background: var(--gray-100); border-radius: var(--radius-lg); padding: 28px; display: grid; place-items: center; }
+  .cert { width: 100%; max-width: 760px; aspect-ratio: 297/210; background: #fbf8f1; border: 10px double #c9a24b; position: relative; padding: 44px 56px; color: #3b2f17; box-shadow: var(--shadow-lg); font-family: "Songti SC", "SimSun", serif; }
+  .cert .org { text-align: center; font-size: 14px; letter-spacing: .3em; color: #8a6510; }
+  .cert h2 { text-align: center; font-size: 40px; letter-spacing: .5em; margin: 14px 0 6px; font-weight: 700; }
+  .cert .body { font-size: 16px; line-height: 2; margin-top: 18px; text-indent: 2em; }
+  .cert .body b { border-bottom: 1px solid #c9a24b; padding: 0 4px; }
+  .cert .award { text-align: center; font-size: 30px; margin-top: 10px; color: #a8441c; letter-spacing: .2em; font-weight: 700; }
+  .cert .foot { position: absolute; left: 56px; right: 56px; bottom: 36px; display: flex; justify-content: space-between; align-items: flex-end; font-size: 12px; font-family: var(--font-sans); }
+  .cert .qr { width: 64px; height: 64px; background:
+      conic-gradient(from 90deg at 30% 30%, #3b2f17 25%, transparent 0) 0 0/16px 16px, #fff; border: 4px solid #fff; outline: 1px solid #c9a24b; }
+  .cert .seal { position: absolute; right: 110px; bottom: 60px; width: 96px; height: 96px; border-radius: 50%; border: 3px solid rgba(200,40,40,.7); color: rgba(200,40,40,.75); display: grid; place-items: center; font-size: 12px; transform: rotate(-12deg); font-family: var(--font-sans); }
+  .fieldmap .form-row { grid-template-columns: 100px 1fr; padding: 10px 0; }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+
+  <div class="page-header">
+    <div>
+      <div class="crumbs">赛后 <i data-icon="chevronRight" class="icon-sm"></i> 证书</div>
+      <h1>证书</h1>
+    </div>
+    <div class="actions">
+      <button class="btn"><i data-icon="download"></i>下载全部（ZIP）</button>
+      <button class="btn btn-primary" onclick="UI.openModal('issue')"><i data-icon="award"></i>签发证书</button>
+    </div>
+  </div>
+
+  <div class="grid grid-4 mb-16">
+    <div class="card stat"><div class="label">应签发</div><div class="value">129<small>份</small></div><div class="foot">金银铜 108 · 优胜奖 18 · 特别奖 3</div></div>
+    <div class="card stat"><div class="label">已签发</div><div class="value">0<small>份</small></div><div class="progress mt-8"><i style="width:0"></i></div></div>
+    <div class="card stat"><div class="label">已被核验</div><div class="value">0<small>次</small></div><div class="foot">公众可在门户“证书核验”查询</div></div>
+    <div class="card stat"><div class="label">已作废</div><div class="value">0<small>份</small></div><div class="foot">作废后核验显示“已作废”</div></div>
+  </div>
+
+  <div class="grid" style="grid-template-columns: minmax(0,1fr) 380px; align-items:start">
+    <div class="card">
+      <div class="card-header"><h3>预览</h3><div class="extra"><span class="muted" style="font-size:13px">示例数据：第 1 名 星辰大海</span><button class="btn btn-sm"><i data-icon="refresh" class="icon-sm"></i>换一个</button></div></div>
+      <div class="card-body">
+        <div class="cert-stage">
+          <div class="cert">
+            <div class="org">浙江省大学生科技竞赛委员会</div>
+            <h2>荣誉证书</h2>
+            <div class="body">
+              <b>浙江大学</b> 代表队 <b>星辰大海</b>（队员：<b>林一、王二、陈三</b>；教练：<b>张明</b>）在 2026 浙江省大学生程序设计竞赛中表现优异，荣获
+            </div>
+            <div class="award">金 奖</div>
+            <div class="seal">竞赛委员会<br>（印章）</div>
+            <div class="foot">
+              <div>证书编号 <span class="mono">ZJCPC2026-G-0001</span><br>2026 年 12 月 6 日</div>
+              <div style="text-align:center"><div class="qr"></div><div style="margin-top:4px">扫码核验</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col gap-16">
+      <div class="card">
+        <div class="card-header"><h3>模板</h3><button class="btn btn-text btn-sm"><i data-icon="upload" class="icon-sm"></i>上传底图</button></div>
+        <div class="card-body">
+          <div class="grid grid-3" style="gap:10px" id="tpls">
+            <div class="tpl active"><div class="thumb th-classic"><i class="l" style="top:30%"></i><i class="l" style="top:50%;left:30%;right:30%"></i><i class="l" style="top:66%"></i></div><div class="name">典雅</div></div>
+            <div class="tpl"><div class="thumb th-modern"><i class="l" style="top:30%;left:10%;right:50%"></i><i class="l" style="top:50%;left:10%;right:40%"></i></div><div class="name">简约</div></div>
+            <div class="tpl"><div class="thumb th-dark"><i class="l" style="top:34%"></i><i class="l" style="top:56%;left:30%;right:30%"></i></div><div class="name">深色</div></div>
+          </div>
+        </div>
+      </div>
+      <div class="card fieldmap">
+        <div class="card-header"><h3>证书内容</h3></div>
+        <div class="card-body" style="padding-top:4px;padding-bottom:4px">
+          <div class="form-row"><div class="label">颁发单位</div><input class="input" value="浙江省大学生科技竞赛委员会"></div>
+          <div class="form-row"><div class="label">落款日期</div><div class="picker" data-datetime="2026-12-06 17:00"></div></div>
+          <div class="form-row"><div class="label">编号规则</div><div class="field"><input class="input mono" value="ZJCPC2026-{奖项}-{序号}"><span class="hint">示例：ZJCPC2026-G-0001</span></div></div>
+          <div class="form-row"><div class="label">显示内容</div><div class="col" style="gap:10px;padding-top:6px">
+            <label class="check"><input type="checkbox" checked>队员姓名</label>
+            <label class="check"><input type="checkbox" checked>教练姓名</label>
+            <label class="check"><input type="checkbox">排名</label>
+            <label class="check"><input type="checkbox" checked>核验二维码</label>
+          </div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card card-flush mt-16">
+    <div class="card-header"><h3>证书列表</h3></div>
+    <div class="toolbar">
+      <div class="input-icon" style="width:240px"><i data-icon="search"></i><input class="input" placeholder="搜索编号、队伍或学校"></div>
+      <span class="filter-chip">奖项 <i data-icon="chevronDown" class="icon-sm"></i></span>
+      <span class="filter-chip">状态 <i data-icon="chevronDown" class="icon-sm"></i></span>
+    </div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th class="cell-check"><input type="checkbox"></th><th>编号</th><th>队伍</th><th>奖项</th><th>状态</th><th>核验</th><th class="cell-actions">操作</th></tr></thead>
+        <tbody>
+          <tr><td class="cell-check"><input type="checkbox"></td><td class="mono">ZJCPC2026-G-0001</td><td><div class="primary-text">星辰大海</div><div class="secondary-text">浙江大学</div></td><td>金奖</td><td><span class="status">待签发</span></td><td class="muted">—</td><td class="cell-actions"><button class="btn btn-text btn-sm">预览</button></td></tr>
+          <tr><td class="cell-check"><input type="checkbox"></td><td class="mono">ZJCPC2026-G-0002</td><td><div class="primary-text">AC 自动机</div><div class="secondary-text">杭州电子科技大学</div></td><td>金奖</td><td><span class="status">待签发</span></td><td class="muted">—</td><td class="cell-actions"><button class="btn btn-text btn-sm">预览</button></td></tr>
+          <tr><td class="cell-check"><input type="checkbox"></td><td class="mono">ZJCPC2026-S-0001</td><td><div class="primary-text">三人行必有我师</div><div class="secondary-text">浙江工业大学</div></td><td>最佳女队</td><td><span class="status">待签发</span></td><td class="muted">—</td><td class="cell-actions"><button class="btn btn-text btn-sm">预览</button></td></tr>
+          <tr><td colspan="7" class="muted" style="text-align:center;font-size:13px">签发后可在此下载 PDF 或作废单份证书</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card card-flush mt-16">
+    <div class="card-header"><h3>签发后的列表示例</h3><span class="muted" style="font-size:13px">供对照</span></div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>编号</th><th>队伍</th><th>奖项</th><th>状态</th><th>核验</th><th class="cell-actions">操作</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">ZJCPC2026-G-0001</td><td><div class="primary-text">星辰大海</div><div class="secondary-text">浙江大学</div></td><td>金奖</td><td><span class="status ok">已签发</span></td><td class="num">3 次</td><td class="cell-actions"><button class="btn btn-text btn-sm"><i data-icon="download" class="icon-sm"></i>PDF</button><button class="btn btn-text btn-sm" style="color:var(--danger)">作废</button></td></tr>
+          <tr><td class="mono">ZJCPC2026-B-0017</td><td><div class="primary-text">冲冲冲</div><div class="secondary-text">嘉兴学院</div></td><td>铜奖</td><td><span class="status">已作废</span><div class="secondary-text">队员姓名有误，已重新签发 B-0055</div></td><td class="num">0 次</td><td class="cell-actions"><button class="btn btn-text btn-sm">查看</button></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+</div></main>
+
+<div class="mask" id="issue" onclick="if(event.target===this)UI.closeModal('issue')">
+  <div class="modal">
+    <div class="modal-head"><div><h3>签发 129 份证书？</h3><p>按“典雅”模板生成 PDF，并开放公众核验。</p></div></div>
+    <div class="modal-body">
+      <dl class="desc-list"><dt>金 / 银 / 铜</dt><dd class="num">18 / 36 / 54</dd><dt>优胜奖</dt><dd class="num">18</dd><dt>特别奖</dt><dd class="num">3</dd></dl>
+      <div class="alert alert-info mt-16"><i data-icon="info"></i><div>签发后如需修改，需要作废原证书并重新签发，作废记录会保留。</div></div>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('issue')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('issue');UI.toast('已签发 129 份证书')">签发</button></div></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>原型说明 · 证书</b>评奖发布后才能签发；预览直接用真实数据渲染；作废需填写原因，核验页显示作废状态。双击收起。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'certs' }); UI.init();
+document.querySelectorAll('#tpls .tpl').forEach(t => t.onclick = () => { document.querySelectorAll('#tpls .tpl').forEach(x => x.classList.remove('active')); t.classList.add('active'); });
+</script>
+</body>
+</html>

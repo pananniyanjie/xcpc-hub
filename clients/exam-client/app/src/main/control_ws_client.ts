@@ -4,17 +4,23 @@ import * as os from 'node:os'
 import * as tls from 'node:tls'
 
 export interface ControlWSCommand {
-  type: string
+  kind?: string
+  type?: string
+  msg_id?: string
   cmd_id?: string
   action?: string
   payload?: any
 }
 
+/** onCommand 返回此值表示“现在不回报”，由调用方稍后用 sendCommandResult 补报（如重启客户端后）。 */
+export const DEFER_RESULT = '__xcpc_defer_result__'
+
 export interface ControlWSOptions {
   serverBase: string
   getHelloPayload: () => Record<string, unknown>
   getTelemetryPayload: () => Record<string, unknown>
-  onCommand: (cmd: ControlWSCommand) => Promise<void> | void
+  /** 返回值（字符串）作为回执说明；抛出异常表示执行失败。只有动作真正完成后才回报 EXECUTED。 */
+  onCommand: (cmd: ControlWSCommand) => Promise<string | void> | string | void
   onConnectionChange?: (connected: boolean) => void
 }
 
@@ -32,6 +38,9 @@ export class ControlWSClient {
   private heartbeatTimer: NodeJS.Timeout | null = null
   private handshakeDone = false
   private rawBuf = Buffer.alloc(0)
+  /** 最近一次连接失败的原因（显示在本机设置里，便于现场排查“连不上服务器”） */
+  private lastError = ''
+  private lastErrorAt = 0
 
   constructor(private readonly opts: ControlWSOptions) {}
 
@@ -53,6 +62,16 @@ export class ControlWSClient {
     this.setConnected(false)
   }
 
+  public getLastError(): { message: string; at: number } {
+    return { message: this.lastError, at: this.lastErrorAt }
+  }
+
+  private fail(message: string): void {
+    this.lastError = message
+    this.lastErrorAt = Date.now()
+    console.warn(`[control-ws] ${message}`)
+  }
+
   public isConnected(): boolean {
     return this.connected
   }
@@ -68,9 +87,30 @@ export class ControlWSClient {
     }
   }
 
+  /** 补报指令结果（服务端只接受仍处于“已发出”状态的回执）。 */
+  public sendCommandResult(msgId: string, action: string, ok: boolean, message: string): boolean {
+    const hello = this.opts.getHelloPayload()
+    return this.sendJSON({
+      ver: 1,
+      msg_id: msgId,
+      kind: 'COMMAND_RESULT',
+      action,
+      payload: ok
+        ? { ok: true, client_id: hello.client_id, status: 'EXECUTED', message }
+        : { ok: false, client_id: hello.client_id, status: 'FAILED', error: message },
+      ts: Date.now()
+    })
+  }
+
   public sendHelloNow(): void {
     if (this.connected) {
-      this.sendJSON({ type: 'HELLO', ...this.opts.getHelloPayload() })
+      this.sendJSON({
+        ver: 1,
+        msg_id: `hello_${Date.now()}`,
+        kind: 'HELLO',
+        payload: this.opts.getHelloPayload(),
+        ts: Date.now()
+      })
     }
   }
 
@@ -87,6 +127,7 @@ export class ControlWSClient {
     try {
       u = new URL(this.opts.serverBase)
     } catch {
+      this.fail(`服务器地址无效：${this.opts.serverBase || '（未配置）'}`)
       this.scheduleReconnect()
       return
     }
@@ -103,14 +144,23 @@ export class ControlWSClient {
       : net.createConnection({ host, port })
     this.socket = sock
 
+    const hello = this.opts.getHelloPayload()
+    const qs = new URLSearchParams({
+      client_id: String(hello.client_id || ''),
+      client_type: String(hello.client_type || 'exam'),
+      contest_id: String(hello.contest_id || ''),
+      room_id: String(hello.room_id || '')
+    }).toString()
+
     sock.on('connect', () => {
       const req = [
-        `GET /api/v1/control/ws HTTP/1.1`,
+        `GET /api/v1/control/ws?${qs} HTTP/1.1`,
         `Host: ${u.host}`,
         `Upgrade: websocket`,
         `Connection: Upgrade`,
         `Sec-WebSocket-Key: ${wsKey}`,
         `Sec-WebSocket-Version: 13`,
+        `X-Machine-FP: ${String(hello.machine_fp || '')}`,
         `User-Agent: xcpc-exam-client/2.1 (${os.platform()})`,
         '',
         ''
@@ -125,14 +175,16 @@ export class ControlWSClient {
         if (headerEnd < 0) return
         const head = this.rawBuf.subarray(0, headerEnd).toString('utf-8')
         if (!head.startsWith('HTTP/1.1 101')) {
+          this.fail(`服务器拒绝连接：${head.split('\r\n')[0] || '响应无效'}（地址 ${u.host} 可能不是竞赛助手服务器，或中间有代理）`)
           sock.destroy()
           return
         }
         this.rawBuf = this.rawBuf.subarray(headerEnd + 4)
         this.handshakeDone = true
         this.retryMs = 1000
+        this.lastError = ''
         this.setConnected(true)
-        this.sendJSON({ type: 'HELLO', ...this.opts.getHelloPayload() })
+        this.sendHelloNow()
         this.startHeartbeat()
       }
       this.drainFrames()
@@ -149,7 +201,16 @@ export class ControlWSClient {
     }
 
     sock.on('close', onDisconnect)
-    sock.on('error', () => {
+    sock.on('error', (err: NodeJS.ErrnoException) => {
+      const hint: Record<string, string> = {
+        ECONNREFUSED: '端口没有服务在监听（服务器未启动或端口不对）',
+        ETIMEDOUT: '连接超时（网络不通或被防火墙拦截）',
+        EHOSTUNREACH: '主机不可达（网段不通）',
+        ENETUNREACH: '网络不可达',
+        ENOTFOUND: '域名无法解析',
+        ECONNRESET: '连接被重置（防火墙或代理中断）',
+      }
+      this.fail(`无法连接 ${host}:${port}：${hint[err.code || ''] || err.message}`)
       sock.destroy()
     })
   }
@@ -158,7 +219,17 @@ export class ControlWSClient {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     this.heartbeatTimer = setInterval(() => {
       if (this.connected) {
-        this.sendJSON({ type: 'TELEMETRY', ...this.opts.getTelemetryPayload() })
+        const hello = this.opts.getHelloPayload()
+        this.sendJSON({
+          ver: 1,
+          msg_id: `tele_${Date.now()}`,
+          kind: 'TELEMETRY',
+          payload: {
+            ...hello,
+            telemetry: this.opts.getTelemetryPayload()
+          },
+          ts: Date.now()
+        })
       }
     }, 10000)
   }
@@ -207,6 +278,10 @@ export class ControlWSClient {
       this.rawBuf = this.rawBuf.subarray(offset + maskLen + payloadLen)
 
       if (opcode === 0x08) {
+        // 服务器关闭连接时附带原因（例如设备指纹不匹配）
+        const code = payload.length >= 2 ? payload.readUInt16BE(0) : 0
+        const reason = payload.length > 2 ? payload.subarray(2).toString('utf-8') : ''
+        if (code && code !== 1000) this.fail(`服务器关闭连接（${code}）${reason ? `：${reason}` : ''}`)
         this.socket?.destroy()
         return
       } else if (opcode === 0x09) {
@@ -221,27 +296,50 @@ export class ControlWSClient {
   private handleTextMessage(raw: string): void {
     try {
       const msg = JSON.parse(raw) as ControlWSCommand
-      if (msg && msg.type === 'COMMAND') {
+      if (msg && (msg.kind === 'CMD' || msg.type === 'COMMAND')) {
+        const msgId = msg.msg_id || msg.cmd_id || ''
+        if (msgId) {
+          // 先回报“已送达”（客户端已收到），执行完再回报“已执行 / 失败”
+          const hello = this.opts.getHelloPayload()
+          this.sendJSON({
+            ver: 1,
+            msg_id: msgId,
+            kind: 'COMMAND_ACK',
+            action: msg.action || '',
+            payload: { client_id: hello.client_id, status: 'DELIVERED' },
+            ts: Date.now()
+          })
+        }
         Promise.resolve(this.opts.onCommand(msg))
-          .then(() => {
-            if (msg.cmd_id) {
+          .then((note) => {
+            if (note === DEFER_RESULT) return
+            if (msgId) {
               const hello = this.opts.getHelloPayload()
               this.sendJSON({
-                type: 'ACK',
-                cmd_id: msg.cmd_id,
-                client_id: hello.client_id,
-                status: 'OK'
+                ver: 1,
+                msg_id: msgId,
+                kind: 'COMMAND_RESULT',
+                action: msg.action || '',
+                payload: { ok: true, client_id: hello.client_id, status: 'EXECUTED', message: typeof note === 'string' ? note : '' },
+                ts: Date.now()
               })
             }
           })
-          .catch(() => {
-            if (msg.cmd_id) {
+          .catch((err: any) => {
+            if (msgId) {
               const hello = this.opts.getHelloPayload()
               this.sendJSON({
-                type: 'ACK',
-                cmd_id: msg.cmd_id,
-                client_id: hello.client_id,
-                status: 'ERROR'
+                ver: 1,
+                msg_id: msgId,
+                kind: 'COMMAND_RESULT',
+                action: msg.action || '',
+                payload: {
+                  ok: false,
+                  client_id: hello.client_id,
+                  status: 'FAILED',
+                  error: err?.message || '指令执行失败'
+                },
+                ts: Date.now()
               })
             }
           })

@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>设备管理 - XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .cmd-group { margin-bottom: 18px; }
+  .cmd-group h4 { margin: 0 0 8px; font-size: 13px; color: var(--text-3); font-weight: 500; }
+  .cmd-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .cmd-card { position: relative; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); padding: 12px; cursor: pointer; background: #fff; transition: all .15s; }
+  .cmd-card:hover { border-color: var(--brand-200); background: var(--gray-25); }
+  .cmd-card.active { border-color: var(--brand-500); background: var(--brand-50); box-shadow: 0 0 0 1px var(--brand-500) inset; }
+  .cmd-card.disabled { opacity: .45; cursor: not-allowed; background: var(--bg-subtle); }
+  .cmd-card .ic { width: 32px; height: 32px; border-radius: 8px; background: var(--gray-100); display: grid; place-items: center; color: var(--text-2); margin-bottom: 8px; }
+  .cmd-card.active .ic { background: var(--brand-500); color: #fff; }
+  .cmd-card.danger-cmd .ic { background: var(--danger-bg); color: var(--danger); }
+  .cmd-card .t { font-weight: 500; }
+  .cmd-card .d { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+  .cmd-card .tag { position: absolute; top: 10px; right: 10px; }
+  .summary { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; }
+  .receipt-row { display: flex; align-items: center; gap: 12px; padding: 10px 20px; border-bottom: 1px solid var(--gray-100); }
+  .receipt-row .grow small { display: block; color: var(--text-3); font-size: 12px; }
+  .pair-code { font-family: var(--font-num); font-size: 28px; letter-spacing: .2em; font-weight: 600; }
+  .pane-param { display: none; }
+  .pane-param.show { display: block; }
+  .device-row { cursor: pointer; }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+  <div class="page-header">
+    <div>
+      <div class="crumbs">赛中运行</div>
+      <h1>设备管理</h1>
+    </div>
+    <div class="actions">
+      <button class="btn"><i data-icon="download"></i>导出清单</button>
+      <button class="btn"><i data-icon="history"></i>指令记录</button>
+    </div>
+  </div>
+
+  <div class="grid grid-4 mb-16">
+    <div class="card stat"><div class="label"><span class="status ok"></span>在线</div><div class="value">205<small>/ 214</small></div><div class="foot"><div class="progress ok grow"><i style="width:96%"></i></div></div></div>
+    <div class="card stat"><div class="label"><span class="status"></span>离线</div><div class="value">9</div><div class="foot">其中考试机 7 台，打印站 2 台</div></div>
+    <div class="card stat"><div class="label"><span class="status warn"></span>版本落后</div><div class="value">12</div><div class="foot">当前版本 2.3.1 · <a href="#">批量更新</a></div></div>
+    <div class="card stat"><div class="label"><span class="status danger"></span>网络策略未生效</div><div class="value">3</div><div class="foot">策略版本 v7 · <a href="#">查看</a></div></div>
+  </div>
+
+  <div class="card">
+    <div class="tabs">
+      <div class="tab active">全部 <span class="count">214</span></div>
+      <div class="tab">考试机 <span class="count">186</span></div>
+      <div class="tab">打印站 <span class="count">8</span></div>
+      <div class="tab">赛场大屏 <span class="count">6</span></div>
+      <div class="tab">指挥屏 <span class="count">2</span></div>
+      <div class="tab">移动终端 <span class="count">12</span></div>
+    </div>
+    <div class="toolbar">
+      <div class="input-icon" style="width:260px"><i data-icon="search"></i><input class="input" placeholder="搜索设备名、机位、IP"></div>
+      <div class="filters">
+        <span class="filter-chip applied"><i data-icon="building" class="icon-sm"></i>机房：302、303 <i data-icon="x" class="icon-sm"></i></span>
+        <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>状态</span>
+        <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>版本</span>
+        <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>网络策略</span>
+      </div>
+      <div class="grow"></div>
+      <span class="muted" style="font-size:13px">共 78 台 · 每 5 秒自动刷新</span>
+    </div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr>
+          <th class="cell-check"><input type="checkbox" id="check-all"></th>
+          <th>设备</th><th>机房</th><th>IP 地址</th><th>版本</th><th>网络策略</th><th>最后心跳</th><th></th>
+        </tr></thead>
+        <tbody id="device-body"></tbody>
+      </table>
+    </div>
+  </div>
+</div></main>
+
+<!-- 批量操作条 -->
+<div class="bulk-bar" id="bulk">
+  <span>已选 <b class="num" id="sel-count">0</b> 台</span>
+  <span class="sep"></span>
+  <button class="btn btn-primary btn-sm" onclick="openCmd()"><i data-icon="send"></i>下发指令</button>
+  <button class="btn btn-sm"><i data-icon="video"></i>查看画面</button>
+  <button class="btn btn-sm"><i data-icon="download"></i>导出</button>
+  <button class="btn btn-sm" onclick="clearSel()" title="取消选择"><i data-icon="x"></i></button>
+</div>
+
+<!-- 下发指令 3 步弹窗 -->
+<div class="mask" id="cmd-modal">
+  <div class="modal modal-lg">
+    <div class="modal-head">
+      <div>
+        <h3>下发指令</h3>
+        <p>目标：已选 <span class="num">24</span> 台考试机（302 机房 20 台、303 机房 4 台）</p>
+      </div>
+      <button class="icon-btn" onclick="UI.closeModal('cmd-modal')"><i data-icon="x"></i></button>
+    </div>
+    <div style="padding:16px 24px 0">
+      <div class="steps" id="steps">
+        <div class="step active" data-s="1"><span class="no">1</span>选择指令</div><div class="step-line"></div>
+        <div class="step" data-s="2"><span class="no">2</span>配置参数</div><div class="step-line"></div>
+        <div class="step" data-s="3"><span class="no">3</span>确认下发</div>
+      </div>
+    </div>
+    <div class="modal-body" style="min-height:420px">
+      <!-- step1 -->
+      <div id="s1">
+        <div class="cmd-group"><h4>屏幕与会话</h4><div class="cmd-grid">
+          <div class="cmd-card" data-cmd="lock"><div class="ic"><i data-icon="lock"></i></div><div class="t">锁屏</div><div class="d">遮挡屏幕，暂停操作</div></div>
+          <div class="cmd-card" data-cmd="unlock"><div class="ic"><i data-icon="unlock"></i></div><div class="t">解除锁屏</div><div class="d">恢复选手操作</div></div>
+          <div class="cmd-card active" data-cmd="msg"><div class="ic"><i data-icon="message"></i></div><div class="t">发送消息</div><div class="d">在考试机上显示通知</div></div>
+          <div class="cmd-card" data-cmd="shot"><div class="ic"><i data-icon="camera"></i></div><div class="t">截取屏幕</div><div class="d">保存当前画面作为记录</div></div>
+        </div></div>
+        <div class="cmd-group"><h4>客户端</h4><div class="cmd-grid">
+          <div class="cmd-card" data-cmd="restart-app"><div class="ic"><i data-icon="refresh"></i></div><div class="t">重启客户端</div><div class="d">约 10 秒，答题状态保留</div></div>
+          <div class="cmd-card" data-cmd="reload"><div class="ic"><i data-icon="download"></i></div><div class="t">刷新配置</div><div class="d">重新拉取赛事配置</div></div>
+          <div class="cmd-card" data-cmd="update"><div class="ic"><i data-icon="package"></i></div><div class="t">强制更新</div><div class="d">更新到 2.3.1</div></div>
+        </div></div>
+        <div class="cmd-group"><h4>系统</h4><div class="cmd-grid">
+          <div class="cmd-card danger-cmd" data-cmd="reboot" data-danger="1"><span class="tag tag-danger">高危</span><div class="ic"><i data-icon="power"></i></div><div class="t">重启计算机</div><div class="d">约 1 分钟不可用</div></div>
+          <div class="cmd-card danger-cmd" data-cmd="shutdown" data-danger="1"><span class="tag tag-danger">高危</span><div class="ic"><i data-icon="power"></i></div><div class="t">关机</div><div class="d">需人工到场开机</div></div>
+        </div></div>
+        <div class="cmd-group"><h4>网络</h4><div class="cmd-grid">
+          <div class="cmd-card" data-cmd="policy"><div class="ic"><i data-icon="shield"></i></div><div class="t">切换网络策略</div><div class="d">应用其他访问规则</div></div>
+          <div class="cmd-card" data-cmd="allow"><div class="ic"><i data-icon="globe"></i></div><div class="t">临时放行</div><div class="d">限时允许某个网址</div></div>
+        </div></div>
+        <div class="cmd-group" style="margin-bottom:0"><h4>大屏</h4><div class="cmd-grid">
+          <div class="cmd-card disabled" title="所选设备中没有大屏"><div class="ic"><i data-icon="tv"></i></div><div class="t row gap-4">切换场景 <span class="tip" data-tip="仅适用于赛场大屏和指挥屏。所选 24 台均为考试机。"><i data-icon="info" class="icon-sm"></i></span></div><div class="d">不适用于考试机</div></div>
+        </div></div>
+      </div>
+
+      <!-- step2 -->
+      <div id="s2" class="hidden">
+        <div class="pane-param show" id="p-msg">
+          <div class="form">
+            <div class="field"><label>级别</label>
+              <div class="segmented"><button class="active">普通</button><button>重要</button><button>紧急</button></div>
+            </div>
+            <div class="field"><label>显示方式</label>
+              <div class="grid grid-3" data-option-group>
+                <div class="option-card" data-value="corner"><span class="radio"></span><div><div class="title">角落通知</div><div class="desc">右下角弹出，不打断答题</div></div></div>
+                <div class="option-card active" data-value="center"><span class="radio"></span><div><div class="title">居中弹窗</div><div class="desc">屏幕中央显示，关闭后继续</div></div></div>
+                <div class="option-card" data-value="full"><span class="radio"></span><div><div class="title">全屏覆盖</div><div class="desc">遮挡全部内容，适合紧急通知</div></div></div>
+              </div>
+            </div>
+            <div class="field"><label>标题<span class="req">*</span></label><input class="input" value="请勿离开座位"></div>
+            <div class="field"><label>内容<span class="req">*</span></label><textarea class="textarea" rows="3">机房正在进行网络检查，请保持在座位上，检查期间可继续答题。</textarea><span class="hint">最多 200 字，当前 30 字</span></div>
+            <div class="row-between"><div><div>需要选手确认</div><div class="muted" style="font-size:12px">选手点击“我已知晓”后，回执中显示为已确认</div></div><span class="switch on"></span></div>
+          </div>
+        </div>
+        <div class="pane-param" id="p-lock">
+          <div class="form">
+            <div class="field"><label>锁屏提示</label><input class="input" value="比赛暂停中，请等待监考员通知"><span class="hint">显示在锁屏画面中央</span></div>
+            <div class="row-between"><div>显示比赛剩余时间</div><span class="switch on"></span></div>
+            <div class="field"><label>解锁方式</label>
+              <div class="segmented" id="unlock-seg"><button class="active" onclick="document.getElementById('auto-unlock').classList.add('hidden')">手动解锁</button><button onclick="document.getElementById('auto-unlock').classList.remove('hidden')">定时自动解锁</button></div>
+            </div>
+            <div class="field hidden" id="auto-unlock"><label>解锁时间</label><div class="picker" data-datetime="2026-12-06 11:15" style="width:320px"></div><span class="hint">到达该时间后自动解锁，也可提前手动解锁</span></div>
+          </div>
+        </div>
+        <div class="pane-param" id="p-policy">
+          <div class="form">
+            <div class="field"><label>网络策略</label>
+              <select class="select"><option>正式比赛 · 仅评测系统与参考文档（v7）</option><option>热身赛 · 额外放行练习平台（v3）</option><option>赛前调试 · 不限制（v1）</option></select>
+              <span class="hint">策略在“考试端策略”中维护</span>
+            </div>
+            <div class="alert alert-info"><i data-icon="info"></i><div>新策略放行 3 个网址，比当前策略少 1 个：<span class="mono">cppreference.com</span> 将被拦截。</div></div>
+          </div>
+        </div>
+        <div class="pane-param" id="p-generic">
+          <div class="empty" style="padding:32px"><div class="ill"><i data-icon="check"></i></div><h4>该指令无需额外设置</h4><p>点击“下一步”确认目标设备</p></div>
+        </div>
+      </div>
+
+      <!-- step3 -->
+      <div id="s3" class="hidden">
+        <div class="summary">
+          <dl class="desc-list">
+            <dt>指令</dt><dd id="sum-cmd"><b>发送消息</b> · 居中弹窗 · 需要选手确认</dd>
+            <dt>目标</dt><dd><b class="num">24</b> 台考试机 <span class="muted">（在线 22 / 离线 2）</span></dd>
+            <dt>机房</dt><dd>302 机房 20 台，303 机房 4 台</dd>
+            <dt>离线设备</dt><dd class="row-between"><span>302-031、303-007</span><span class="row" style="font-size:13px">上线后补发 <span class="switch on"></span></span></dd>
+          </dl>
+        </div>
+        <div class="alert alert-warn mt-16" id="risk-normal"><i data-icon="alert"></i><div>选手将在答题界面看到这条消息。发送后无法撤回，但可以再发一条更正消息。</div></div>
+        <div id="risk-danger" class="hidden mt-16">
+          <div class="alert alert-danger"><i data-icon="alert"></i><div><strong>24 台计算机将立即重启。</strong>重启期间约 1 分钟无法答题，比赛计时不暂停。答题状态由客户端保存，重启后自动恢复。</div></div>
+          <div class="field mt-16"><label>输入“确认”以继续</label><input class="input" id="danger-input" placeholder="确认" style="width:200px"></div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-text hidden" id="btn-prev" onclick="go(step-1)"><i data-icon="chevronLeft"></i>上一步</button>
+      <div class="right">
+        <button class="btn" onclick="UI.closeModal('cmd-modal')">取消</button>
+        <button class="btn btn-primary" id="btn-next" onclick="next()">下一步</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 指令回执抽屉 -->
+<div class="drawer-mask" id="receipt" onclick="if(event.target===this)UI.toggleDrawer('receipt')">
+  <div class="drawer">
+    <div class="card-header"><div><h3>指令回执</h3><div class="muted" style="font-size:12px;margin-top:2px">发送消息 · 10:42:03 · 林知远</div></div><button class="icon-btn" onclick="UI.toggleDrawer('receipt')"><i data-icon="x"></i></button></div>
+    <div style="padding:16px 20px;border-bottom:1px solid var(--border)">
+      <div class="row-between mb-8"><span>已送达 <b class="num">21</b> / 24</span><span class="muted" style="font-size:13px">执行 19 · 失败 1 · 等待上线 2</span></div>
+      <div class="progress ok"><i style="width:87.5%"></i></div>
+      <div class="row mt-12"><button class="btn btn-sm"><i data-icon="refresh"></i>重试失败项</button><span class="segmented" style="margin-left:auto"><button class="active">全部</button><button>失败</button><button>未完成</button></span></div>
+    </div>
+    <div style="overflow-y:auto;flex:1" id="receipt-list"></div>
+  </div>
+</div>
+
+<!-- 设备详情抽屉 -->
+<div class="drawer-mask" id="device-drawer" onclick="if(event.target===this)UI.toggleDrawer('device-drawer')">
+  <div class="drawer">
+    <div class="card-header">
+      <div class="row gap-12"><div class="ic" style="width:36px;height:36px;border-radius:8px;background:var(--gray-100);display:grid;place-items:center"><i data-icon="monitor"></i></div>
+        <div><h3>302-017 考试机</h3><div class="row mt-8" style="margin-top:2px"><span class="status ok">在线</span><span class="muted" style="font-size:12px">· 心跳 2 秒前</span></div></div></div>
+      <button class="icon-btn" onclick="UI.toggleDrawer('device-drawer')"><i data-icon="x"></i></button>
+    </div>
+    <div style="padding:12px 20px;border-bottom:1px solid var(--border)" class="row">
+      <button class="btn btn-primary btn-sm"><i data-icon="video"></i>查看画面</button>
+      <button class="btn btn-sm" onclick="UI.toggleDrawer('device-drawer');openCmd()"><i data-icon="send"></i>下发指令</button>
+      <button class="btn btn-sm"><i data-icon="swap"></i>换座</button>
+      <button class="btn btn-text btn-sm" style="margin-left:auto"><i data-icon="more"></i></button>
+    </div>
+    <div style="overflow-y:auto;flex:1;padding:16px 20px" class="col gap-16">
+      <div><div class="section-title">绑定信息</div>
+        <dl class="desc-list"><dt>机位</dt><dd>302 机房 · 302-017</dd><dt>队伍</dt><dd><a href="console-team.html">星辰大海</a> · 浙江工业大学</dd><dt>检录</dt><dd><span class="tag tag-ok">比赛中</span></dd></dl></div>
+      <div><div class="section-title">设备</div>
+        <dl class="desc-list"><dt>设备名</dt><dd class="mono">EXAM-302-017</dd><dt>IP 地址</dt><dd class="mono">192.168.32.117</dd><dt>客户端</dt><dd>2.3.1 <span class="tag tag-ok">最新</span></dd><dt>系统</dt><dd>Windows 10 专业版 22H2</dd><dt>网络策略</dt><dd>正式比赛 v7 · 已生效 · 今日拦截 4 次</dd></dl></div>
+      <div><div class="section-title">运行状态</div>
+        <div class="grid grid-3" style="gap:10px">
+          <div class="card stat" style="padding:12px"><div class="label">CPU</div><div class="value" style="font-size:20px">18<small>%</small></div></div>
+          <div class="card stat" style="padding:12px"><div class="label">内存</div><div class="value" style="font-size:20px">5.2<small>/ 16G</small></div></div>
+          <div class="card stat" style="padding:12px"><div class="label">时钟偏差</div><div class="value" style="font-size:20px">12<small>ms</small></div></div>
+        </div></div>
+      <div><div class="section-title">最近指令</div>
+        <div class="timeline">
+          <div class="tl-item ok"><div class="tl-time">10:42:05</div><div class="tl-title">发送消息“请勿离开座位” · 已确认</div><div class="tl-meta">林知远</div></div>
+          <div class="tl-item ok"><div class="tl-time">09:00:00</div><div class="tl-title">切换阶段：比赛开始</div><div class="tl-meta">赛程自动推进</div></div>
+          <div class="tl-item ok"><div class="tl-time">08:31:44</div><div class="tl-title">切换网络策略：正式比赛 v7</div><div class="tl-meta">王主任</div></div>
+        </div></div>
+      <div><div class="section-title">屏幕配对码</div>
+        <div class="card card-pad row-between"><div><div class="pair-code">482 913</div><div class="muted" style="font-size:12px">在考试机上按 Ctrl+Shift+P 显示，用于现场核对设备</div></div><button class="btn btn-sm"><i data-icon="refresh"></i>重新生成</button></div></div>
+    </div>
+  </div>
+</div>
+
+<div class="proto-note"><b>原型说明 · 设备管理</b>勾选表格中的设备后，底部出现批量操作条。“下发指令”三步完成：选指令 → 填参数 → 确认，全程无需手写指令码或 JSON。在第 1 步选择“重启计算机”可查看高危确认。点击任意行打开设备详情。双击本便签可折叠。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'devices' });
+
+const rooms = ['302', '302', '302', '303'];
+const names = ['星辰大海','AC 自动机','二分查找人生','动态规划大师','线段树之歌','贪心不足','图论小队','莫队算法','位运算达人','并查集联盟','三个臭皮匠','快速幂'];
+const schools = ['浙江工业大学','杭州电子科技大学','浙江理工大学','浙江大学','宁波大学','温州大学'];
+const body = document.getElementById('device-body');
+let rows = '';
+for (let i = 1; i <= 24; i++) {
+  const room = i > 20 ? '303' : '302';
+  const seat = `${room}-${String(i > 20 ? i - 20 : i).padStart(3, '0')}`;
+  const offline = i === 7 || i === 23;
+  const old = i % 9 === 0;
+  const pol = offline ? '<span class="status">未知</span>' : (i === 13 ? '<span class="status danger">未生效</span>' : '<span class="status ok">v7 已生效</span>');
+  rows += `<tr class="device-row" data-i="${i}">
+    <td class="cell-check" onclick="event.stopPropagation()"><input type="checkbox" class="row-check" ${i <= 24 && i !== 0 ? '' : ''}></td>
+    <td><div class="row gap-12"><span class="status ${offline ? '' : 'ok'}"></span><div><div class="primary-text">${seat}</div><div class="secondary-text">${names[i % names.length]} · ${schools[i % schools.length]}</div></div></div></td>
+    <td>${room} 机房</td>
+    <td class="mono">192.168.${room === '302' ? 32 : 33}.${100 + i}</td>
+    <td>${old ? '<span class="tag tag-warn">2.2.8 · 落后</span>' : '<span class="muted">2.3.1</span>'}</td>
+    <td>${pol}</td>
+    <td class="muted">${offline ? '<span style="color:var(--danger)">6 分钟前</span>' : (i % 3 + 1) + ' 秒前'}</td>
+    <td class="cell-actions" onclick="event.stopPropagation()"><button class="btn btn-text btn-sm"><i data-icon="video"></i></button><button class="btn btn-text btn-sm"><i data-icon="more"></i></button></td>
+  </tr>`;
+}
+body.innerHTML = rows;
+hydrateIcons(body);
+
+const bulk = document.getElementById('bulk');
+function updateSel() {
+  const n = document.querySelectorAll('.row-check:checked').length;
+  document.getElementById('sel-count').textContent = n;
+  bulk.classList.toggle('show', n > 0);
+  document.querySelectorAll('.row-check').forEach(c => c.closest('tr').classList.toggle('selected', c.checked));
+}
+document.querySelectorAll('.row-check').forEach(c => c.addEventListener('change', updateSel));
+document.getElementById('check-all').addEventListener('change', e => { document.querySelectorAll('.row-check').forEach(c => c.checked = e.target.checked); updateSel(); });
+function clearSel() { document.querySelectorAll('.row-check, #check-all').forEach(c => c.checked = false); updateSel(); }
+document.querySelectorAll('.device-row').forEach(r => r.addEventListener('click', () => UI.toggleDrawer('device-drawer')));
+// 默认全选演示
+document.getElementById('check-all').click();
+
+// 指令向导
+let step = 1, cmd = 'msg';
+const cmdLabel = { lock:'锁屏', unlock:'解除锁屏', msg:'发送消息', shot:'截取屏幕', 'restart-app':'重启客户端', reload:'刷新配置', update:'强制更新', reboot:'重启计算机', shutdown:'关机', policy:'切换网络策略', allow:'临时放行' };
+document.querySelectorAll('.cmd-card:not(.disabled)').forEach(c => c.addEventListener('click', () => {
+  document.querySelectorAll('.cmd-card').forEach(x => x.classList.remove('active'));
+  c.classList.add('active'); cmd = c.dataset.cmd;
+}));
+function openCmd() { go(1); UI.openModal('cmd-modal'); }
+function go(s) {
+  step = s;
+  [1,2,3].forEach(i => document.getElementById('s'+i).classList.toggle('hidden', i !== s));
+  document.querySelectorAll('#steps .step').forEach(el => {
+    const n = +el.dataset.s; el.classList.toggle('active', n === s); el.classList.toggle('done', n < s);
+  });
+  document.getElementById('btn-prev').classList.toggle('hidden', s === 1);
+  const danger = cmd === 'reboot' || cmd === 'shutdown';
+  const nb = document.getElementById('btn-next');
+  nb.textContent = s === 3 ? `下发到 24 台` : '下一步';
+  nb.className = 'btn ' + (s === 3 && danger ? 'btn-danger' : 'btn-primary');
+  if (s === 2) {
+    document.querySelectorAll('.pane-param').forEach(p => p.classList.remove('show'));
+    const id = { msg:'p-msg', lock:'p-lock', policy:'p-policy' }[cmd] || 'p-generic';
+    document.getElementById(id).classList.add('show');
+  }
+  if (s === 3) {
+    document.getElementById('sum-cmd').innerHTML = `<b>${cmdLabel[cmd]}</b>` + (cmd === 'msg' ? ' · 居中弹窗 · 需要选手确认' : cmd === 'lock' ? ' · 手动解锁 · 显示剩余时间' : '');
+    document.getElementById('risk-normal').classList.toggle('hidden', danger);
+    document.getElementById('risk-danger').classList.toggle('hidden', !danger);
+  }
+}
+function next() {
+  if (step < 3) return go(step + 1);
+  const danger = cmd === 'reboot' || cmd === 'shutdown';
+  if (danger && document.getElementById('danger-input').value.trim() !== '确认') {
+    document.getElementById('danger-input').classList.add('input-error'); return;
+  }
+  UI.closeModal('cmd-modal');
+  UI.toast(`已向 24 台设备下发“${cmdLabel[cmd]}”`);
+  UI.toggleDrawer('receipt');
+}
+
+// 回执列表
+const rl = [];
+for (let i = 1; i <= 24; i++) {
+  const room = i > 20 ? '303' : '302';
+  const seat = `${room}-${String(i > 20 ? i - 20 : i).padStart(3, '0')}`;
+  let st = '<span class="status ok">已执行</span>', sub = '选手已确认 · 10:42:0' + (i % 9);
+  if (i === 7 || i === 23) { st = '<span class="status">等待上线</span>'; sub = '设备离线，上线后自动补发'; }
+  else if (i === 15) { st = '<span class="status danger">失败</span>'; sub = '客户端无响应（超时 10 秒）'; }
+  else if (i === 4 || i === 11) { st = '<span class="status info">已送达</span>'; sub = '等待选手确认'; }
+  rl.push(`<div class="receipt-row"><div class="grow"><b class="num">${seat}</b><small>${sub}</small></div>${st}${i === 15 ? '<button class="btn btn-sm">重试</button>' : ''}</div>`);
+}
+rl.sort((a, b) => (b.includes('失败') - a.includes('失败')));
+document.getElementById('receipt-list').innerHTML = rl.join('');
+
+UI.init();
+</script>
+</body>
+</html>

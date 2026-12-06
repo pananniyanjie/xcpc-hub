@@ -24,12 +24,16 @@ type NetworkPolicy struct {
 
 // OfflineEventItem represents a cached client-side proctoring or firewall event flushed upon reconnect.
 type OfflineEventItem struct {
-	EventKey       string                 `json:"event_key"`
-	AlertType      string                 `json:"alert_type"`
-	Severity       string                 `json:"severity"`
-	Title          string                 `json:"title"`
-	Detail         map[string]interface{} `json:"detail"`
-	VideoOffsetSec int                    `json:"video_offset_sec"`
+	EventKey          string                 `json:"event_key"`
+	AlertType         string                 `json:"alert_type"`
+	ObservedAt        string                 `json:"observed_at"`
+	ObservedTeamID    string                 `json:"observed_team_id"`
+	ObservedSeatID    string                 `json:"observed_seat_id"`
+	ObservedContestID string                 `json:"observed_contest_id"`
+	Severity          string                 `json:"severity"`
+	Title             string                 `json:"title"`
+	Detail            map[string]interface{} `json:"detail"`
+	VideoOffsetSec    int                    `json:"video_offset_sec"`
 }
 
 func defaultNetworkPolicy(contestID, roomID string) NetworkPolicy {
@@ -73,7 +77,7 @@ func (s *Service) GetNetworkPolicy(contestID, roomID string) NetworkPolicy {
 		       COALESCE(policy_version, 1),
 		       COALESCE(updated_at, '')
 		FROM policy_profiles
-		WHERE contest_id = ? AND (room_id = ? OR room_id = '')
+		WHERE contest_id = ? AND (room_id = '' OR (room_id = ? AND COALESCE(network_saved, 0) = 1))
 		ORDER BY CASE WHEN room_id = ? AND ? != '' THEN 0 ELSE 1 END, policy_version DESC
 		LIMIT 1
 	`, contestID, roomID, roomID, roomID).Scan(&enforceMode, &domainsRaw, &urlsRaw, &cidrsRaw, &ver, &updatedAt)
@@ -138,9 +142,10 @@ func (s *Service) SaveAndBroadcastNetworkPolicy(contestID, roomID string, req Ne
 	cidrJSON, _ := json.Marshal(cidrs)
 
 	_, err = s.Store.DB.Exec(`
-		INSERT INTO policy_profiles (id, contest_id, room_id, name, allowed_cidrs, allowed_urls, network_enforce_mode, allowed_domains, policy_version, updated_at)
-		VALUES (?, ?, ?, '考场网络白名单策略', ?, ?, ?, ?, ?, ?)
+		INSERT INTO policy_profiles (id, contest_id, room_id, name, allowed_cidrs, allowed_urls, network_enforce_mode, allowed_domains, policy_version, updated_at, network_saved)
+		VALUES (?, ?, ?, '考场网络白名单策略', ?, ?, ?, ?, ?, ?, 1)
 		ON CONFLICT(id) DO UPDATE SET
+			network_saved = 1,
 			allowed_cidrs = excluded.allowed_cidrs,
 			allowed_urls = excluded.allowed_urls,
 			network_enforce_mode = excluded.network_enforce_mode,
@@ -197,6 +202,25 @@ func (s *Service) IngestOfflineAlertBatch(contestID, clientID, roomID, seatCode,
 			it.Detail["event_key"] = it.EventKey
 		}
 		it.Detail["offline_replayed"] = true
+		if _, tracked := examActivityKinds[atype]; tracked {
+			if isCookieActivity(atype) {
+				observedAt, _ := time.Parse(time.RFC3339Nano, it.ObservedAt)
+				observation := cookieObservation{
+					contestID: it.ObservedContestID,
+					teamID:    it.ObservedTeamID,
+					seatID:    it.ObservedSeatID,
+					eventKey:  it.EventKey,
+				}
+				created, err := s.recordExamActivity(contestID, clientID, atype, observedAt, &observation, it.Detail, it.VideoOffsetSec)
+				if err != nil {
+					return accepted, err
+				}
+				if created {
+					accepted++
+				}
+			}
+			continue
+		}
 		_, created := s.RecordAlert(contestID, roomID, seatCode, teamID, clientID, sev, atype, title, it.Detail, "", it.VideoOffsetSec)
 		if created {
 			accepted++

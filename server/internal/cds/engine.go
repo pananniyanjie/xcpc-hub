@@ -51,7 +51,9 @@ func NewEngine(store *storage.Store, evBus *bus.EventBus) *Engine {
 
 func IsPrivilegedRole(role string) bool {
 	switch role {
-	case "admin", "staff", "judge", "balloon", "analyst", "presAdmin", "proctor":
+	case "admin", "staff", "judge", "balloon", "analyst", "presAdmin", "proctor",
+		"sys_admin", "director", "tech_support", "registrar", "balloon_coord",
+		"broadcast_dir", "observer", "photographer", "runner", "multi":
 		return true
 	default:
 		return false
@@ -59,35 +61,102 @@ func IsPrivilegedRole(role string) bool {
 }
 
 func (e *Engine) ResolveCaller(r *http.Request) (username, role string) {
+	resolveByToken := func(tok string) (string, string, bool) {
+		if tok == "" {
+			return "", "", false
+		}
+		var u, rl, st string
+		if err := e.Store.DB.QueryRow(`SELECT username, role, COALESCE(status,'active') FROM portal_users WHERE api_token = ?`, tok).Scan(&u, &rl, &st); err == nil {
+			if st == "disabled" {
+				return "", "", false
+			}
+			return u, rl, true
+		}
+		// Check hashed api_tokens table
+		th := storage.HashPassword(tok)
+		var uid, rev, exp string
+		if err := e.Store.DB.QueryRow(`SELECT user_id, COALESCE(revoked_at,''), COALESCE(expires_at,'') FROM api_tokens WHERE token_hash = ?`, th).Scan(&uid, &rev, &exp); err == nil && rev == "" {
+			if exp == "" || exp > time.Now().Format(time.RFC3339) {
+				if err2 := e.Store.DB.QueryRow(`SELECT username, role FROM portal_users WHERE id = ? AND COALESCE(status,'active') != 'disabled'`, uid).Scan(&u, &rl); err2 == nil {
+					_, _ = e.Store.DB.Exec(`UPDATE api_tokens SET last_used_at = ? WHERE token_hash = ?`, time.Now().Format(time.RFC3339), th)
+					return u, rl, true
+				}
+			}
+		}
+		// Check external tool_accounts table
+		var tu, tscope, texp string
+		if err := e.Store.DB.QueryRow(`SELECT username, role_scope, COALESCE(expires_at,'') FROM tool_accounts WHERE api_token = ?`, tok).Scan(&tu, &tscope, &texp); err == nil {
+			if texp != "" && texp <= time.Now().Format(time.RFC3339) {
+				e.LogToolEvent(tu, "expired", requestIP(r), "账号已过期")
+			}
+			if (texp == "" || texp > time.Now().Format(time.RFC3339)) && e.toolAuthCheck(r, tu) {
+				_, _ = e.Store.DB.Exec(`UPDATE tool_accounts SET last_connected_at = ? WHERE api_token = ?`, time.Now().Format(time.RFC3339), tok)
+				mapped := "public"
+				switch tscope {
+				case "admin", "manage":
+					mapped = "presAdmin"
+				case "presentation":
+					mapped = "presentation"
+				case "balloon":
+					mapped = "balloon"
+				case "analyst", "live":
+					mapped = "analyst"
+				}
+				return tu, mapped, true
+			}
+		}
+		return "", "", false
+	}
+
 	// 1. Bearer token
 	auth := r.Header.Get("Authorization")
 	if strings.HasPrefix(auth, "Bearer ") {
 		tok := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-		var u, rl string
-		err := e.Store.DB.QueryRow(`SELECT username, role FROM portal_users WHERE api_token = ?`, tok).Scan(&u, &rl)
-		if err == nil {
+		if u, rl, ok := resolveByToken(tok); ok {
 			return u, rl
 		}
 	}
-	// 2. Basic Auth (CDSAuth compatible)
+	// 2. Basic Auth (CDSAuth & external tool accounts compatible)
 	if strings.HasPrefix(auth, "Basic ") {
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(auth, "Basic "))
 		if err == nil {
 			parts := strings.SplitN(string(raw), ":", 2)
 			if len(parts) == 2 {
-				var rl string
-				err := e.Store.DB.QueryRow(`SELECT role FROM portal_users WHERE username = ? AND password_hash = ?`,
-					parts[0], storage.HashPassword(parts[1])).Scan(&rl)
-				if err == nil {
+				var rl, st string
+				err := e.Store.DB.QueryRow(`SELECT role, COALESCE(status,'active') FROM portal_users WHERE username = ? AND password_hash = ?`,
+					parts[0], storage.HashPassword(parts[1])).Scan(&rl, &st)
+				if err == nil && st != "disabled" {
 					return parts[0], rl
+				}
+				var tscope, texp string
+				if err2 := e.Store.DB.QueryRow(`SELECT role_scope, COALESCE(expires_at,'') FROM tool_accounts WHERE username = ? AND password_hash = ?`,
+					parts[0], storage.HashPassword(parts[1])).Scan(&tscope, &texp); err2 != nil {
+					e.LogToolEvent(parts[0], "auth_failed", requestIP(r), "密码错误")
+				} else if texp != "" && texp <= time.Now().Format(time.RFC3339) {
+					e.LogToolEvent(parts[0], "expired", requestIP(r), "账号已过期")
+				} else if e.toolAuthCheck(r, parts[0]) {
+					{
+						_, _ = e.Store.DB.Exec(`UPDATE tool_accounts SET last_connected_at = ? WHERE username = ?`, time.Now().Format(time.RFC3339), parts[0])
+						switch tscope {
+						case "admin", "manage":
+							return parts[0], "presAdmin"
+						case "presentation":
+							return parts[0], "presentation"
+						case "balloon":
+							return parts[0], "balloon"
+						case "analyst", "live":
+							return parts[0], "analyst"
+						default:
+							return parts[0], "public"
+						}
+					}
 				}
 			}
 		}
 	}
 	// 3. Query token fallback (?token=...)
 	if qtok := r.URL.Query().Get("token"); qtok != "" {
-		var u, rl string
-		if err := e.Store.DB.QueryRow(`SELECT username, role FROM portal_users WHERE api_token = ?`, qtok).Scan(&u, &rl); err == nil {
+		if u, rl, ok := resolveByToken(qtok); ok {
 			return u, rl
 		}
 	}
@@ -206,6 +275,18 @@ func (e *Engine) BuildGraftedTeams(contestID string, privileged bool) ([]map[str
 	var mode string
 	_ = e.Store.DB.QueryRow(`SELECT mode FROM contests WHERE id = ?`, contestID).Scan(&mode)
 
+	// 组织名先读完再查队伍：两个结果集同时打开会占用两个连接，高并发时连接池互相等待导致整个服务卡死。
+	orgNames := map[string]string{}
+	if orgRows, err := e.Store.DB.Query(`SELECT id, name FROM organizations WHERE contest_id = ?`, contestID); err == nil {
+		for orgRows.Next() {
+			var oid, oname string
+			if orgRows.Scan(&oid, &oname) == nil {
+				orgNames[oid] = oname
+			}
+		}
+		orgRows.Close()
+	}
+
 	rows, err := e.Store.DB.Query(`
 		SELECT t.id, t.icpc_id, t.org_id, t.name, t.display_name, t.department_name, t.class_name,
 		       t.group_ids, t.is_star, t.hidden, t.disqualified, t.avatar_url, t.photo_url,
@@ -223,18 +304,6 @@ func (e *Engine) BuildGraftedTeams(contestID string, privileged bool) ([]map[str
 		return nil, err
 	}
 	defer rows.Close()
-
-	orgNames := map[string]string{}
-	orgRows, err := e.Store.DB.Query(`SELECT id, name FROM organizations WHERE contest_id = ?`, contestID)
-	if err == nil {
-		for orgRows.Next() {
-			var oid, oname string
-			if orgRows.Scan(&oid, &oname) == nil {
-				orgNames[oid] = oname
-			}
-		}
-		orgRows.Close()
-	}
 
 	var out []map[string]interface{}
 	seqIdx := 0
@@ -662,6 +731,21 @@ func (e *Engine) IngestUpstreamEvent(contestID, evType string, entityID *string,
 			}
 			rgb, _ := m["rgb"].(string)
 			cname, _ := m["color"].(string)
+			// 创建赛事时预置的同题号题目（id 与上游不同）由上游题目接管，保留本地设置的气球颜色，避免同一题出现两条
+			var localID, localRGB, localColor string
+			if e.Store.DB.QueryRow(`SELECT id, rgb, color_name FROM problems WHERE contest_id = ? AND label = ? AND id != ? LIMIT 1`, contestID, lbl, pid).Scan(&localID, &localRGB, &localColor) == nil {
+				var exists int
+				_ = e.Store.DB.QueryRow(`SELECT COUNT(*) FROM problems WHERE contest_id = ? AND id = ?`, contestID, pid).Scan(&exists)
+				if exists == 0 {
+					_, _ = e.Store.DB.Exec(`UPDATE problems SET id = ? WHERE contest_id = ? AND id = ?`, pid, contestID, localID)
+					_, _ = e.Store.DB.Exec(`UPDATE balloon_tasks SET problem_id = ? WHERE contest_id = ? AND problem_id = ?`, pid, contestID, localID)
+				} else {
+					_, _ = e.Store.DB.Exec(`DELETE FROM problems WHERE contest_id = ? AND id = ? AND NOT EXISTS (SELECT 1 FROM submissions s WHERE s.contest_id = ? AND s.problem_id = ?)`, contestID, localID, contestID, localID)
+				}
+				if rgb == "" && localRGB != "" {
+					rgb, cname = localRGB, localColor
+				}
+			}
 			if rgb == "" {
 				pal := DefaultBalloonPalette[ord%len(DefaultBalloonPalette)]
 				rgb = pal.RGB

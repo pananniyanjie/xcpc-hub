@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>分组与标签 - XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .dim-card { padding: 16px 18px; }
+  .dim-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  .dim-head .t { font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .val-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--gray-100); }
+  .val-row .dot { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .val-row .n { margin-left: auto; font-family: var(--font-num); color: var(--text-2); }
+  .val-row .del { opacity: 0; transition: opacity .15s; }
+  .val-row:hover .del { opacity: 1; }
+  .gtag { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 11px; font-size: 12px; font-weight: 500; border: 1px solid; }
+  .cond { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 13px; }
+  .cond .op { color: var(--text-4); font-size: 12px; }
+  .rule-row { display: grid; grid-template-columns: 140px 1fr 24px; gap: 12px; align-items: center; padding: 12px 20px; border-bottom: 1px solid var(--gray-100); cursor: pointer; }
+  .rule-row:hover { background: var(--gray-25); }
+  .rule-row:last-child { border-bottom: 0; }
+  .rule-row .k { color: var(--text-2); display: flex; align-items: center; gap: 8px; }
+  .cond-line { display: grid; grid-template-columns: 64px 1fr 110px 1fr 34px; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .cond-line .join { font-size: 12px; color: var(--text-3); text-align: center; }
+  .hit-box { background: var(--gray-25); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px 16px; }
+  .hit-num { font-family: var(--font-num); font-size: 28px; font-weight: 600; }
+  .hit-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .hit-list span { font-size: 12px; padding: 2px 8px; border-radius: 4px; background: #fff; border: 1px solid var(--border); }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+  <div class="page-header">
+    <div><div class="crumbs">赛前准备</div><h1>分组与标签</h1></div>
+    <div class="actions">
+      <button class="btn" onclick="UI.toast('已打开队伍列表的批量设置', 'info')"><i data-icon="users"></i>批量设置队伍</button>
+      <button class="btn btn-primary" onclick="UI.openModal('m-scope')"><i data-icon="plus"></i>新建范围</button>
+    </div>
+  </div>
+
+  <div class="grid grid-main-side">
+    <div class="col gap-16">
+      <div class="row-between"><h2 class="section-title" style="margin:0">维度</h2><button class="btn btn-sm" onclick="UI.openModal('m-dim')"><i data-icon="plus" class="icon-sm"></i>新建维度</button></div>
+      <div class="grid grid-3" id="dims"></div>
+
+      <div class="card mt-8">
+        <div class="card-header"><h2>规则一览</h2><span class="muted" style="font-size:12px">各模块引用的队伍范围，点击跳转到对应设置</span></div>
+        <div id="rules"></div>
+      </div>
+    </div>
+
+    <div class="card" style="align-self:start">
+      <div class="card-header"><h2>队伍范围</h2><button class="btn btn-sm" onclick="UI.openModal('m-scope')"><i data-icon="plus" class="icon-sm"></i>新建</button></div>
+      <div id="scopes"></div>
+    </div>
+  </div>
+</div></main>
+
+<!-- 新建范围 -->
+<div class="mask" id="m-scope" onclick="if(event.target===this)UI.closeModal('m-scope')">
+  <div class="modal modal-lg">
+    <div class="modal-head"><div><h3>新建队伍范围</h3><p>范围可以被气球、一血、评奖、榜单、大屏等规则引用。</p></div><button class="icon-btn" onclick="UI.closeModal('m-scope')"><i data-icon="x"></i></button></div>
+    <div class="modal-body">
+      <div class="field mb-16"><label>范围名称 <span class="req">*</span></label><input class="input" id="scope-name" value="线下女队（正式）" style="width:320px"></div>
+      <div class="field-label mb-8">条件</div>
+      <div id="cond-lines"></div>
+      <button class="btn btn-sm btn-text" onclick="addCond()"><i data-icon="plus" class="icon-sm"></i>添加条件</button>
+      <div class="hit-box mt-16">
+        <div class="row-between"><span class="muted">命中队伍</span><span class="muted" style="font-size:12px">随条件实时更新</span></div>
+        <div class="hit-num" id="hit-num">—</div>
+        <div class="hit-list" id="hit-list"></div>
+      </div>
+    </div>
+    <div class="modal-foot"><span class="muted" style="font-size:12px">保存后可在评奖、气球等设置中选择此范围</span><div class="right"><button class="btn" onclick="UI.closeModal('m-scope')">取消</button><button class="btn btn-primary" onclick="saveScope()">保存范围</button></div></div>
+  </div>
+</div>
+
+<!-- 新建维度 -->
+<div class="mask" id="m-dim" onclick="if(event.target===this)UI.closeModal('m-dim')">
+  <div class="modal">
+    <div class="modal-head"><div><h3>新建维度</h3><p>例如“组别”“赞助商邀请”。每个取值会作为一个分组输出给外部工具。</p></div><button class="icon-btn" onclick="UI.closeModal('m-dim')"><i data-icon="x"></i></button></div>
+    <div class="modal-body form">
+      <div class="field"><label>维度名称 <span class="req">*</span></label><input class="input" placeholder="例如：组别"></div>
+      <div class="field"><label>类型</label><div class="segmented"><button class="active">单选（每队一个取值）</button><button>多选</button></div></div>
+      <div class="field"><label>取值</label><input class="input" placeholder="输入后回车添加，例如：本科组"><span class="hint">也可以在“学校与单位”中按学校类别自动带出</span></div>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('m-dim')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('m-dim');UI.toast('已创建维度')">创建</button></div></div>
+  </div>
+</div>
+
+<!-- 阻止删除 -->
+<div class="mask" id="m-block" onclick="if(event.target===this)UI.closeModal('m-block')">
+  <div class="modal modal-sm">
+    <div class="modal-head"><div><h3>无法删除“<span id="blk-name"></span>”</h3><p>以下规则正在使用包含此取值的范围，请先修改这些规则。</p></div></div>
+    <div class="modal-body"><div id="blk-list" class="col gap-4"></div></div>
+    <div class="modal-foot"><div class="right"><button class="btn btn-primary" onclick="UI.closeModal('m-block')">知道了</button></div></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>设计要点</b>打星、线上线下、女队都是“维度的取值”；业务规则只引用“队伍范围”。新增标签不改代码，规则可以自由组合。被引用的取值不能删除。双击收起。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'groups' });
+
+const DIMS = [
+  { name: '参赛方式', kind: '单选', builtin: true, vals: [['线下', 168, '#3370ff'], ['线上', 18, '#0ba5ec']] },
+  { name: '参赛性质', kind: '单选', builtin: true, vals: [['正式', 172, '#12b76a'], ['打星', 14, '#98a2b3']] },
+  { name: '属性', kind: '多选', builtin: true, vals: [['女队', 9, '#ee46bc'], ['新生队', 21, '#f79009'], ['特邀', 4, '#7a5af8']] },
+];
+const tag = (v, c) => `<span class="gtag" style="color:${c};border-color:${c}55;background:${c}12">${v}</span>`;
+const colorOf = (v) => { for (const d of DIMS) for (const [n, , c] of d.vals) if (n === v) return c; return '#667085'; };
+
+const SCOPES = [
+  { name: '全部队伍', cond: [], n: 186, refs: ['公开榜单'] },
+  { name: '线下全部', cond: [['参赛方式', '是', '线下']], n: 168, refs: ['气球派送', '赛场大屏', '排座与物料'] },
+  { name: '线下正式队', cond: [['参赛方式', '是', '线下'], ['参赛性质', '是', '正式']], n: 160, refs: ['奖项池 1', '线下一血'] },
+  { name: '线上正式队', cond: [['参赛方式', '是', '线上'], ['参赛性质', '是', '正式']], n: 12, refs: ['奖项池 2'] },
+  { name: '女队（正式）', cond: [['属性', '包含', '女队'], ['参赛性质', '是', '正式']], n: 8, refs: ['最佳女队奖'] },
+];
+
+function renderDims() {
+  document.getElementById('dims').innerHTML = DIMS.map((d, di) => `
+    <div class="card dim-card">
+      <div class="dim-head"><span class="t">${d.name}${d.builtin ? '<span class="tag tag-idle">预置</span>' : ''}</span><span class="muted" style="font-size:12px">${d.kind}</span></div>
+      ${d.vals.map(([v, n, c], vi) => `<div class="val-row"><span class="dot" style="background:${c}"></span><span>${v}</span><span class="n">${n} 支</span>
+        <button class="icon-btn del" style="width:26px;height:26px" title="删除取值" onclick="tryDelete(${di},${vi})">${icon('trash', 'icon-sm')}</button></div>`).join('')}
+      <div class="val-row"><button class="btn btn-text btn-sm" onclick="UI.toast('在此输入新取值', 'info')">${icon('plus', 'icon-sm')}添加取值</button></div>
+    </div>`).join('');
+}
+function renderScopes() {
+  document.getElementById('scopes').innerHTML = SCOPES.map((s) => `
+    <div style="padding:14px 20px;border-bottom:1px solid var(--gray-100)">
+      <div class="row-between"><b style="font-weight:500">${s.name}</b><span class="num">${s.n} 支</span></div>
+      <div class="cond mt-8">${s.cond.length ? s.cond.map(([d, o, v], i) => `${i ? '<span class="op">且</span>' : ''}<span class="muted" style="font-size:12px">${d}${o}</span>${tag(v, colorOf(v))}`).join('') : '<span class="muted" style="font-size:12px">无条件</span>'}</div>
+      <div class="muted mt-8" style="font-size:12px">被 ${s.refs.length} 处使用：${s.refs.join('、')}</div>
+    </div>`).join('');
+}
+const RULES = [
+  ['balloon', '气球派送', '线下全部', 'console-balloons.html'],
+  ['flag', '一血', '全场一血：全部队伍 · 线下一血：线下正式队', 'console-schedule.html'],
+  ['trophy', '评奖', '奖项池 1：线下正式队（金银铜）· 奖项池 2：线上正式队（一二三等奖）', 'console-awards.html'],
+  ['award', '特别奖', '最佳女队：女队（正式）· 最佳新生队：新生队且正式', 'console-awards.html'],
+  ['list', '公开榜单', '视图：全部 / 线下 / 线上 / 女队', '#'],
+  ['tv', '赛场大屏', '线下全部', 'console-ceremony.html'],
+  ['layout', '排座与物料', '线下全部 · 线上队伍不占机位', 'console-rooms.html'],
+];
+document.getElementById('rules').innerHTML = RULES.map(([ic, k, v, href]) => `<a class="rule-row" href="${href}" style="color:inherit"><span class="k">${icon(ic)}${k}</span><span>${v}</span>${icon('chevronRight', 'icon-sm')}</a>`).join('');
+
+function tryDelete(di, vi) {
+  const v = DIMS[di].vals[vi][0];
+  const refs = SCOPES.filter((s) => s.cond.some((c) => c[2] === v)).flatMap((s) => s.refs.map((r) => [r, s.name]));
+  if (!refs.length) { DIMS[di].vals.splice(vi, 1); renderDims(); UI.toast(`已删除“${v}”`, 'ok', true); return; }
+  document.getElementById('blk-name').textContent = v;
+  document.getElementById('blk-list').innerHTML = refs.map(([r, s]) => `<div class="row-between" style="padding:8px 0;border-bottom:1px solid var(--gray-100)"><span>${r}</span><span class="muted" style="font-size:12px">范围：${s}</span></div>`).join('');
+  UI.openModal('m-block');
+}
+
+/* ---- 范围编辑器 ---- */
+const TEAMS = Array.from({ length: 186 }, (_, i) => ({
+  name: ['星辰大海', 'AC 自动机', '二分查找人生', '动态规划大师', '贪心不贪', '线段树之歌', '图论小队', '回溯者', '取模大师', '归并排序'][i % 10] + (i >= 10 ? ' ' + (Math.floor(i / 10) + 1) : ''),
+  方式: i % 10 === 3 && i < 180 ? '线上' : '线下',
+  性质: i % 13 === 5 ? '打星' : '正式',
+  属性: [...(i % 20 === 1 || i === 7 ? ['女队'] : []), ...(i % 9 === 2 ? ['新生队'] : []), ...(i % 47 === 4 ? ['特邀'] : [])],
+}));
+const FIELD = { 参赛方式: '方式', 参赛性质: '性质', 属性: '属性' };
+let conds = [['且', '参赛方式', '是', '线下'], ['且', '属性', '包含', '女队'], ['且', '参赛性质', '是', '正式']];
+function optsFor(dim) { return (DIMS.find((d) => d.name === dim) || DIMS[0]).vals.map((v) => v[0]); }
+function renderConds() {
+  document.getElementById('cond-lines').innerHTML = conds.map(([j, d, o, v], i) => `
+    <div class="cond-line">
+      ${i === 0 ? '<span class="join">当</span>' : `<select class="select" data-i="${i}" data-k="0"><option ${j === '且' ? 'selected' : ''}>且</option><option ${j === '或' ? 'selected' : ''}>或</option></select>`}
+      <select class="select" data-i="${i}" data-k="1">${DIMS.map((x) => `<option ${x.name === d ? 'selected' : ''}>${x.name}</option>`).join('')}</select>
+      <select class="select" data-i="${i}" data-k="2">${(d === '属性' ? ['包含', '不包含'] : ['是', '不是']).map((x) => `<option ${x === o ? 'selected' : ''}>${x}</option>`).join('')}</select>
+      <select class="select" data-i="${i}" data-k="3">${optsFor(d).map((x) => `<option ${x === v ? 'selected' : ''}>${x}</option>`).join('')}</select>
+      <button class="icon-btn" onclick="conds.splice(${i},1);renderConds()" title="删除条件">${icon('x')}</button>
+    </div>`).join('');
+  document.querySelectorAll('#cond-lines select').forEach((s) => s.addEventListener('change', () => {
+    const i = +s.dataset.i, k = +s.dataset.k; conds[i][k] = s.value;
+    if (k === 1) { conds[i][2] = s.value === '属性' ? '包含' : '是'; conds[i][3] = optsFor(s.value)[0]; }
+    renderConds();
+  }));
+  computeHits();
+}
+function test(t, [, d, o, v]) {
+  const val = t[FIELD[d]];
+  const hit = Array.isArray(val) ? val.includes(v) : val === v;
+  return o === '是' || o === '包含' ? hit : !hit;
+}
+function computeHits() {
+  const res = TEAMS.filter((t) => conds.reduce((acc, c, i) => (i === 0 ? test(t, c) : c[0] === '且' ? acc && test(t, c) : acc || test(t, c)), true));
+  document.getElementById('hit-num').innerHTML = `${res.length} <small style="font-size:14px;font-weight:400;color:var(--text-3)">支</small>`;
+  document.getElementById('hit-list').innerHTML = res.slice(0, 12).map((t) => `<span>${t.name}</span>`).join('') + (res.length > 12 ? `<span class="muted">等 ${res.length} 支</span>` : '') || '<span class="muted">没有命中的队伍</span>';
+}
+function addCond() { conds.push(['且', '参赛方式', '是', '线下']); renderConds(); }
+function saveScope() {
+  const name = document.getElementById('scope-name').value.trim() || '未命名范围';
+  const n = parseInt(document.getElementById('hit-num').textContent) || 0;
+  SCOPES.push({ name, cond: conds.map((c) => c.slice(1)), n, refs: [] });
+  renderScopes(); UI.closeModal('m-scope'); UI.toast(`已创建范围“${name}”`);
+}
+
+renderDims(); renderScopes(); renderConds();
+UI.init();
+</script>
+</body>
+</html>

@@ -1,5 +1,6 @@
 # Compiled artifacts and dependency directories
 /bin/
+/release/
 **/node_modules/
 **/.pnpm-store/
 **/.npm/

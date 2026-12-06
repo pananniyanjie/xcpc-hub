@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>赛况总览 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .phase-bar { padding: 20px 24px; }
+  .phase-track { position: relative; margin: 28px 8px 8px; height: 6px; background: var(--gray-100); border-radius: 3px; }
+  .phase-track .done { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, var(--brand-500), var(--ok)); }
+  .phase-track .frozen-zone { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(45deg, #b9e6fe 0 6px, #e0f2fe 6px 12px); border-radius: 0 3px 3px 0; }
+  .phase-node { position: absolute; top: -26px; transform: translateX(-50%); text-align: center; font-size: 12px; color: var(--text-3); white-space: nowrap; }
+  .phase-node::after { content: ""; position: absolute; left: 50%; top: 22px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: #fff; border: 2px solid var(--gray-300); }
+  .phase-node.passed::after { border-color: var(--brand-500); background: var(--brand-500); }
+  .phase-node b { display: block; color: var(--text-1); font-weight: 500; }
+  .phase-node .t { position: absolute; top: 44px; left: 50%; transform: translateX(-50%); font-family: var(--font-num); }
+  .now-marker { position: absolute; top: -8px; width: 2px; height: 22px; background: var(--ok); transform: translateX(-1px); }
+  .now-marker span { position: absolute; top: 24px; left: 50%; transform: translateX(-50%); background: var(--ok); color: #fff; font-size: 11px; padding: 1px 6px; border-radius: 4px; white-space: nowrap; font-family: var(--font-num); }
+  .big-clock { font-family: var(--font-num); font-size: 34px; font-weight: 600; letter-spacing: 0.02em; line-height: 1; }
+  .todo-item { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--gray-100); }
+  .todo-item:last-child { border-bottom: 0; }
+  .todo-item:hover { background: var(--gray-25); }
+  .todo-ic { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; flex: none; }
+  .todo-ic.danger { background: var(--danger-bg); color: var(--danger); }
+  .todo-ic.warn { background: var(--warn-bg); color: var(--warn); }
+  .todo-ic.idle { background: var(--idle-bg); color: var(--text-3); }
+  .room-card { padding: 16px 18px; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+  .room-card:hover { border-color: var(--brand-200); box-shadow: var(--shadow-md); }
+  .room-card .dots { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; margin: 12px 0; }
+  .room-card .dots i { height: 8px; border-radius: 2px; background: var(--ok); opacity: .55; }
+  .room-card .dots i.w { background: var(--warn); opacity: 1; }
+  .room-card .dots i.d { background: var(--danger); opacity: 1; animation: seat-blink 1s steps(2,start) infinite; }
+  .room-card .dots i.o { background: var(--gray-300); opacity: 1; }
+  .room-card .kv { display: flex; gap: 16px; font-size: 12px; color: var(--text-3); }
+  .room-card .kv b { font-family: var(--font-num); color: var(--text-1); font-weight: 600; font-size: 14px; margin-left: 4px; }
+  .verdict { font-weight: 500; font-size: 13px; }
+  .verdict.ac { color: #067647; } .verdict.wa { color: #b42318; } .verdict.tle { color: #b54708; } .verdict.pd { color: var(--text-3); }
+  .ready-head { display: flex; align-items: center; gap: 20px; padding: 20px 24px; }
+  .ring { width: 72px; height: 72px; border-radius: 50%; background: conic-gradient(var(--brand-500) 0 73%, var(--gray-100) 73% 100%); display: grid; place-items: center; flex: none; }
+  .ring span { width: 56px; height: 56px; border-radius: 50%; background: #fff; display: grid; place-items: center; font-family: var(--font-num); font-weight: 600; font-size: 17px; }
+  .checklist .ci { padding: 14px 24px; }
+  .checklist .ci .state { width: 120px; font-size: 13px; }
+  .checklist .ci .owner { width: 110px; font-size: 13px; color: var(--text-3); }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+
+  <div class="page-header">
+    <div>
+      <div class="crumbs">赛中运行</div>
+      <h1>赛况总览</h1>
+    </div>
+    <div class="actions">
+      <div class="segmented" id="view-switch">
+        <button class="active" data-view="live">比赛日视图</button>
+        <button data-view="ready">赛前就绪清单</button>
+      </div>
+      <button class="btn" onclick="UI.toast('发布广播弹窗设计见 05 §5 广播与澄清', 'info')"><i data-icon="megaphone"></i>发布广播</button>
+      <button class="btn" onclick="location.href='screen-command.html'"><i data-icon="tv"></i>打开指挥大屏</button>
+    </div>
+  </div>
+
+  <!-- ========== 比赛日视图 ========== -->
+  <div id="view-live">
+
+    <div class="card phase-bar">
+      <div class="row-between">
+        <div class="row gap-16">
+          <span class="stage-pill">进行中</span>
+          <div>
+            <div class="muted" style="font-size:13px">距离封榜</div>
+            <div class="big-clock" id="to-freeze">02:18:44</div>
+          </div>
+          <div style="width:1px;height:40px;background:var(--border)"></div>
+          <div>
+            <div class="muted" style="font-size:13px">比赛剩余</div>
+            <div class="big-clock" style="color:var(--text-2)" id="to-end">03:18:44</div>
+          </div>
+        </div>
+        <div class="row gap-12">
+          <span class="muted" style="font-size:13px">自动按时间表运行 · 下一步 <b style="color:var(--text-1);font-weight:500">13:00 自动封榜</b></span>
+          <a class="btn btn-sm" href="console-schedule.html">赛程控制<i data-icon="arrowRight" class="icon-sm"></i></a>
+        </div>
+      </div>
+      <div class="phase-track" style="margin-bottom:46px">
+        <div class="done" style="width:41.5%"></div>
+        <div class="frozen-zone" style="left:82.4%;right:0"></div>
+        <div class="phase-node passed" style="left:0%"><b>检录</b><span class="t">08:20</span></div>
+        <div class="phase-node passed" style="left:11.8%"><b>开赛</b><span class="t">09:00</span></div>
+        <div class="phase-node" style="left:82.4%"><b>封榜</b><span class="t">13:00</span></div>
+        <div class="phase-node" style="left:100%"><b>结束</b><span class="t">14:00</span></div>
+        <div class="now-marker" style="left:41.5%"><span>10:41</span></div>
+      </div>
+    </div>
+
+    <div class="grid grid-4 mt-16">
+      <div class="card stat">
+        <div class="label"><i data-icon="users" class="icon-sm"></i>签到</div>
+        <div class="value">184<small>/ 186 队</small></div>
+        <div class="progress ok mt-8"><i style="width:98.9%"></i></div>
+        <div class="foot">2 队未到：303-014、305-027</div>
+      </div>
+      <div class="card stat">
+        <div class="label"><i data-icon="code" class="icon-sm"></i>提交 / 通过</div>
+        <div class="value">1,286<small>/ 412</small></div>
+        <div class="foot"><span class="status ok">近 10 分钟 +38 次提交</span></div>
+      </div>
+      <div class="card stat">
+        <div class="label"><i data-icon="balloon" class="icon-sm"></i>气球待送</div>
+        <div class="value" style="color:#b54708">14<small>个</small></div>
+        <div class="foot"><span class="status warn">3 个等待超过 10 分钟</span></div>
+      </div>
+      <div class="card stat">
+        <div class="label"><i data-icon="monitor" class="icon-sm"></i>考试机在线</div>
+        <div class="value">184<small>/ 186 台</small></div>
+        <div class="foot"><span class="status danger">2 台离线</span><span>·</span><span>打印站 7/8</span></div>
+      </div>
+    </div>
+
+    <div class="grid grid-main-side mt-16">
+      <div class="col gap-16">
+
+        <div class="card">
+          <div class="card-header">
+            <h2>需要处理 <span class="tag tag-danger" style="margin-left:6px">6</span></h2>
+            <div class="extra"><span class="muted" style="font-size:12px">按紧急程度排序</span></div>
+          </div>
+          <div>
+            <div class="todo-item">
+              <div class="todo-ic danger"><i data-icon="shield"></i></div>
+              <div class="grow">
+                <div><b style="font-weight:500">高危 · 检测到未授权浏览器访问</b></div>
+                <div class="muted" style="font-size:12px">302-017 · 星辰大海 · 浙江工业大学 · 刚刚 · 命中 3 次</div>
+              </div>
+              <a class="btn btn-sm" href="console-team.html">查看画面</a>
+              <a class="btn btn-sm btn-primary" href="console-alerts.html">去研判</a>
+            </div>
+            <div class="todo-item">
+              <div class="todo-ic warn"><i data-icon="hand"></i></div>
+              <div class="grow">
+                <div><b style="font-weight:500">求助 · 键盘部分按键失灵</b></div>
+                <div class="muted" style="font-size:12px">303-004 · 二分查找人生 · 浙江理工大学 · 已等待 <span style="color:#b54708">4 分钟</span> · 无人接单</div>
+              </div>
+              <a class="btn btn-sm btn-primary" href="console-tickets.html">接单</a>
+            </div>
+            <div class="todo-item">
+              <div class="todo-ic warn"><i data-icon="usb"></i></div>
+              <div class="grow">
+                <div><b style="font-weight:500">可疑 · USB 存储设备接入</b></div>
+                <div class="muted" style="font-size:12px">302-022 · 动态规划大师 · 6 分钟前</div>
+              </div>
+              <a class="btn btn-sm" href="console-alerts.html">去研判</a>
+            </div>
+            <div class="todo-item">
+              <div class="todo-ic idle"><i data-icon="wifiOff"></i></div>
+              <div class="grow">
+                <div><b style="font-weight:500">2 台考试机离线</b></div>
+                <div class="muted" style="font-size:12px">304-031（离线 3 分钟）、305-008（离线 52 秒）</div>
+              </div>
+              <a class="btn btn-sm" href="console-devices.html?status=offline">查看设备</a>
+            </div>
+            <div class="todo-item">
+              <div class="todo-ic warn"><i data-icon="printer"></i></div>
+              <div class="grow">
+                <div><b style="font-weight:500">302 机房代码打印站缺纸</b></div>
+                <div class="muted" style="font-size:12px">已暂停出纸，队列中 4 份待打印 · 12 分钟前</div>
+              </div>
+              <button class="btn btn-sm" onclick="UI.toast('已通知 302 机房负责人更换纸张')">通知机房</button>
+            </div>
+            <div class="todo-item">
+              <div class="todo-ic warn"><i data-icon="balloon"></i></div>
+              <div class="grow">
+                <div><b style="font-weight:500">3 个气球等待超过 10 分钟</b></div>
+                <div class="muted" style="font-size:12px">305 机房 · 最长等待 14 分钟</div>
+              </div>
+              <a class="btn btn-sm" href="console-balloons.html">去改派</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>机房状态</h2>
+            <div class="extra"><div class="legend"><span><i style="background:var(--ok);border-color:var(--ok)"></i>正常</span><span><i style="background:var(--warn);border-color:var(--warn)"></i>关注</span><span><i style="background:var(--danger);border-color:var(--danger)"></i>高危</span><span><i style="background:var(--gray-300);border-color:var(--gray-300)"></i>离线</span></div></div>
+          </div>
+          <div class="card-body">
+            <div class="grid grid-4" id="rooms"></div>
+          </div>
+        </div>
+
+      </div>
+
+      <div class="col gap-16">
+        <div class="card">
+          <div class="card-header"><h3>评测系统同步</h3><span class="status ok">正常</span></div>
+          <div class="card-body">
+            <dl class="desc-list">
+              <dt>来源</dt><dd>ZJYYCOJ · 省赛主站</dd>
+              <dt>最近同步</dt><dd>2 秒前</dd>
+              <dt>延迟</dt><dd class="num">0.8 秒</dd>
+              <dt>待评测</dt><dd class="num">6 份</dd>
+            </dl>
+          </div>
+        </div>
+        <div class="card card-flush">
+          <div class="card-header"><h3>实时评测</h3><a class="btn btn-text btn-sm" href="screen-venue.html">在大屏查看</a></div>
+          <table class="table table-compact" id="feed">
+            <thead><tr><th>时间</th><th>队伍</th><th>题</th><th>结果</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== 赛前就绪清单 ========== -->
+  <div id="view-ready" class="hidden">
+    <div class="alert alert-info mb-16"><i data-icon="info"></i><div>比赛开始前，这里会显示开赛就绪检查。所有必需项完成后，赛程才能进入检录阶段。</div></div>
+    <div class="card">
+      <div class="ready-head">
+        <div class="ring"><span>8/11</span></div>
+        <div class="grow">
+          <div style="font-size:16px;font-weight:600">距离开赛 3 天 22 小时</div>
+          <div class="muted" style="font-size:13px;margin-top:2px">12 月 6 日（周日）09:00 开赛 · 还有 2 项必需项、1 项建议项未完成</div>
+        </div>
+        <button class="btn"><i data-icon="refresh"></i>重新检查</button>
+        <button class="btn btn-primary disabled" title="完成全部必需项后可用">开始检录</button>
+      </div>
+      <div class="checklist" style="border-top:1px solid var(--border)" id="ready-list"></div>
+    </div>
+  </div>
+
+</div></main>
+
+<div class="proto-note"><b>设计要点</b>首页只回答“现在是否正常、哪里需要我”。待办按紧急程度排序，每条都能直接处理；机房卡片点击进入监考中心。赛前同一页面变为就绪清单。双击可折叠。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'overview' });
+UI.init();
+
+// 视图切换
+document.querySelectorAll('#view-switch button').forEach(b => b.addEventListener('click', () => {
+  document.getElementById('view-live').classList.toggle('hidden', b.dataset.view !== 'live');
+  document.getElementById('view-ready').classList.toggle('hidden', b.dataset.view !== 'ready');
+}));
+
+// 机房卡片
+const rooms = [
+  { id: '302', name: '实训楼 302', total: 48, on: 48, alert: 2, ticket: 0, w: [5, 21], d: [16], o: [] },
+  { id: '303', name: '实训楼 303', total: 48, on: 48, alert: 0, ticket: 1, w: [3], d: [], o: [] },
+  { id: '304', name: '实训楼 304', total: 48, on: 47, alert: 0, ticket: 0, w: [], d: [], o: [30] },
+  { id: '305', name: '实训楼 305', total: 42, on: 41, alert: 0, ticket: 1, w: [12], d: [], o: [7] },
+];
+document.getElementById('rooms').innerHTML = rooms.map(r => {
+  const dots = Array.from({ length: r.total }, (_, i) => `<i class="${r.d.includes(i) ? 'd' : r.w.includes(i) ? 'w' : r.o.includes(i) ? 'o' : ''}"></i>`).join('');
+  const st = r.d.length ? '<span class="status danger pulse">高危</span>' : r.w.length || r.o.length ? '<span class="status warn">关注</span>' : '<span class="status ok">正常</span>';
+  return `<a class="card room-card" href="console-proctor.html?room=${r.id}" style="color:inherit">
+    <div class="row-between"><b style="font-weight:600">${r.name}</b>${st}</div>
+    <div class="dots">${dots}</div>
+    <div class="kv"><span>在线<b>${r.on}/${r.total}</b></span><span>告警<b style="color:${r.alert ? 'var(--danger)' : ''}">${r.alert}</b></span><span>工单<b>${r.ticket}</b></span></div>
+  </a>`;
+}).join('');
+
+// 评测流
+const colors = { A: '#f04438', B: '#f79009', C: '#fac515', D: '#12b76a', E: '#2e90fa', F: '#7a5af8', G: '#ee46bc', H: '#ffffff', I: '#101828', J: '#06aed4', K: '#a15c07' };
+const teams = ['星辰大海', 'AC 自动机', '二分查找人生', '动态规划大师', '线段树之光', '不想写暴力', '贪心与回溯', '最短路径'];
+const res = [['ac', '通过'], ['wa', '答案错误'], ['ac', '通过'], ['tle', '超时'], ['wa', '答案错误'], ['pd', '评测中']];
+const tbody = document.querySelector('#feed tbody');
+let sec = 16;
+function row(t) {
+  const p = Object.keys(colors)[Math.floor(Math.random() * 11)];
+  const [c, txt] = res[Math.floor(Math.random() * res.length)];
+  const fg = ['H', 'C'].includes(p) ? '#101828' : '#fff';
+  return `<tr><td class="num muted">${t}</td><td>${teams[Math.floor(Math.random() * teams.length)]}</td><td><span class="balloon" style="width:22px;height:22px;font-size:12px;background:${colors[p]};color:${fg}">${p}</span></td><td><span class="verdict ${c}">${txt}</span></td></tr>`;
+}
+for (let i = 0; i < 9; i++) tbody.insertAdjacentHTML('beforeend', row(`10:4${Math.max(0, 1 - Math.floor(i / 5))}:${String(50 - i * 6).padStart(2, '0')}`));
+setInterval(() => {
+  sec = (sec + 3) % 60;
+  tbody.insertAdjacentHTML('afterbegin', row(`10:41:${String(sec).padStart(2, '0')}`));
+  tbody.firstElementChild.style.background = 'var(--brand-50)';
+  setTimeout(() => tbody.firstElementChild && (tbody.firstElementChild.style.background = ''), 900);
+  if (tbody.children.length > 9) tbody.lastElementChild.remove();
+}, 3500);
+
+// 倒计时
+let left = 2 * 3600 + 18 * 60 + 44;
+const fmt = s => [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(v => String(v).padStart(2, '0')).join(':');
+setInterval(() => { left--; document.getElementById('to-freeze').textContent = fmt(left); document.getElementById('to-end').textContent = fmt(left + 3600); }, 1000);
+
+// 就绪清单
+const ready = [
+  ['done', '赛事信息', '名称、时间、赛制、题目与气球色已设置', '赛事主管', 'console-contest.html'],
+  ['done', '队伍导入', '186 支队伍已导入，报名审核全部完成', '赛务组', 'console-teams.html'],
+  ['done', '机房平面图', '4 个机房、186 个比赛机位、8 个备用机位', '技术支持', 'console-rooms.html'],
+  ['done', '排座', '186 支队伍已分配机位，同校最小间隔 2 个座位', '赛务组', 'console-seating.html'],
+  ['fail', '考试机在线登记', '已登记 172 / 186 台，304 机房还有 14 台未上线', '技术支持', 'console-devices.html'],
+  ['done', '网络策略', '严格白名单 · 12 条允许规则 · 已在 172 台生效', '技术支持', 'console-policy.html'],
+  ['done', '代码打印站', '4 个机房打印站在线，测试页已打印', '技术支持', 'console-prints.html'],
+  ['fail', '气球打印机', '305 机房小票打印机未连接', '气球组', 'console-balloons.html'],
+  ['done', '评测系统对接', 'ZJYYCOJ 同步正常，题目 11 道、账号映射 186 个', '赛事主管', 'console-upstream.html'],
+  ['warn', '大屏配对', '已配对 1 / 2 块赛场大屏（建议项）', '播控导演', 'console-ceremony.html'],
+  ['done', '物料打印', '桌签、密码条、名单与签到表均已生成', '赛务组', 'console-materials.html'],
+];
+const ic = { done: ['done', 'check', '已完成', 'muted'], fail: ['fail', 'x', '未完成', ''], warn: ['warn', 'alert', '建议处理', ''] };
+document.getElementById('ready-list').innerHTML = ready.map(([s, t, d, o, href]) => `
+  <div class="ci">
+    <div class="ci-icon ${ic[s][0]}">${icon(ic[s][1], 'icon-sm')}</div>
+    <div class="t"><span style="font-weight:500">${t}</span><small>${d}</small></div>
+    <div class="owner">${o}</div>
+    <div class="state">${s === 'done' ? '<span class="status ok">已完成</span>' : s === 'fail' ? '<span class="status danger">未完成 · 必需</span>' : '<span class="status warn">建议处理</span>'}</div>
+    <a class="btn btn-sm ${s === 'fail' ? 'btn-primary' : ''}" href="${href}">${s === 'done' ? '查看' : '去处理'}</a>
+  </div>`).join('');
+</script>
+</body>
+</html>

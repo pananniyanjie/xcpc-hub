@@ -109,6 +109,72 @@ func TestControlWSProtocolScopesAckAndDisconnect(t *testing.T) {
 		t.Fatalf("expected EVENT handler to be invoked once")
 	}
 
+	// A retry keeps the original receipt ID through delivery, failure, and final acknowledgement.
+	targets := []CommandTarget{{ClientID: "pc_302_01", ClientType: "exam", RoomID: "room_302", ContestID: "c2026"}}
+	batchID, online, _, err := hub.DispatchBatchCommand("c2026", targets, "REFRESH_CONFIG", nil, false, "staff")
+	if err != nil || online != 1 {
+		t.Fatalf("batch send: %d %v", online, err)
+	}
+	receiveAndReply := func(body, want string) {
+		t.Helper()
+		var cmd Frame
+		c302.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if err := c302.ReadJSON(&cmd); err != nil || cmd.MsgID != batchID {
+			t.Fatalf("batch delivery: %+v %v", cmd, err)
+		}
+		if err := c302.WriteJSON(Frame{Kind: "COMMAND_RESULT", MsgID: cmd.MsgID, Payload: json.RawMessage(body)}); err != nil {
+			t.Fatal(err)
+		}
+		var status string
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+			if err := st.DB.QueryRow(`SELECT status FROM command_receipts WHERE command_id=? AND client_id=?`, batchID, targets[0].ClientID).Scan(&status); err != nil {
+				t.Fatal(err)
+			}
+			if status == want {
+				return
+			}
+			time.Sleep(time.Millisecond * 10)
+		}
+		t.Fatalf("receipt status %q, want %q", status, want)
+	}
+	receiveAndReply(`{"ok":false,"error":"配置同步失败"}`, "FAILED")
+	retried, online, err := hub.RetryBatchCommand(batchID, "REFRESH_CONFIG", nil, targets)
+	if err != nil || retried != 1 || online != 1 {
+		t.Fatalf("retry: %d %d %v", retried, online, err)
+	}
+	receiveAndReply(`{"ok":true,"status":"EXECUTED"}`, "EXECUTED")
+
+	// 已发出 → 已送达 → 已执行；迟到的“已送达”不能覆盖最终结果
+	cmd2, online2, _, err := hub.DispatchBatchCommand("c2026", targets, "LOCK_SCREEN", nil, false, "staff")
+	if err != nil || online2 != 1 {
+		t.Fatalf("batch send 2: %d %v", online2, err)
+	}
+	waitStatus := func(want string) {
+		t.Helper()
+		var status string
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+			_ = st.DB.QueryRow(`SELECT status FROM command_receipts WHERE command_id=? AND client_id=?`, cmd2, targets[0].ClientID).Scan(&status)
+			if status == want {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("receipt status %q, want %q", status, want)
+	}
+	var got2 Frame
+	c302.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if err := c302.ReadJSON(&got2); err != nil || got2.MsgID != cmd2 {
+		t.Fatalf("batch delivery 2: %+v %v", got2, err)
+	}
+	waitStatus("SENT")
+	_ = c302.WriteJSON(Frame{Kind: "COMMAND_ACK", MsgID: cmd2, Payload: json.RawMessage(`{"status":"DELIVERED"}`)})
+	waitStatus("DELIVERED")
+	_ = c302.WriteJSON(Frame{Kind: "COMMAND_RESULT", MsgID: cmd2, Payload: json.RawMessage(`{"ok":true,"status":"EXECUTED","message":"已锁屏"}`)})
+	waitStatus("EXECUTED")
+	_ = c302.WriteJSON(Frame{Kind: "COMMAND_ACK", MsgID: cmd2, Payload: json.RawMessage(`{"status":"DELIVERED"}`)})
+	time.Sleep(150 * time.Millisecond)
+	waitStatus("EXECUTED")
+
 	// 4. Close pc_302_01 and verify offline state & room count drop to 0
 	_ = c302.Close()
 	deadline = time.Now().Add(2 * time.Second)
@@ -117,5 +183,21 @@ func TestControlWSProtocolScopesAckAndDisconnect(t *testing.T) {
 	}
 	if hub.OnlineCountByRoom("room_302") != 0 {
 		t.Fatalf("expected room_302 online count 0 after disconnect")
+	}
+}
+
+func TestCommandResultStates(t *testing.T) {
+	for _, tc := range []struct{ payload, status, message string }{
+		{`{"ok":false,"status":"FAILED","error":"未执行"}`, "FAILED", "未执行"},
+		{`{"ok":true,"ignored":true}`, "FAILED", "客户端不支持此指令"},
+		{`{"status":"SENT","ok":true}`, "SENT", ""},
+		{`{}`, "SENT", ""},
+		{`{"ok":true,"status":"EXECUTED"}`, "EXECUTED", ""},
+		{`{"status":"DELIVERED"}`, "DELIVERED", "客户端已收到，正在执行"},
+	} {
+		status, message := commandResult(json.RawMessage(tc.payload))
+		if status != tc.status || message != tc.message {
+			t.Errorf("%s: %s %s", tc.payload, status, message)
+		}
 	}
 }

@@ -1,4 +1,5 @@
 import { URL } from 'node:url'
+import type { LoadURLOptions, WebContents } from 'electron'
 
 export interface SecureBrowserConfig {
   serverBase: string
@@ -6,6 +7,7 @@ export interface SecureBrowserConfig {
   allowedDomains?: string[]
   learningPassthrough?: boolean
   allowLocalFile?: boolean
+  openNewWindowsInPlace?: boolean
   expectedOjUsername?: string
 }
 
@@ -125,53 +127,58 @@ export function checkAccountConsistency(expectedUsername: string, observedUserna
  * Attaches production browser hardening listeners to an Electron WebContents instance.
  */
 export function attachSecureBrowserGuards(
-  webContents: any,
+  webContents: WebContents,
   getConfig: () => SecureBrowserConfig,
   onBlocked: (url: string, reason: string) => void,
   onVisited?: (url: string) => void
 ): void {
-  if (!webContents) return
-
-  // 1. Block all popup / window.open escape attempts
-  if (typeof webContents.setWindowOpenHandler === 'function') {
-    webContents.setWindowOpenHandler((details: { url: string }) => {
-      onBlocked(details.url, 'new_window_denied')
+  webContents.setWindowOpenHandler(({ url, referrer, postBody }) => {
+    const config = getConfig()
+    if (!config.openNewWindowsInPlace || !/^https?:\/\//i.test(url)) {
+      onBlocked(url, 'new_window_denied')
       return { action: 'deny' }
-    })
-  }
+    }
+    const decision = evaluateUrlAllowlist(url, config)
+    if (!decision.allowed) {
+      onBlocked(url, decision.reason)
+      return { action: 'deny' }
+    }
 
-  // 2. Intercept top-level navigations outside allowlist
-  if (typeof webContents.on === 'function') {
-    webContents.on('will-navigate', (event: { preventDefault: () => void }, url: string) => {
-      const decision = evaluateUrlAllowlist(url, getConfig())
-      if (!decision.allowed) {
-        event.preventDefault()
-        onBlocked(url, decision.reason)
+    const options: LoadURLOptions = { httpReferrer: referrer }
+    if (postBody) {
+      const { contentType, boundary, data } = postBody
+      options.postData = data
+      options.extraHeaders = `Content-Type: ${contentType}${boundary ? `; boundary=${boundary}` : ''}`
+    }
+
+    // Cancel native popup creation before navigating the originating page.
+    setImmediate(() => {
+      if (!webContents.isDestroyed()) {
+        webContents.loadURL(decision.normalizedUrl, options).catch(() => {})
       }
     })
+    return { action: 'deny' }
+  })
 
-    // 3. Disable DevTools keyboard shortcuts
-    webContents.on('before-input-event', (event: { preventDefault: () => void }, input: any) => {
-      if (isDevToolsShortcut(input)) {
-        event.preventDefault()
-        onBlocked('devtools://shortcut', 'devtools_blocked')
-      }
-    })
-  }
+  webContents.on('will-navigate', (event) => {
+    const decision = evaluateUrlAllowlist(event.url, getConfig())
+    if (!decision.allowed) {
+      event.preventDefault()
+      onBlocked(event.url, decision.reason)
+    }
+  })
 
-  // 4. Enforce network-level allowlist & record telemetry
-  if (webContents.session?.webRequest?.onBeforeRequest) {
-    webContents.session.webRequest.onBeforeRequest(
-      (details: { url: string; resourceType?: string }, callback: (r: { cancel: boolean }) => void) => {
-        if (onVisited) onVisited(details.url)
-        const decision = evaluateUrlAllowlist(details.url, getConfig())
-        if (!decision.allowed) {
-          onBlocked(details.url, decision.reason)
-          callback({ cancel: true })
-          return
-        }
-        callback({ cancel: false })
-      }
-    )
-  }
+  webContents.on('before-input-event', (event, input) => {
+    if (isDevToolsShortcut(input)) {
+      event.preventDefault()
+      onBlocked('devtools://shortcut', 'devtools_blocked')
+    }
+  })
+
+  webContents.session.webRequest.onBeforeRequest(({ url }, callback) => {
+    onVisited?.(url)
+    const decision = evaluateUrlAllowlist(url, getConfig())
+    if (!decision.allowed) onBlocked(url, decision.reason)
+    callback({ cancel: !decision.allowed })
+  })
 }

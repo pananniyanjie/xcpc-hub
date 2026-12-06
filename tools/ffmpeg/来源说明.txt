@@ -1,0 +1,14 @@
+录屏组件 ffmpeg 来源说明
+========================
+
+用途：XCPC 考试端用它录制考试机桌面、推送实时画面和事件录像（仅本校机房内部使用）。
+
+版本：ffmpeg 9.1 essentials build（www.gyan.dev 编译）
+下载：https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip
+校验：SHA-256 b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd（与官网公布值一致）
+下载日期：2026-12-04
+
+授权：该编译版本启用了 --enable-gpl --enable-version3，整体按 GNU GPL v3 授权，全文见同目录 LICENSE.txt。
+源代码：FFmpeg 源码见 https://ffmpeg.org/download.html ，本编译版本使用的各组件及配置见同目录 README.txt。
+
+XCPC 考试端只是以独立进程调用 ffmpeg.exe，没有修改 ffmpeg，也没有把它链接进考试端程序。

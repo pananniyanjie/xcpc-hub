@@ -2,22 +2,26 @@
   "name": "@xcpc-hub/exam-client",
   "version": "2.0.0",
   "description": "XCPC Contest Kiosk, 7-Stage Check-in, Offline-First Continuity & HLS Proctoring Client",
-  "main": "dist-electron/main.js",
+  "main": "dist-electron/main/main.js",
   "scripts": {
     "build:renderer": "vite build",
     "build:main": "tsc -p tsconfig.main.json",
-    "build": "npm run build:renderer && npm run build:main && node scripts/verify-release-clean.mjs",
-    "test": "node --test tests/continuity.test.mjs"
+    "build": "npm run typecheck && npm run build:renderer && npm run build:main && node scripts/verify-release-clean.mjs",
+    "demo": "electron . --demo",
+    "test": "node --test tests/continuity.test.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.main.json && vue-tsc --noEmit -p tsconfig.renderer.json"
   },
   "dependencies": {
-    "vue": "^3.5.12",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "vue": "^3.5.12"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/qrcode": "^1.5.5",
     "@vitejs/plugin-vue": "^5.2.1",
+    "electron": "^45.5.0",
     "typescript": "^5.7.2",
-    "vite": "^6.0.3"
+    "vite": "^6.0.3",
+    "vue-tsc": "^2.2.12"
   }
 }

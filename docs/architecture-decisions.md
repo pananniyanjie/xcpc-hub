@@ -12,7 +12,7 @@
 
 ## ADR-02：统一 Vue 3 SPA + 路由懒加载（取代 4 个独立前端工程）
 
-- **决策**：将门户（`/portal`）、管理后台（`/admin`）、大屏（`/screen`、`/screen/command`）、下载中心（`/downloads`）及各角色工作台（`/team`、`/coach`、`/proctor`、`/photo`、`/rider`）收敛于同一 Vue 3 + TypeScript + Vite SPA，按路由分包编译后嵌入 `server/cmd/xcpc-hub/webdist`。
+- **决策**：公众门户（`/`）、控制台（`/console`）、移动工作台（`/m`）和大屏（`/screen/venue`、`/screen/command`）收敛于同一 Vue 3 + TypeScript + Vite SPA，四个表面各有独立布局，按路由分包编译后嵌入 `server/cmd/xcpc-hub/webdist`。信息架构见 [docs/report/03](report/03-信息架构与导航.md)。
 - **理由**：共享同一套 API 客户端、角色会话、NTP 时钟校准与设备远控 WebSocket 模块，避免多端口/多域名 CORS 与版本漂移，确保 `make build-single-binary` 产出完全一致的单二进制交付物。
 
 ## ADR-03：Windows 考试端用户态安全边界（不加载未签名内核驱动）
@@ -27,3 +27,16 @@
 
 - **常规构建与测试**：固定使用 `CGO_ENABLED=0 go test -count=1 ./...` 与 `CGO_ENABLED=0 go build`，保证零 C 依赖跨平台可复现。
 - **竞态检测（`-race`）**：Go 的 `-race` 依赖 CGO；不可将 `CGO_ENABLED=0` 与 `-race` 同时设置。需要在具备完整 CGO/gcc 环境的 Linux CI 或 MSYS2 环境中单独执行 `CGO_ENABLED=1 go test -race ./...`。
+
+## ADR-05：权限只来自角色绑定，接口逐条声明权限码
+
+- **决策**：控制台和业务 API 的权限只来自 `user_role_bindings`（12 个预置角色 + 自定义角色，按赛事 / 机房 / 院校 / 队伍限定范围）。每个接口在注册时用 `requirePermission(权限码)` 或 `requireAnyPermission([...])` 声明所需权限；服务端据此自动生成 `/api/openapi.json` 中的 `x-permissions`。
+- **废止**：旧的“按模块放行”中间件 `requireScopedStaff` 及其模块映射表；运行时根据 `portal_users.role` 推断权限的回退逻辑。前者让拥有模块内任一权限的人可以调用该模块全部旧接口；后者让角色绑定无效的账号默认获得“赛事主管”权限。
+- **保留**：`portal_users.role` 字段仍用于 CLICS 层判断调用方能否看到未封榜数据。无法识别的角色一律视为 `public`（最小权限）。升级时，已有账号由迁移程序一次性转换为角色绑定。
+- 详细接口清单与迁移对照见 [docs/report/18](report/18-旧版兼容清理与接口规范.md)。
+
+## ADR-06：一个功能只保留一个接口
+
+- **决策**：新接口替代旧接口后，旧接口直接删除，不保留并行的兼容路径；前端旧网址也不再保留跳转。请求字段名以前后端约定的单一名称为准（例如批量指令的目标统一为 `device_ids`）。
+- **理由**：并行接口会绕过新接口上的校验（例如“只能推进到下一阶段”“确认违规需要纪律裁判与理由”），且前后端各自猜测字段名，导致功能在界面上静默失效。
+

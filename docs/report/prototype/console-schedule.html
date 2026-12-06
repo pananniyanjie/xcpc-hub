@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>赛程控制 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .tl-wrap { padding: 28px 28px 24px; }
+  .tl { display: grid; grid-template-columns: repeat(7, 1fr); position: relative; }
+  .tl::before { content: ""; position: absolute; left: 7%; right: 7%; top: 19px; height: 2px; background: var(--gray-200); }
+  .tl .prog { position: absolute; left: 7%; top: 19px; height: 2px; background: var(--brand-500); width: calc(86% * 4 / 6 + 86% / 6 * 0.42); }
+  .stage { position: relative; text-align: center; padding: 0 6px; }
+  .stage .node { width: 40px; height: 40px; border-radius: 50%; margin: 0 auto 12px; display: grid; place-items: center; background: #fff; border: 2px solid var(--gray-300); color: var(--text-4); position: relative; z-index: 1; }
+  .stage.done .node { background: var(--brand-500); border-color: var(--brand-500); color: #fff; }
+  .stage.current .node { border-color: var(--ok); color: var(--ok); box-shadow: 0 0 0 6px var(--ok-bg); }
+  .stage .name { font-weight: 500; }
+  .stage.current .name { color: #067647; }
+  .stage .plan { font-family: var(--font-num); font-size: 13px; color: var(--text-2); margin-top: 4px; }
+  .stage .actual { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+  .stage .actual.late { color: #b54708; }
+  .cur-card { display: grid; grid-template-columns: 1fr auto; gap: 24px; align-items: center; padding: 22px 24px; border-top: 1px solid var(--border); background: linear-gradient(90deg, var(--ok-bg), #fff 60%); border-radius: 0 0 12px 12px; }
+  .huge { font-family: var(--font-num); font-size: 44px; font-weight: 600; line-height: 1.1; letter-spacing: .02em; }
+  .emg { display: grid; grid-template-columns: 40px 1fr auto; gap: 14px; align-items: center; padding: 16px 20px; border-bottom: 1px solid var(--gray-100); }
+  .emg:last-child { border-bottom: 0; }
+  .emg-ic { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; }
+  .chip-opt { height: 40px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; cursor: pointer; font-family: var(--font-num); font-size: 15px; }
+  .chip-opt.active { border-color: var(--brand-500); background: var(--brand-50); color: var(--brand-600); font-weight: 600; }
+  .impact { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .impact li { margin: 4px 0; }
+  .impact ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); font-size: 13px; }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+
+  <div class="page-header">
+    <div>
+      <div class="crumbs">赛中运行</div>
+      <h1>赛程控制</h1>
+    </div>
+    <div class="actions">
+      <button class="btn" onclick="UI.openModal('m-extend')"><i data-icon="clock"></i>延长比赛</button>
+      <button class="btn btn-danger-ghost" onclick="UI.openModal('m-pause')"><i data-icon="pause"></i>全场暂停</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="tl-wrap">
+      <div class="tl">
+        <div class="prog"></div>
+        <div class="stage done"><div class="node"><i data-icon="mapPin" class="icon-sm"></i></div><div class="name">机位登记</div><div class="plan">12月5日 15:00</div><div class="actual">已完成 · 15:02</div></div>
+        <div class="stage done"><div class="node"><i data-icon="users" class="icon-sm"></i></div><div class="name">检录</div><div class="plan">08:20</div><div class="actual">已开始 · 08:20</div></div>
+        <div class="stage done"><div class="node"><i data-icon="timer" class="icon-sm"></i></div><div class="name">开赛倒计时</div><div class="plan">08:50</div><div class="actual">已开始 · 08:50</div></div>
+        <div class="stage done"><div class="node"><i data-icon="play" class="icon-sm"></i></div><div class="name">比赛开始</div><div class="plan">09:00</div><div class="actual">已开始 · 09:00:00</div></div>
+        <div class="stage current"><div class="node"><i data-icon="activity" class="icon-sm"></i></div><div class="name">进行中</div><div class="plan">09:00 – 13:00</div><div class="actual">已进行 01:41:16</div></div>
+        <div class="stage"><div class="node"><i data-icon="lock" class="icon-sm"></i></div><div class="name">封榜</div><div class="plan">13:00</div><div class="actual">自动</div></div>
+        <div class="stage"><div class="node"><i data-icon="flag" class="icon-sm"></i></div><div class="name">结束收卷</div><div class="plan">14:00</div><div class="actual">自动</div></div>
+      </div>
+    </div>
+    <div class="cur-card">
+      <div class="row gap-24">
+        <div>
+          <div class="muted" style="font-size:13px">当前阶段</div>
+          <div style="font-size:20px;font-weight:600;margin-top:2px">比赛进行中</div>
+        </div>
+        <div>
+          <div class="muted" style="font-size:13px">距离封榜</div>
+          <div class="huge" id="cd">02:18:44</div>
+        </div>
+        <div style="padding-left:24px;border-left:1px solid var(--border)">
+          <div class="muted" style="font-size:13px">下一步</div>
+          <div style="margin-top:2px"><b style="font-weight:500">封榜</b>，计划 13:00 自动执行</div>
+          <div class="muted" style="font-size:12px;margin-top:2px">封榜后公开榜单与大屏停止更新，内部榜单不受影响</div>
+        </div>
+      </div>
+      <div>
+        <button class="btn btn-primary btn-lg" id="btn-advance" onclick="UI.openModal('m-advance')" disabled><i data-icon="arrowRight"></i>推进到封榜</button>
+        <div class="muted" style="font-size:12px;margin-top:6px;text-align:right" id="adv-hint">自动模式下按时间表执行</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid grid-main-side mt-16">
+    <div class="col gap-16">
+      <div class="card">
+        <div class="card-header"><h2>运行方式</h2><span class="muted" style="font-size:12px">切换后立即生效，并记入操作日志</span></div>
+        <div class="card-body">
+          <div class="grid grid-3" data-option-group id="mode">
+            <div class="option-card active" data-value="auto"><span class="radio"></span><div><div class="title">按时间表自动运行</div><div class="desc">到达计划时间自动推进阶段。正式比赛推荐。</div></div></div>
+            <div class="option-card" data-value="manual"><span class="radio"></span><div><div class="title">手动推进</div><div class="desc">暂停时间表，由主管确认每一步。用于开赛推迟或现场突发情况。</div></div></div>
+            <div class="option-card" data-value="free"><span class="radio"></span><div><div class="title">准备期自由模式</div><div class="desc">考试机不锁屏，可自由上下线。仅用于赛前装机调试。</div></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card card-flush">
+        <div class="card-header"><h2>按机房控制</h2><span class="muted" style="font-size:12px">只影响所选机房，其他机房照常进行</span></div>
+        <table class="table">
+          <thead><tr><th>机房</th><th>状态</th><th>在线</th><th>延时</th><th class="cell-actions">操作</th></tr></thead>
+          <tbody>
+            <tr><td><div class="primary-text">实训楼 302</div><div class="secondary-text">48 个机位</div></td><td><span class="status ok">进行中</span></td><td class="num">48 / 48</td><td class="muted">—</td><td class="cell-actions"><button class="btn btn-text btn-sm" onclick="UI.openModal('m-extend')">延时</button><button class="btn btn-text btn-sm" onclick="UI.toast('302 机房已暂停，计时冻结','warn')">暂停</button></td></tr>
+            <tr><td><div class="primary-text">实训楼 303</div><div class="secondary-text">48 个机位</div></td><td><span class="status ok">进行中</span></td><td class="num">48 / 48</td><td><span class="tag tag-info">+5 分钟</span><div class="secondary-text">停电补时 · 09:32</div></td><td class="cell-actions"><button class="btn btn-text btn-sm" onclick="UI.openModal('m-extend')">延时</button><button class="btn btn-text btn-sm">暂停</button></td></tr>
+            <tr><td><div class="primary-text">实训楼 304</div><div class="secondary-text">48 个机位</div></td><td><span class="status ok">进行中</span></td><td class="num">47 / 48</td><td class="muted">—</td><td class="cell-actions"><button class="btn btn-text btn-sm" onclick="UI.openModal('m-extend')">延时</button><button class="btn btn-text btn-sm">暂停</button></td></tr>
+            <tr><td><div class="primary-text">实训楼 305</div><div class="secondary-text">42 个机位</div></td><td><span class="status ok">进行中</span></td><td class="num">41 / 42</td><td class="muted">—</td><td class="cell-actions"><button class="btn btn-text btn-sm" onclick="UI.openModal('m-extend')">延时</button><button class="btn btn-text btn-sm">暂停</button></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h2>阶段变更记录</h2><a class="btn btn-text btn-sm" href="console-audit.html">全部操作日志</a></div>
+        <div class="card-body">
+          <div class="timeline">
+            <div class="tl-item info"><div class="tl-time">09:32:10</div><div class="tl-title">303 机房延长 5 分钟</div><div class="tl-meta">林知远 · 原因：机房短时停电，影响约 3 分钟</div></div>
+            <div class="tl-item ok"><div class="tl-time">09:00:00</div><div class="tl-title">比赛开始</div><div class="tl-meta">时间表自动执行 · 已通知 184 台考试机、6 块大屏</div></div>
+            <div class="tl-item ok"><div class="tl-time">08:50:00</div><div class="tl-title">进入开赛倒计时</div><div class="tl-meta">时间表自动执行</div></div>
+            <div class="tl-item ok"><div class="tl-time">08:20:00</div><div class="tl-title">开始检录</div><div class="tl-meta">时间表自动执行</div></div>
+            <div class="tl-item"><div class="tl-time">12月5日 17:40</div><div class="tl-title">运行方式切换为“按时间表自动运行”</div><div class="tl-meta">王主任</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col gap-16">
+      <div class="card">
+        <div class="card-header"><h2>紧急操作</h2></div>
+        <div>
+          <div class="emg">
+            <div class="emg-ic" style="background:var(--danger-bg);color:var(--danger)"><i data-icon="pause" class="icon-lg"></i></div>
+            <div><div style="font-weight:500">全场暂停</div><div class="muted" style="font-size:12px">所有考试机锁屏，计时冻结</div></div>
+            <button class="btn btn-sm btn-danger-ghost" onclick="UI.openModal('m-pause')">暂停</button>
+          </div>
+          <div class="emg">
+            <div class="emg-ic" style="background:var(--brand-50);color:var(--brand-500)"><i data-icon="clock" class="icon-lg"></i></div>
+            <div><div style="font-weight:500">延长比赛</div><div class="muted" style="font-size:12px">全场或指定机房补时</div></div>
+            <button class="btn btn-sm" onclick="UI.openModal('m-extend')">延长</button>
+          </div>
+          <div class="emg">
+            <div class="emg-ic" style="background:var(--gray-100);color:var(--text-2)"><i data-icon="mapPin" class="icon-lg"></i></div>
+            <div>
+              <div style="font-weight:500">机位登记模式</div>
+              <div class="muted" style="font-size:12px">考试机全屏显示登记界面，用于赛前绑定座位</div>
+              <div class="row mt-8" style="font-size:12px"><div class="progress grow"><i style="width:92.5%"></i></div><span class="num">172 / 186</span></div>
+            </div>
+            <span class="switch" title="比赛进行中不可开启" style="opacity:.45;pointer-events:none"></span>
+          </div>
+        </div>
+      </div>
+      <div class="alert alert-info"><i data-icon="info"></i><div>紧急操作会立即通知全部在线设备，并记录操作人与原因。离线设备上线后自动同步当前状态。</div></div>
+    </div>
+  </div>
+
+</div></main>
+
+<!-- 推进阶段确认 -->
+<div class="mask" id="m-advance" onclick="if(event.target===this)UI.closeModal('m-advance')">
+  <div class="modal">
+    <div class="modal-head"><div><h3>推进到“封榜”？</h3><p>计划时间为 13:00，现在提前 2 小时 18 分钟执行。</p></div><button class="icon-btn" onclick="UI.closeModal('m-advance')"><i data-icon="x"></i></button></div>
+    <div class="modal-body">
+      <div class="impact">
+        <b style="font-weight:500">将会发生</b>
+        <ul>
+          <li>公开榜单和 6 块大屏停止更新，显示“已封榜”</li>
+          <li>184 台在线考试机顶部提示切换为封榜状态（选手可继续答题）</li>
+          <li>2 台离线考试机上线后自动同步</li>
+        </ul>
+      </div>
+      <div class="field mt-16"><label>原因 <span class="req">*</span></label><input class="input" placeholder="例如：裁判长决定提前封榜"></div>
+      <div class="hint mt-8 muted" style="font-size:12px">可在操作日志中查看。封榜后可通过“解除封榜”撤销。</div>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('m-advance')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('m-advance');UI.toast('已进入封榜，已通知 184 台设备')">推进到封榜</button></div></div>
+  </div>
+</div>
+
+<!-- 全场暂停（高危） -->
+<div class="mask" id="m-pause" onclick="if(event.target===this)UI.closeModal('m-pause')">
+  <div class="modal">
+    <div class="modal-head">
+      <div class="row gap-12" style="align-items:flex-start">
+        <div class="emg-ic" style="background:var(--danger-bg);color:var(--danger);flex:none"><i data-icon="alert" class="icon-lg"></i></div>
+        <div><h3>全场暂停比赛？</h3><p>全部 184 台在线考试机将立即锁屏，计时暂停，选手无法提交。恢复后计时继续，暂停时长会记入比赛日志。</p></div>
+      </div>
+      <button class="icon-btn" onclick="UI.closeModal('m-pause')"><i data-icon="x"></i></button>
+    </div>
+    <div class="modal-body">
+      <div class="field"><label>暂停原因 <span class="req">*</span></label>
+        <select class="select"><option>评测系统故障</option><option>机房断电或断网</option><option>题目数据需要修正</option><option>其他</option></select>
+      </div>
+      <div class="field mt-16"><label>锁屏提示（选手可见）</label><input class="input" value="比赛暂停中，请保持安静，等待工作人员通知。"></div>
+      <div class="field mt-16"><label>输入“暂停”以确认</label><input class="input" id="pause-confirm" placeholder="暂停"></div>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('m-pause')">取消</button><button class="btn btn-danger" id="pause-btn" disabled onclick="UI.closeModal('m-pause');UI.toast('全场已暂停，计时冻结','danger')">暂停比赛</button></div></div>
+  </div>
+</div>
+
+<!-- 延长比赛 -->
+<div class="mask" id="m-extend" onclick="if(event.target===this)UI.closeModal('m-extend')">
+  <div class="modal">
+    <div class="modal-head"><div><h3>延长比赛</h3><p>结束时间和封榜时间同步顺延。</p></div><button class="icon-btn" onclick="UI.closeModal('m-extend')"><i data-icon="x"></i></button></div>
+    <div class="modal-body">
+      <div class="field"><label>范围</label>
+        <div class="segmented"><button class="active">全场</button><button>302</button><button>303</button><button>304</button><button>305</button></div>
+      </div>
+      <div class="field mt-16"><label>延长时长</label>
+        <div class="grid grid-4" id="ext-opts" style="gap:8px">
+          <button class="chip-opt" data-m="5">+5 分钟</button><button class="chip-opt active" data-m="10">+10 分钟</button><button class="chip-opt" data-m="15">+15 分钟</button><button class="chip-opt" data-m="0">自定义</button>
+        </div>
+      </div>
+      <div class="field mt-16"><label>原因 <span class="req">*</span></label><textarea class="textarea" rows="2" placeholder="例如：303 机房 09:28–09:31 断电"></textarea></div>
+      <div class="alert alert-info mt-16"><i data-icon="info"></i><div>结束时间将由 <b>14:00</b> 改为 <b id="ext-end">14:10</b>，封榜时间改为 <b id="ext-fr">13:10</b>。</div></div>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('m-extend')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('m-extend');UI.toast('已延长比赛，结束时间改为 14:10')">确认延长</button></div></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>设计要点</b>时间轴展示计划与实际时间。自动模式下“推进”按钮禁用，切到手动推进后可用。暂停需输入“暂停”确认；延时用预设时长并预览新的结束时间。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'schedule' });
+UI.init();
+
+document.getElementById('mode').addEventListener('change', e => {
+  const manual = e.detail === 'manual';
+  document.getElementById('btn-advance').disabled = !manual;
+  document.getElementById('adv-hint').textContent = manual ? '手动模式：每一步需确认' : e.detail === 'free' ? '自由模式下不推进阶段' : '自动模式下按时间表执行';
+  UI.toast(manual ? '已切换为手动推进，时间表暂停' : e.detail === 'free' ? '已切换为准备期自由模式' : '已恢复按时间表自动运行', manual ? 'warn' : 'ok');
+});
+
+document.getElementById('pause-confirm').addEventListener('input', e => {
+  document.getElementById('pause-btn').disabled = e.target.value.trim() !== '暂停';
+});
+
+document.querySelectorAll('#ext-opts .chip-opt').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('#ext-opts .chip-opt').forEach(x => x.classList.remove('active'));
+  b.classList.add('active');
+  const m = +b.dataset.m || 20;
+  document.getElementById('ext-end').textContent = `14:${String(m).padStart(2, '0')}`;
+  document.getElementById('ext-fr').textContent = `13:${String(m).padStart(2, '0')}`;
+}));
+
+let left = 2 * 3600 + 18 * 60 + 44;
+setInterval(() => { left--; document.getElementById('cd').textContent = [Math.floor(left / 3600), Math.floor(left / 60) % 60, left % 60].map(v => String(v).padStart(2, '0')).join(':'); }, 1000);
+</script>
+</body>
+</html>

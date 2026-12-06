@@ -77,7 +77,8 @@ func (s *Service) ComputeAndPersistAwards(contestID string, rule RuleSpec) ([]ma
 	}
 	tMap := map[string]teamInfo{}
 	tRows, err := s.Store.DB.Query(`
-		SELECT t.id, t.name, t.org_id, COALESCE(o.name, ''), t.coach_name, t.is_star, t.is_girl_team, t.is_freshman, t.disqualified
+		SELECT t.id, t.name, t.org_id, COALESCE(o.name, ''), t.coach_name, t.is_star, t.is_girl_team, t.is_freshman,
+		       CASE WHEN t.disqualified=1 OR COALESCE(t.verdict_status,'')='no_award' THEN 1 ELSE 0 END
 		FROM teams t LEFT JOIN organizations o ON o.contest_id=t.contest_id AND o.id=t.org_id
 		WHERE t.contest_id=?
 	`, contestID)
@@ -210,7 +211,7 @@ func (s *Service) ComputeAndPersistAwards(contestID string, rule RuleSpec) ([]ma
 					SELECT s.team_id FROM judgements j
 					JOIN submissions s ON s.contest_id=j.contest_id AND s.id=j.submission_id
 					JOIN teams t ON t.contest_id=s.contest_id AND t.id=s.team_id
-					WHERE j.contest_id=? AND s.problem_id=? AND j.judgement_type_id='AC' AND t.disqualified=0
+					WHERE j.contest_id=? AND s.problem_id=? AND j.judgement_type_id='AC' AND t.disqualified=0 AND COALESCE(t.verdict_status,'')<>'no_award'
 					ORDER BY length(s.contest_time) ASC, s.contest_time ASC LIMIT 1
 				`, contestID, pm.id).Scan(&fbTeam)
 				if fbTeam != "" {
@@ -232,7 +233,7 @@ func (s *Service) ComputeAndPersistAwards(contestID string, rule RuleSpec) ([]ma
 			SELECT s.team_id FROM judgements j
 			JOIN submissions s ON s.contest_id=j.contest_id AND s.id=j.submission_id
 			JOIN teams t ON t.contest_id=s.contest_id AND t.id=s.team_id
-			WHERE j.contest_id=? AND j.judgement_type_id='AC' AND t.disqualified=0
+			WHERE j.contest_id=? AND j.judgement_type_id='AC' AND t.disqualified=0 AND COALESCE(t.verdict_status,'')<>'no_award'
 			ORDER BY length(s.contest_time) DESC, s.contest_time DESC LIMIT 1
 		`, contestID).Scan(&lastACTeam)
 		if lastACTeam != "" {
@@ -279,14 +280,20 @@ func (s *Service) BuildCeremonySlides(contestID string, perSlide int) (map[strin
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	// 先读完奖项再逐队查询，避免结果集未关闭时再占用连接
+	type awardRow struct{ aid, cit, tier, tids string }
+	var awardList []awardRow
+	for rows.Next() {
+		var a awardRow
+		if rows.Scan(&a.aid, &a.cit, &a.tier, &a.tids) == nil {
+			awardList = append(awardList, a)
+		}
+	}
+	rows.Close()
 
 	var slides []map[string]interface{}
-	for rows.Next() {
-		var aid, cit, tier, tidsRaw string
-		if rows.Scan(&aid, &cit, &tier, &tidsRaw) != nil {
-			continue
-		}
+	for _, a := range awardList {
+		aid, cit, tier, tidsRaw := a.aid, a.cit, a.tier, a.tids
 		var tids []string
 		_ = json.Unmarshal([]byte(tidsRaw), &tids)
 		if len(tids) == 0 {

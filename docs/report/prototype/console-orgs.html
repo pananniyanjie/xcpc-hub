@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>学校与单位 - XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .logo { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 600; font-size: 14px; flex: none; position: relative; }
+  .logo.missing { background: var(--gray-100) !important; color: var(--text-4); border: 1.5px dashed var(--gray-300); }
+  .logo.missing::after { content: ""; position: absolute; right: -2px; top: -2px; width: 10px; height: 10px; border-radius: 50%; background: var(--warn); border: 2px solid #fff; }
+  .org-name { font-weight: 500; }
+  .org-sub { font-size: 12px; color: var(--text-3); }
+  .drawer-wide { width: 720px; }
+  .ed-grid { display: grid; grid-template-columns: minmax(0, 1fr) 290px; flex: 1; min-height: 0; }
+  .ed-form .form-grid { gap: 14px 12px; }
+  .ed-form { overflow-y: auto; padding: 20px 24px; }
+  .ed-prev { overflow-y: auto; padding: 20px; background: var(--gray-50); border-left: 1px solid var(--border); }
+  .ed-sec { font-weight: 600; margin: 4px 0 12px; display: flex; align-items: center; gap: 8px; }
+  .ed-sec + .form-grid { margin-bottom: 22px; }
+  .upload-slot { border: 1.5px dashed var(--border-strong); border-radius: var(--radius-lg); padding: 14px; display: flex; align-items: center; gap: 12px; cursor: pointer; }
+  .upload-slot:hover { border-color: var(--brand-500); background: var(--brand-50); }
+  .upload-slot .pv { width: 56px; height: 56px; border-radius: 12px; display: grid; place-items: center; flex: none; }
+  .swatch { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); cursor: pointer; }
+  .prev-label { font-size: 12px; color: var(--text-3); margin: 0 0 8px; display: flex; justify-content: space-between; }
+  .prev-block { margin-bottom: 20px; }
+  .lb-light { background: #fff; border: 1px solid var(--border); border-radius: 8px; display: grid; grid-template-columns: 28px 24px 1fr 36px 44px; align-items: center; gap: 8px; padding: 10px 12px; font-size: 13px; }
+  .lb-light .mini { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 10px; font-weight: 600; }
+  .lb-dark { background: linear-gradient(90deg, #061433, #0a1f4d); border: 1px solid rgba(64,158,255,.3); border-radius: 8px; display: grid; grid-template-columns: 28px 26px 1fr 36px; align-items: center; gap: 10px; padding: 12px 14px; color: #e6f1ff; font-size: 13px; box-shadow: inset 0 0 20px rgba(0,210,255,.08); }
+  .lb-dark .rk { font-family: var(--font-num); color: #00d2ff; font-weight: 600; }
+  .lb-dark .mini { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 10px; font-weight: 600; box-shadow: 0 0 0 1.5px rgba(255,255,255,.6); }
+  .lb-dark .sub { font-size: 11px; color: #8fa8d0; }
+  .resolver-card { border-radius: 12px; padding: 22px 20px; text-align: center; color: #e6f1ff; background: radial-gradient(circle at 50% 0%, var(--brand-c, #3370ff) 0%, #061433 70%); border: 1px solid rgba(64,158,255,.35); position: relative; overflow: hidden; }
+  .resolver-card .big { width: 84px; height: 84px; border-radius: 50%; margin: 0 auto 12px; display: grid; place-items: center; font-size: 30px; font-weight: 700; color: #fff; box-shadow: 0 0 0 3px rgba(255,255,255,.75), 0 0 30px rgba(0,210,255,.4); }
+  .resolver-card .medal { display: inline-block; padding: 2px 10px; border-radius: 10px; background: linear-gradient(90deg, #f5d36b, #c99a2e); color: #3a2a00; font-size: 12px; font-weight: 600; margin-bottom: 10px; }
+  .resolver-card .fn { font-size: 18px; font-weight: 600; }
+  .resolver-card .en { font-size: 12px; color: #8fa8d0; margin-top: 4px; letter-spacing: .02em; }
+  .resolver-card .tm { margin-top: 12px; font-size: 13px; }
+  .alias-box { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 34px; padding: 4px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); }
+  .alias-box .chip { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 4px; background: var(--gray-100); font-size: 12px; }
+  .alias-box input { border: 0; outline: none; flex: 1; min-width: 80px; font: inherit; }
+  .settings-row { display: flex; gap: 28px; align-items: center; flex-wrap: wrap; padding: 14px 20px; }
+  .settings-row .lbl { font-size: 13px; color: var(--text-2); margin-right: 8px; }
+  .dropzone { border: 1.5px dashed var(--border-strong); border-radius: var(--radius-lg); padding: 24px; text-align: center; background: var(--gray-25); }
+  .lib-item { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--gray-100); }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+  <div class="page-header">
+    <div><div class="crumbs">赛前准备</div><h1>学校与单位</h1></div>
+    <div class="actions">
+      <button class="btn" onclick="UI.openModal('m-lib')"><i data-icon="building"></i>从单位库导入</button>
+      <button class="btn" onclick="UI.openModal('m-logos')"><i data-icon="upload"></i>批量上传校徽</button>
+      <button class="btn btn-primary" onclick="openEditor(-1)"><i data-icon="plus"></i>添加学校</button>
+    </div>
+  </div>
+
+  <div class="alert alert-warn mb-16"><i data-icon="alert"></i><div class="grow"><strong>4 所</strong>学校缺少校徽，<strong>2 所</strong>缺少英文名。滚榜和英文大屏会使用占位显示。</div><a href="#" id="only-todo" style="white-space:nowrap">只看待完善</a></div>
+
+  <div class="card mb-16">
+    <div class="settings-row">
+      <span><span class="lbl">榜单显示</span><span class="segmented" id="seg-name"><button>全称</button><button class="active">显示名称</button><button>简称</button></span></span>
+      <span><span class="lbl">大屏语言</span><span class="segmented"><button class="active">中文</button><button>英文</button><button>中英双语</button></span></span>
+      <span class="muted" style="font-size:12px;margin-left:auto">本赛事 62 所 · 均引用自单位库，可按本赛事单独覆盖</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="toolbar">
+      <div class="input-icon" style="width:280px"><i data-icon="search"></i><input class="input" id="q" placeholder="搜索全称、简称、英文名、别名"></div>
+      <div class="filters">
+        <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>类别</span>
+        <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>地区</span>
+        <span class="filter-chip" id="chip-todo"><i data-icon="plus" class="icon-sm"></i>完善度</span>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th style="width:56px">校徽</th><th>学校</th><th>英文名</th><th>类别</th><th>地区</th><th>队伍</th><th>完善度</th><th></th></tr></thead>
+        <tbody id="org-body"></tbody>
+      </table>
+    </div>
+    <div class="row-between" style="padding:12px 16px"><span class="muted" style="font-size:13px" id="org-count"></span>
+      <div class="row"><button class="btn btn-sm"><i data-icon="chevronLeft"></i></button><span class="num" style="font-size:13px">1 / 7</span><button class="btn btn-sm"><i data-icon="chevronRight"></i></button></div></div>
+  </div>
+</div></main>
+
+<!-- 编辑抽屉 -->
+<div class="drawer-mask" id="ed" onclick="if(event.target===this)UI.toggleDrawer('ed')">
+  <div class="drawer drawer-wide">
+    <div class="card-header"><h3 id="ed-title">编辑学校</h3><div class="extra"><span class="muted" style="font-size:12px">引用单位库 · 修改将同步到使用该学校的其他赛事</span><button class="icon-btn" onclick="UI.toggleDrawer('ed')"><i data-icon="x"></i></button></div></div>
+    <div class="ed-grid">
+      <div class="ed-form">
+        <div class="ed-sec">名称</div>
+        <div class="form-grid">
+          <div class="field span-2"><label>全称 <span class="req">*</span></label><input class="input" id="f-full" data-live></div>
+          <div class="field"><label>显示名称</label><input class="input" id="f-disp" data-live><span class="hint">榜单与大屏使用，留空则同全称</span></div>
+          <div class="field"><label>简称</label><input class="input" id="f-short" data-live><span class="hint">窄列、手机榜单、小票使用</span></div>
+          <div class="field"><label>英文全称</label><input class="input" id="f-en" data-live></div>
+          <div class="field"><label>英文简称</label><input class="input" id="f-ens" data-live></div>
+          <div class="field span-2"><label>别名</label><div class="alias-box" id="alias"></div><span class="hint">导入和报名时用于自动匹配，回车添加</span></div>
+        </div>
+        <div class="ed-sec">校徽</div>
+        <div class="form-grid">
+          <div class="upload-slot" onclick="UI.toast('选择文件：SVG 或 PNG（≥ 512px）','info')"><div class="pv" id="pv-light" style="background:#fff;border:1px solid var(--border)"></div><div><div>浅色背景版本</div><div class="muted" style="font-size:12px">控制台、门户、证书</div></div></div>
+          <div class="upload-slot" onclick="UI.toast('未上传时自动生成白色描边版','info')"><div class="pv" id="pv-dark" style="background:#061433"></div><div><div>深色背景版本</div><div class="muted" style="font-size:12px">大屏、滚榜（可选）</div></div></div>
+          <div class="field span-2"><label>主题色</label><div class="row" id="swatches"></div><span class="hint">从校徽自动提取，用于滚榜卡片光效</span></div>
+        </div>
+        <div class="ed-sec">归属</div>
+        <div class="form-grid">
+          <div class="field"><label>国家 / 地区</label><select class="select"><option>中国</option><option>中国香港</option><option>中国澳门</option><option>中国台湾</option></select></div>
+          <div class="field"><label>省份 · 城市</label><select class="select"><option>浙江 · 杭州</option><option>浙江 · 宁波</option><option>浙江 · 温州</option></select></div>
+          <div class="field"><label>类别</label><div class="segmented"><button class="active">本科</button><button>高职</button><button>中学</button><button>特邀</button></div></div>
+          <div class="field"><label>ICPC 机构编号</label><input class="input" placeholder="可选"></div>
+        </div>
+      </div>
+      <div class="ed-prev">
+        <div class="prev-block"><div class="prev-label"><span>控制台 / 门户榜单</span><span>浅色</span></div>
+          <div class="lb-light"><span class="num" style="font-weight:600">1</span><span class="mini" id="p1-logo"></span><div><div id="p1-name" style="font-weight:500"></div><div class="muted" style="font-size:11px">星辰大海</div></div><span class="num">9</span><span class="num muted">1042</span></div>
+        </div>
+        <div class="prev-block"><div class="prev-label"><span>赛场大屏榜单</span><span id="p2-lang">中文</span></div>
+          <div class="lb-dark"><span class="rk">01</span><span class="mini" id="p2-logo"></span><div><div style="font-weight:600">星辰大海</div><div class="sub" id="p2-name"></div></div><span class="num" style="color:#22e39a;font-weight:600">9</span></div>
+        </div>
+        <div class="prev-block"><div class="prev-label"><span>滚榜卡片</span><span>深色</span></div>
+          <div class="resolver-card" id="p3"><div class="big" id="p3-logo"></div><div class="medal">金奖</div><div class="fn" id="p3-name"></div><div class="en" id="p3-en"></div><div class="tm">星辰大海 · 林一 王二 陈三</div></div>
+        </div>
+        <div class="muted" style="font-size:12px">预览随左侧填写实时更新</div>
+      </div>
+    </div>
+    <div class="card-footer"><button class="btn" onclick="UI.toggleDrawer('ed')">取消</button><button class="btn btn-primary" onclick="saveOrg()">保存</button></div>
+  </div>
+</div>
+
+<!-- 批量上传校徽 -->
+<div class="mask" id="m-logos" onclick="if(event.target===this)UI.closeModal('m-logos')">
+  <div class="modal modal-lg">
+    <div class="modal-head"><div><h3>批量上传校徽</h3><p>按文件名匹配学校的简称、英文简称或别名，例如 ZJUT.svg、浙工大.png。</p></div><button class="icon-btn" onclick="UI.closeModal('m-logos')"><i data-icon="x"></i></button></div>
+    <div class="modal-body">
+      <div class="dropzone mb-16"><i data-icon="upload" class="icon-xl"></i><div class="mt-8">已选择 <b>logos-2026.zip</b> · 6 个文件</div><div class="muted" style="font-size:12px">支持多个 SVG / PNG 文件或 zip 压缩包</div></div>
+      <table class="table table-compact">
+        <thead><tr><th>文件</th><th>匹配学校</th><th>匹配依据</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">ZJUT.svg</td><td>浙江工业大学</td><td class="muted">英文简称</td><td><span class="status ok">已匹配</span></td></tr>
+          <tr><td class="mono">HDU.svg</td><td>杭州电子科技大学</td><td class="muted">英文简称</td><td><span class="status ok">已匹配</span></td></tr>
+          <tr><td class="mono">浙理工.png</td><td>浙江理工大学</td><td class="muted">简称</td><td><span class="status ok">已匹配</span></td></tr>
+          <tr><td class="mono">zjnu_logo.png</td><td>浙江师范大学</td><td class="muted">别名 ZJNU</td><td><span class="status ok">已匹配</span></td></tr>
+          <tr><td class="mono">school_05.png</td><td><select class="select" style="height:28px"><option>请选择学校…</option><option>宁波大学</option><option>温州大学</option></select></td><td class="muted">—</td><td><span class="status warn">未匹配</span></td></tr>
+          <tr><td class="mono">logo-final(2).png</td><td><select class="select" style="height:28px"><option>请选择学校…</option><option>宁波大学</option><option>温州大学</option></select></td><td class="muted">—</td><td><span class="status warn">未匹配</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="modal-foot"><span class="muted" style="font-size:13px">4 个已匹配 · 2 个需手动指定</span><div class="right"><button class="btn" onclick="UI.closeModal('m-logos')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('m-logos');UI.toast('已更新 4 所学校的校徽')">导入 4 个</button></div></div>
+  </div>
+</div>
+
+<!-- 从单位库导入 -->
+<div class="mask" id="m-lib" onclick="if(event.target===this)UI.closeModal('m-lib')">
+  <div class="modal">
+    <div class="modal-head"><div><h3>从单位库导入</h3><p>单位库中的学校已包含校徽和英文名，可直接用于本赛事。</p></div><button class="icon-btn" onclick="UI.closeModal('m-lib')"><i data-icon="x"></i></button></div>
+    <div class="modal-body">
+      <div class="input-icon mb-8"><i data-icon="search"></i><input class="input" placeholder="搜索学校"></div>
+      <div id="lib-list"></div>
+    </div>
+    <div class="modal-foot"><span class="muted" style="font-size:13px" id="lib-count">已选 0 所</span><div class="right"><button class="btn" onclick="UI.closeModal('m-lib')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('m-lib');UI.toast('已导入 ' + libSel() + ' 所学校')">导入</button></div></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>设计要点</b>学校信息存在全局单位库，下一场比赛直接复用。编辑时右侧同步预览榜单、大屏和滚榜三种效果。缺校徽、缺英文名会在滚榜前的完备性检查中提示。双击收起。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'orgs' });
+
+const ORGS = [
+  { full: '浙江工业大学', disp: '浙江工业大学', short: '浙工大', en: 'Zhejiang University of Technology', ens: 'ZJUT', alias: ['浙江工大', 'ZJUT'], cat: '本科', area: '浙江 · 杭州', n: 6, c: '#1f4e9e', logo: true },
+  { full: '杭州电子科技大学', disp: '杭州电子科技大学', short: '杭电', en: 'Hangzhou Dianzi University', ens: 'HDU', alias: ['杭电'], cat: '本科', area: '浙江 · 杭州', n: 8, c: '#c8102e', logo: true },
+  { full: '浙江大学', disp: '浙江大学', short: '浙大', en: 'Zhejiang University', ens: 'ZJU', alias: [], cat: '本科', area: '浙江 · 杭州', n: 8, c: '#003f88', logo: true },
+  { full: '浙江理工大学', disp: '浙江理工大学', short: '浙理工', en: '', ens: '', alias: [], cat: '本科', area: '浙江 · 杭州', n: 4, c: '#0e7c66', logo: true },
+  { full: '宁波大学', disp: '宁波大学', short: '宁大', en: 'Ningbo University', ens: 'NBU', alias: [], cat: '本科', area: '浙江 · 宁波', n: 5, c: '#6b2c91', logo: false },
+  { full: '温州大学', disp: '温州大学', short: '温大', en: '', ens: '', alias: [], cat: '本科', area: '浙江 · 温州', n: 3, c: '#d97706', logo: false },
+  { full: '浙江师范大学', disp: '浙江师范大学', short: '浙师大', en: 'Zhejiang Normal University', ens: 'ZJNU', alias: ['ZJNU'], cat: '本科', area: '浙江 · 金华', n: 4, c: '#155e75', logo: true },
+  { full: '浙江工业职业技术学院', disp: '浙江工业职业技术学院', short: '浙工职院', en: 'Zhejiang Industry Polytechnic College', ens: 'ZJIPC', alias: [], cat: '高职', area: '浙江 · 绍兴', n: 2, c: '#2563eb', logo: false },
+  { full: '杭州第二中学', disp: '杭州二中', short: '杭二中', en: 'Hangzhou No.2 High School', ens: 'HZ2HS', alias: [], cat: '中学', area: '浙江 · 杭州', n: 1, c: '#9f1239', logo: false },
+  { full: '中国计算机学会', disp: '中国计算机学会', short: 'CCF', en: 'China Computer Federation', ens: 'CCF', alias: [], cat: '特邀', area: '北京', n: 1, c: '#0f766e', logo: true },
+];
+const logoHtml = (o, cls = 'logo') => `<span class="${cls} ${o.logo ? '' : 'missing'}" style="background:${o.c}">${(o.short || o.full).slice(0, 1)}</span>`;
+let onlyTodo = false;
+function issues(o) { const a = []; if (!o.logo) a.push('缺校徽'); if (!o.en) a.push('缺英文名'); return a; }
+function render() {
+  const q = document.getElementById('q').value.trim().toLowerCase();
+  const list = ORGS.map((o, i) => [o, i]).filter(([o]) => (!onlyTodo || issues(o).length) && (!q || [o.full, o.short, o.en, o.ens, ...o.alias].join(' ').toLowerCase().includes(q)));
+  document.getElementById('org-body').innerHTML = list.map(([o, i]) => {
+    const is = issues(o);
+    return `<tr style="cursor:pointer" onclick="openEditor(${i})">
+      <td>${logoHtml(o)}</td>
+      <td><div class="org-name">${o.full}</div><div class="org-sub">显示：${o.disp} · ${o.short}</div></td>
+      <td>${o.en ? `<div>${o.en}</div><div class="org-sub">${o.ens}</div>` : '<span class="subtle">—</span>'}</td>
+      <td><span class="tag tag-idle">${o.cat}</span></td>
+      <td class="muted">${o.area}</td>
+      <td class="num">${o.n}</td>
+      <td>${is.length ? is.map((x) => `<span class="tag tag-warn">${x}</span>`).join(' ') : '<span class="status ok">完整</span>'}</td>
+      <td class="cell-actions"><button class="btn btn-text btn-sm">编辑</button></td></tr>`;
+  }).join('');
+  document.getElementById('org-count').textContent = onlyTodo ? `待完善 ${list.length} 所` : '共 62 所 · 本页显示 10 所';
+}
+document.getElementById('q').addEventListener('input', render);
+const toggleTodo = (e) => { e.preventDefault(); onlyTodo = !onlyTodo; document.getElementById('chip-todo').classList.toggle('applied', onlyTodo); document.getElementById('only-todo').textContent = onlyTodo ? '查看全部' : '只看待完善'; render(); };
+document.getElementById('only-todo').addEventListener('click', toggleTodo);
+document.getElementById('chip-todo').addEventListener('click', toggleTodo);
+
+/* ---- 编辑抽屉 ---- */
+let editing = -1, color = '#1f4e9e', aliases = [];
+const SW = ['#1f4e9e', '#c8102e', '#0e7c66', '#6b2c91', '#d97706', '#155e75'];
+function openEditor(i) {
+  editing = i;
+  const o = i >= 0 ? ORGS[i] : { full: '', disp: '', short: '', en: '', ens: '', alias: [], c: '#3370ff', logo: false };
+  document.getElementById('ed-title').textContent = i >= 0 ? `编辑学校 · ${o.full}` : '添加学校';
+  [['f-full', 'full'], ['f-disp', 'disp'], ['f-short', 'short'], ['f-en', 'en'], ['f-ens', 'ens']].forEach(([id, k]) => (document.getElementById(id).value = o[k]));
+  aliases = [...o.alias]; color = o.c; renderAlias(); renderSwatch(); preview();
+  UI.toggleDrawer('ed');
+}
+function renderAlias() {
+  const box = document.getElementById('alias');
+  box.innerHTML = aliases.map((a, i) => `<span class="chip">${a}<span style="cursor:pointer;color:var(--text-4)" onclick="aliases.splice(${i},1);renderAlias()">×</span></span>`).join('') + '<input placeholder="输入别名">';
+  const inp = box.querySelector('input');
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && inp.value.trim()) { aliases.push(inp.value.trim()); renderAlias(); box.querySelector('input').focus(); } });
+}
+function renderSwatch() {
+  document.getElementById('swatches').innerHTML = SW.map((c) => `<span class="swatch" style="background:${c};${c === color ? 'box-shadow:0 0 0 2px #fff,0 0 0 4px ' + c : ''}" onclick="color='${c}';renderSwatch();preview()"></span>`).join('') + '<span class="muted mono" style="font-size:12px;margin-left:6px">' + color + '</span>';
+}
+const val = (id) => document.getElementById(id).value.trim();
+function preview() {
+  const full = val('f-full') || '学校全称', disp = val('f-disp') || full, short = val('f-short'), en = val('f-en'), ens = val('f-ens');
+  const ch = (short || full).slice(0, 1);
+  const mode = document.querySelector('#seg-name .active').textContent;
+  const name = mode === '全称' ? full : mode === '简称' ? short || disp : disp;
+  const logo = (sz) => `background:${color};`;
+  ['p1-logo', 'p2-logo', 'p3-logo'].forEach((id) => { const el = document.getElementById(id); el.textContent = ch; el.style.background = color; });
+  document.getElementById('pv-light').innerHTML = `<span style="width:40px;height:40px;border-radius:50%;background:${color};color:#fff;display:grid;place-items:center;font-weight:600">${ch}</span>`;
+  document.getElementById('pv-dark').innerHTML = `<span style="width:40px;height:40px;border-radius:50%;background:${color};color:#fff;display:grid;place-items:center;font-weight:600;box-shadow:0 0 0 2px #fff">${ch}</span>`;
+  document.getElementById('p1-name').textContent = name;
+  const lang = document.querySelectorAll('.settings-row .segmented')[1].querySelector('.active').textContent;
+  document.getElementById('p2-lang').textContent = lang;
+  document.getElementById('p2-name').textContent = lang === '英文' ? (ens || en || '缺少英文名') : lang === '中英双语' ? `${disp} · ${ens || '—'}` : disp;
+  document.getElementById('p3-name').textContent = full;
+  document.getElementById('p3-en').textContent = en || '缺少英文全称';
+  document.getElementById('p3').style.setProperty('--brand-c', color);
+}
+document.querySelectorAll('[data-live]').forEach((el) => el.addEventListener('input', preview));
+document.querySelectorAll('.settings-row .segmented button').forEach((b) => b.addEventListener('click', () => setTimeout(() => { preview(); }, 0)));
+function saveOrg() {
+  const o = { full: val('f-full'), disp: val('f-disp') || val('f-full'), short: val('f-short'), en: val('f-en'), ens: val('f-ens'), alias: aliases, c: color };
+  if (!o.full) { UI.toast('请填写全称', 'warn'); return; }
+  if (editing >= 0) Object.assign(ORGS[editing], o); else ORGS.unshift({ ...o, cat: '本科', area: '浙江 · 杭州', n: 0, logo: false });
+  UI.toggleDrawer('ed'); render(); UI.toast(editing >= 0 ? '已保存，榜单与大屏将同步更新' : '已添加学校');
+}
+
+/* ---- 单位库 ---- */
+const LIB = [['宁波诺丁汉大学', 'University of Nottingham Ningbo China', 3], ['浙江工商大学', 'Zhejiang Gongshang University', 5], ['中国计量大学', 'China Jiliang University', 4], ['浙江财经大学', 'Zhejiang University of Finance & Economics', 2], ['绍兴文理学院', 'Shaoxing University', 1]];
+document.getElementById('lib-list').innerHTML = LIB.map(([n, e, k], i) => `<label class="lib-item check"><input type="checkbox" class="lib-cb"><span class="logo" style="background:${SW[i % SW.length]};width:30px;height:30px;font-size:12px">${n.slice(0, 1)}</span><span class="grow"><div>${n}</div><div class="muted" style="font-size:12px">${e}</div></span><span class="muted" style="font-size:12px">已在 ${k} 场赛事中使用</span></label>`).join('');
+const libSel = () => document.querySelectorAll('.lib-cb:checked').length;
+document.querySelectorAll('.lib-cb').forEach((c) => c.addEventListener('change', () => (document.getElementById('lib-count').textContent = `已选 ${libSel()} 所`)));
+
+render();
+UI.init();
+</script>
+</body>
+</html>

@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XCPC Hub · 高保真原型</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  body { background: var(--bg-app); }
+  .hero { background: #fff; border-bottom: 1px solid var(--border); }
+  .hero-inner { max-width: 1200px; margin: 0 auto; padding: 40px 24px 32px; display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; flex-wrap: wrap; }
+  .hero h1 { margin: 12px 0 6px; font-size: 26px; font-weight: 600; }
+  .hero p { margin: 0; color: var(--text-3); max-width: 640px; }
+  .wrap-inner { max-width: 1200px; margin: 0 auto; padding: 28px 24px 64px; }
+  .group-title { display: flex; align-items: baseline; gap: 10px; margin: 28px 0 12px; }
+  .group-title h2 { margin: 0; font-size: 16px; font-weight: 600; }
+  .group-title span { color: var(--text-3); font-size: 13px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+  .pcard { display: flex; gap: 12px; padding: 16px; background: #fff; border: 1px solid var(--border); border-radius: var(--radius-lg); color: var(--text-1); transition: all .15s var(--ease); }
+  .pcard:hover { border-color: var(--brand-200); box-shadow: var(--shadow-md); transform: translateY(-1px); color: var(--text-1); }
+  .pcard .ic { width: 36px; height: 36px; border-radius: 10px; background: var(--brand-50); color: var(--brand-500); display: grid; place-items: center; flex: none; }
+  .pcard.dark .ic { background: #0b1a3a; color: #00d2ff; }
+  .pcard .t { font-weight: 500; display: flex; align-items: center; gap: 6px; }
+  .pcard .d { font-size: 13px; color: var(--text-3); margin-top: 2px; line-height: 1.5; }
+  .key { background: var(--warn-bg); border-color: var(--warn-border); }
+  .key .ic { background: #fff; color: var(--warn); }
+  .legend-box { background: #fff; border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px 20px; font-size: 13px; color: var(--text-2); line-height: 1.8; }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="hero-inner">
+    <div>
+      <div class="row"><span class="brand-logo">X</span><span class="tag tag-info">高保真原型 v1.0</span></div>
+      <h1>XCPC Hub 产品改版原型</h1>
+      <p>覆盖控制台、移动工作台、大屏与公众门户。数据为模拟数据，交互以原生脚本演示。设计说明见 <a href="../README.md">docs/report</a>。</p>
+    </div>
+    <div class="row">
+      <a class="btn" href="login.html"><i data-icon="key"></i>从登录开始</a>
+      <a class="btn btn-primary" href="console-proctor.html"><i data-icon="eye"></i>先看监考中心</a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap-inner">
+  <div class="group-title"><h2>重点</h2><span>本次改版最核心的三个页面</span></div>
+  <div class="cards">
+    <a class="pcard key" href="console-proctor.html"><span class="ic"><i data-icon="eye"></i></span><div><div class="t">监考中心</div><div class="d">五态机位墙；单选或多选后打开 1–4 路实时画面；框选、批量操作</div></div></a>
+    <a class="pcard key" href="console-team.html"><span class="ic"><i data-icon="users"></i></span><div><div class="t">队伍档案</div><div class="d">一支队伍的全部信息；行为时间线回放、答题情况、研判与裁定</div></div></a>
+    <a class="pcard key" href="console-devices.html"><span class="ic"><i data-icon="send"></i></span><div><div class="t">设备管理 · 下发指令</div><div class="d">多选设备 → 指令卡片 → 表单配置 → 确认 → 逐台回执</div></div></a>
+  </div>
+
+  <div class="group-title"><h2>控制台 · 赛中运行</h2><span>/console</span></div>
+  <div class="cards">
+    <a class="pcard" href="console-overview.html"><span class="ic"><i data-icon="gauge"></i></span><div><div class="t">赛况总览</div><div class="d">比赛日视图与赛前就绪清单</div></div></a>
+    <a class="pcard" href="console-schedule.html"><span class="ic"><i data-icon="timer"></i></span><div><div class="t">赛程控制</div><div class="d">阶段时间轴、运行方式、全场暂停、延长比赛</div></div></a>
+    <a class="pcard" href="console-alerts.html"><span class="ic"><i data-icon="shield"></i></span><div><div class="t">告警研判</div><div class="d">证据、初判与终判、快捷键</div></div></a>
+    <a class="pcard" href="console-tickets.html"><span class="ic"><i data-icon="hand"></i></span><div><div class="t">求助工单</div><div class="d">看板、接单、转派、超时升级</div></div></a>
+    <a class="pcard" href="console-screens.html"><span class="ic"><i data-icon="tv"></i></span><div><div class="t">大屏播控</div><div class="d">屏组、按赛程自动运行的节目单、预览与切出、插播、素材库</div></div></a>
+    <a class="pcard" href="console-balloons.html"><span class="ic"><i data-icon="balloon"></i></span><div><div class="t">气球派送</div><div class="d">打印站、任务、小票模板预览</div></div></a>
+  </div>
+
+  <div class="group-title"><h2>控制台 · 赛前准备</h2></div>
+  <div class="cards">
+    <a class="pcard" href="console-contest.html"><span class="ic"><i data-icon="settings"></i></span><div><div class="t">赛事设置</div><div class="d">日期时间选择器、时长步进器、题目色板、新建赛事向导</div></div></a>
+    <a class="pcard" href="console-teams.html"><span class="ic"><i data-icon="users"></i></span><div><div class="t">队伍与报名</div><div class="d">审核、导入预检与就地修正</div></div></a>
+    <a class="pcard" href="console-rooms.html"><span class="ic"><i data-icon="layout"></i></span><div><div class="t">机房与座位</div><div class="d">平面图编辑器、批量编号、新建机房预览</div></div></a>
+    <a class="pcard" href="console-policy.html"><span class="ic"><i data-icon="lock"></i></span><div><div class="t">考试端策略</div><div class="d">网络访问、行为监控、界面、环境学习</div></div></a>
+    <a class="pcard" href="console-groups.html"><span class="ic"><i data-icon="flag"></i></span><div><div class="t">分组与标签</div><div class="d">打星、线上 / 线下、女队；队伍范围驱动气球、一血、评奖</div></div></a>
+    <a class="pcard" href="console-orgs.html"><span class="ic"><i data-icon="building"></i></span><div><div class="t">学校与单位</div><div class="d">全称、简称、英文名、校徽；榜单 / 大屏 / 滚榜实时预览</div></div></a>
+    <a class="pcard" href="console-integrations.html"><span class="ic"><i data-icon="video"></i></span><div><div class="t">转播与外部工具</div><div class="d">ICPC Live、ICPC Tools、xcpc-tools 接入与网页播控</div></div></a>
+  </div>
+
+  <div class="group-title"><h2>控制台 · 赛后与系统</h2></div>
+  <div class="cards">
+    <a class="pcard" href="console-awards.html"><span class="ic"><i data-icon="trophy"></i></span><div><div class="t">评奖</div><div class="d">规则、预览、分界线调整、发布</div></div></a>
+    <a class="pcard" href="console-certs.html"><span class="ic"><i data-icon="award"></i></span><div><div class="t">证书</div><div class="d">模板、预览、批量签发</div></div></a>
+    <a class="pcard" href="console-ceremony.html"><span class="ic"><i data-icon="tv"></i></span><div><div class="t">滚榜与颁奖</div><div class="d">大屏配对、场景推送、滚榜步进</div></div></a>
+    <a class="pcard" href="console-media.html"><span class="ic"><i data-icon="camera"></i></span><div><div class="t">影像中心</div><div class="d">获奖照片审核、选主图、三比例裁剪、活动相册</div></div></a>
+    <a class="pcard" href="console-media.html#archive"><span class="ic"><i data-icon="globe"></i></span><div><div class="t">竞赛档案</div><div class="d">公开内容、隐私设置、发布与撤图申请</div></div></a>
+    <a class="pcard" href="console-accounts.html"><span class="ic"><i data-icon="key"></i></span><div><div class="t">账号与角色</div><div class="d">多角色、范围授权、导航预览、批量发号</div></div></a>
+  </div>
+
+  <div class="group-title"><h2>移动工作台</h2><span>/m · 志愿者、摄影、监考、主管、教练</span></div>
+  <div class="cards">
+    <a class="pcard" href="mobile.html"><span class="ic"><i data-icon="scan"></i></span><div><div class="t">移动端 10 屏</div><div class="d">工作台、派送、扫码送达、拍摄清单、拍照上传、我的机房、告警、紧急操作、教练、教练查看画面</div></div></a>
+  </div>
+
+  <div class="group-title"><h2>大屏</h2><span>/screen · 深色 · 蓝色科技风</span></div>
+  <div class="cards">
+    <a class="pcard dark" href="screen-venue.html"><span class="ic"><i data-icon="tv"></i></span><div><div class="t">赛场大屏</div><div class="d">实时榜单、一血特效、倒计时、封榜、滚榜（右上角切换演示场景）</div></div></a>
+    <a class="pcard dark" href="screen-command.html"><span class="ic"><i data-icon="activity"></i></span><div><div class="t">指挥大屏</div><div class="d">三栏同屏；每 12 秒演示一次高危聚焦</div></div></a>
+  </div>
+
+  <div class="group-title"><h2>Windows 客户端</h2><span>由启动器分发 · 详见 15</span></div>
+  <div class="cards">
+    <a class="pcard" href="client-exam.html"><span class="ic"><i data-icon="monitor"></i></span><div><div class="t">考试客户端</div><div class="d">机位登记、检录、须知、倒计时、比赛中、打印、求助、广播、锁屏、断网、结束</div></div></a>
+    <a class="pcard dark" href="client-screen.html"><span class="ic"><i data-icon="tv"></i></span><div><div class="t">大屏客户端</div><div class="d">启动自检、配对码、待机、断线重连、本机设置</div></div></a>
+    <a class="pcard" href="client-balloon.html"><span class="ic"><i data-icon="balloon"></i></span><div><div class="t">气球小票客户端</div><div class="d">出票队列、小票预览、打印机设置、缺纸处理、首次向导</div></div></a>
+    <a class="pcard" href="client-print.html"><span class="ic"><i data-icon="printer"></i></span><div><div class="t">代码打印客户端</div><div class="d">打印队列、封面预览、卡纸续打、打印机设置</div></div></a>
+  </div>
+
+  <div class="group-title"><h2>公众</h2><span>/</span></div>
+  <div class="cards">
+    <a class="pcard" href="portal.html"><span class="ic"><i data-icon="globe"></i></span><div><div class="t">公众门户</div><div class="d">赛事主页、寻座演示（支持手机宽度）</div></div></a>
+    <a class="pcard" href="login.html"><span class="ic"><i data-icon="key"></i></span><div><div class="t">工作人员登录</div><div class="d">账号登录、扫码登录、错误态</div></div></a>
+  </div>
+
+  <div class="group-title"><h2>说明</h2></div>
+  <div class="legend-box">
+    <div>· 推荐使用 Chrome 或 Edge，控制台页面窗口宽度 ≥ 1366px；大屏页面按 F11 全屏查看。</div>
+    <div>· 侧边栏中标为“仅文档”的页面（广播与澄清、代码打印、排座、物料打印、评测系统对接、数据导出、客户端分发、操作日志、系统状态）未制作原型，点击时会提示对应的设计章节。</div>
+    <div>· 客户端原型顶部的灰色切换条仅用于演示不同状态，正式客户端中不存在。</div>
+    <div>· 页面左下角的黄色便签是设计说明，双击可以收起。</div>
+    <div>· 顶栏搜索框和 <kbd>Ctrl</kbd> + <kbd>K</kbd> 打开全局搜索；铃铛打开通知中心。</div>
+  </div>
+</main>
+
+<script src="assets/app.js"></script>
+<script>hydrateIcons();</script>
+</body>
+</html>

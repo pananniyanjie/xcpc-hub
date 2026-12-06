@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -107,17 +108,16 @@ func TestSecurityP1ControlWSSpoofingRejected(t *testing.T) {
 	}
 }
 
-// Finding #3 (P1): Room-scoped proctor cannot dispatch commands to out-of-scope rooms, devices, or global broadcasts.
+// Finding #3 (P1): Room-scoped proctor cannot dispatch commands to out-of-scope rooms or devices.
 func TestSecurityP1CommandDispatchRoomScope(t *testing.T) {
 	srv, mux := newTestAPIServer(t)
-	_, _ = srv.Store.DB.Exec(`INSERT INTO portal_users (id, username, password_hash, role, room_scopes, api_token, display_name, created_at)
-		VALUES ('u_p302', 'p302', 'h', 'proctor', '["room_302"]', 'tok_p302_only', '302监考', '2026-12-01T00:00:00Z')`)
+	seedStaffAccount(t, srv.Store, "u_p302", "p302", "tok_p302_only", "role_proctor", "", []string{"room_302"})
 	if _, err := srv.Store.DB.Exec(`INSERT INTO devices (client_id, client_type, room_id, status, last_seen_at) VALUES ('dev_302', 'exam', 'room_302', 'online', '2026-12-01T00:00:00Z'), ('dev_303', 'exam', 'room_303', 'online', '2026-12-01T00:00:00Z')`); err != nil {
 		t.Fatalf("insert devices: %v", err)
 	}
 
 	postCmd := func(body string) int {
-		req := httptest.NewRequest("POST", "/api/v1/devices/command", strings.NewReader(body))
+		req := httptest.NewRequest("POST", "/api/v1/devices/commands", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer tok_p302_only")
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
@@ -125,20 +125,82 @@ func TestSecurityP1CommandDispatchRoomScope(t *testing.T) {
 		return rec.Code
 	}
 
-	if code := postCmd(`{"contest_id":"c1","scope":{"type":"ROOM","target":"room_302"},"action":"PING"}`); code != 200 {
-		t.Fatalf("in-scope ROOM command expected 200, got %d", code)
+	if code := postCmd(`{"contest_id":"c1","room_id":"room_302","action":"REFRESH_CONFIG"}`); code != 200 {
+		t.Fatalf("in-scope room command expected 200, got %d", code)
 	}
-	if code := postCmd(`{"contest_id":"c1","scope":{"type":"CLIENT","target":"dev_302"},"action":"PING"}`); code != 200 {
-		t.Fatalf("in-scope CLIENT command expected 200, got %d", code)
+	if code := postCmd(`{"contest_id":"c1","device_ids":["dev_302"],"action":"REFRESH_CONFIG"}`); code != 200 {
+		t.Fatalf("in-scope device command expected 200, got %d", code)
 	}
-	if code := postCmd(`{"contest_id":"c1","scope":{"type":"ROOM","target":"room_303"},"action":"PING"}`); code != 403 {
-		t.Fatalf("out-of-scope ROOM command expected 403, got %d", code)
+	if code := postCmd(`{"contest_id":"c1","room_id":"room_303","action":"REFRESH_CONFIG"}`); code != 403 {
+		t.Fatalf("out-of-scope room command expected 403, got %d", code)
 	}
-	if code := postCmd(`{"contest_id":"c1","scope":{"type":"CLIENT","target":"dev_303"},"action":"PING"}`); code != 403 {
-		t.Fatalf("out-of-scope CLIENT command expected 403, got %d", code)
+	if code := postCmd(`{"contest_id":"c1","device_ids":["dev_302","dev_303"],"action":"REFRESH_CONFIG"}`); code != 403 {
+		t.Fatalf("mixed in/out-of-scope devices expected 403, got %d", code)
 	}
-	if code := postCmd(`{"contest_id":"c1","scope":{"type":"CONTEST","target":"c1"},"action":"PING"}`); code != 403 {
-		t.Fatalf("global CONTEST broadcast by room-scoped proctor expected 403, got %d", code)
+	if code := postCmd(`{"contest_id":"c1","device_ids":["dev_302"],"action":"SHUTDOWN_OS"}`); code != 403 {
+		t.Fatalf("high-risk command by proctor expected 403, got %d", code)
+	}
+}
+
+func TestDeviceCommandPermissionsAndRetry(t *testing.T) {
+	srv, mux := newTestAPIServer(t)
+	seedStaffAccount(t, srv.Store, "operator", "operator", "operator-token", "role_proctor", "c1", []string{"A"})
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := srv.Store.DB.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO user_role_bindings(id,user_id,role_id,contest_id,room_ids,org_ids,team_ids,created_by,created_at)
+        VALUES ('screenBinding','operator','role_broadcast_dir','c1','["B"]','[]','[]','test',CURRENT_TIMESTAMP)`)
+	exec(`INSERT INTO devices(client_id,client_type,contest_id,room_id,last_seen_at) VALUES
+        ('examA','exam','c1','A',CURRENT_TIMESTAMP),('examB','exam','c1','B',CURRENT_TIMESTAMP),
+        ('screenB','screen','c1','B',CURRENT_TIMESTAMP),('other','exam','c2','A',CURRENT_TIMESTAMP)`)
+	const path = "/api/v1/devices/commands"
+	post := func(token, action, contest string, ids ...string) (int, map[string]interface{}) {
+		rec, out := doReqJSON(t, mux, http.MethodPost, path, token, map[string]interface{}{"action": action, "contest_id": contest, "device_ids": ids})
+		return rec.Code, out
+	}
+	for _, tc := range []struct {
+		action, contest string
+		ids             []string
+	}{
+		{"REFRESH_CONFIG", "c1", []string{"examA", "examB"}}, {"SET_SCENE", "c1", []string{"examB"}},
+		{"REFRESH_CONFIG", "c1", []string{"other"}}, {"REFRESH_CONFIG", "c2", []string{"other"}},
+		{"REFRESH_CONFIG", "c1", []string{"missing"}}, {"SHUTDOWN_OS", "c1", []string{"examA"}},
+	} {
+		if status, _ := post("operator-token", tc.action, tc.contest, tc.ids...); status != 403 {
+			t.Fatalf("%v: got %d", tc, status)
+		}
+	}
+	var count int
+	if err := srv.Store.DB.QueryRow(`SELECT COUNT(*) FROM remote_commands WHERE scope_type='BATCH'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("rejected batch wrote commands: %d (%v)", count, err)
+	}
+	if status, out := post("operator-token", "SET_SCENE", "c1", "screenB", "screenB"); status != 200 || out["total"] != float64(1) {
+		t.Fatalf("screen binding: %d %v", status, out)
+	}
+	admin := srv.Store.AdminToken()
+	status, cmd := post(admin, "SHUTDOWN_OS", "c1", "examA")
+	if status != 200 {
+		t.Fatalf("admin command: %d %v", status, cmd)
+	}
+	id := cmd["command_id"].(string)
+	exec(`UPDATE command_receipts SET status='FAILED' WHERE command_id=?`, id)
+	retry := func(token, target string, want int) {
+		t.Helper()
+		rec, _ := doReqJSON(t, mux, http.MethodPost, path+"/"+id+"/retry", token, map[string]string{"client_id": target})
+		if rec.Code != want {
+			t.Fatalf("retry %s: got %d, %s", target, rec.Code, rec.Body.String())
+		}
+	}
+	retry("operator-token", "examA", 403)
+	retry(admin, "examB", 409)
+	retry(admin, "examA", 200)
+	retry(admin, "examA", 409)
+	var state string
+	if err := srv.Store.DB.QueryRow(`SELECT status FROM command_receipts WHERE command_id=? AND client_id='examA'`, id).Scan(&state); err != nil || state != "WAITING_ONLINE" {
+		t.Fatalf("retry receipt: %s %v", state, err)
 	}
 }
 
@@ -187,26 +249,16 @@ func TestSecurityP1FreezePrivacyOnPhotoAndCommandCenter(t *testing.T) {
 	_ = srv.CDS.IngestUpstreamEvent(cid, "submissions", strPtr("s_frz"), []byte(`{"id":"s_frz","team_id":"T1","problem_id":"pA","language_id":"cpp","time":"2026-11-30T13:10:00+08:00","contest_time":"4:10:00.000"}`))
 	_ = srv.CDS.IngestUpstreamEvent(cid, "judgements", strPtr("j_frz"), []byte(`{"id":"j_frz","submission_id":"s_frz","judgement_type_id":"AC","start_time":"2026-11-30T13:10:01+08:00","end_time":"2026-11-30T13:10:01+08:00"}`))
 
-	// Anonymous caller on command-center must NOT see post-freeze AC
+	// L-03：无鉴权的旧指挥大屏接口已删除；指挥大屏改用需要权限的 /contests/{cid}/screen/command
 	recAnon := httptest.NewRecorder()
 	mux.ServeHTTP(recAnon, httptest.NewRequest("GET", "/api/v1/command-center/"+cid, nil))
-	var ccAnon map[string]interface{}
-	_ = json.Unmarshal(recAnon.Body.Bytes(), &ccAnon)
-	cvAnon := ccAnon["contest_view"].(map[string]interface{})
-	if int(cvAnon["total_ac"].(float64)) != 0 {
-		t.Fatalf("anonymous command-center leaked frozen AC count: %+v", cvAnon)
+	if recAnon.Code == http.StatusOK {
+		t.Fatalf("legacy command-center must be gone, got 200: %s", recAnon.Body.String())
 	}
-
-	// Authorized admin sees internal post-freeze AC = 1
-	reqAdm := httptest.NewRequest("GET", "/api/v1/command-center/"+cid, nil)
-	reqAdm.Header.Set("Authorization", "Bearer "+srv.Store.AdminToken())
-	recAdm := httptest.NewRecorder()
-	mux.ServeHTTP(recAdm, reqAdm)
-	var ccAdm map[string]interface{}
-	_ = json.Unmarshal(recAdm.Body.Bytes(), &ccAdm)
-	cvAdm := ccAdm["contest_view"].(map[string]interface{})
-	if int(cvAdm["total_ac"].(float64)) != 1 {
-		t.Fatalf("admin command-center expected internal AC=1, got %+v", cvAdm)
+	recCmd := httptest.NewRecorder()
+	mux.ServeHTTP(recCmd, httptest.NewRequest("GET", "/api/v1/contests/"+cid+"/screen/command", nil))
+	if recCmd.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous screen/command expected 401, got %d", recCmd.Code)
 	}
 
 	// Anonymous caller on /photos/checklist must NOT see post-freeze solved=1
@@ -274,7 +326,9 @@ func TestSecurityP1CodePrintPDFAuthAndOwnership(t *testing.T) {
 // Finding #7 (P1): Coach HLS viewing restricted to own organization; unregistered SSRF host & cross-host redirects blocked.
 func TestSecurityP1HLSOrgIsolationAndSSRFPinning(t *testing.T) {
 	// Edge mock HLS server on 127.0.0.1
+	edgeHits := 0
 	edgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		edgeHits++
 		if strings.HasSuffix(r.URL.Path, "redir.m3u8") {
 			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
 			return
@@ -301,13 +355,13 @@ func TestSecurityP1HLSOrgIsolationAndSSRFPinning(t *testing.T) {
 		VALUES ('ucA', 'coachA', 'h', 'coach', 'org_A', 'tok_coach_A', 'Coach A', '2026-12-01T00:00:00Z'),
 		       ('ucB', 'coachB', 'h', 'coach', 'org_B', 'tok_coach_B', 'Coach B', '2026-12-01T00:00:00Z')`)
 
-	// Same-org coach A can view T1 stream (200)
+	// The legacy proxy must also deny a same-organization coach.
 	reqOK := httptest.NewRequest("GET", "/stream/"+cid+"/teams/T1/desktop/live.m3u8", nil)
 	reqOK.Header.Set("Authorization", "Bearer tok_coach_A")
 	recOK := httptest.NewRecorder()
 	mux.ServeHTTP(recOK, reqOK)
-	if recOK.Code != 200 || !strings.Contains(recOK.Body.String(), "#EXTM3U") {
-		t.Fatalf("same-org coach expected 200 HLS, got %d %s", recOK.Code, recOK.Body.String())
+	if recOK.Code != http.StatusForbidden {
+		t.Fatalf("same-org coach expected 403, got %d %s", recOK.Code, recOK.Body.String())
 	}
 
 	// Cross-org coach B forbidden from viewing T1 (403)
@@ -319,21 +373,41 @@ func TestSecurityP1HLSOrgIsolationAndSSRFPinning(t *testing.T) {
 		t.Fatalf("cross-org coach expected 403, got %d", recCross.Code)
 	}
 
-	// Unregistered SSRF host on d2 rejected with 403
+	// An unrestricted photography binding must not expand a proctor's room access.
+	seedStaffAccount(t, srv.Store, "uMixed", "mixed", "tok_mixed", "role_proctor", cid, []string{"r2"})
+	if _, err := srv.Store.DB.Exec(`INSERT INTO user_role_bindings
+        (id,user_id,role_id,contest_id,room_ids,org_ids,team_ids,created_by,created_at)
+        VALUES ('mixed_photo','uMixed','role_photographer',?,'[]','[]','[]','test',CURRENT_TIMESTAMP)`, cid); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/stream/" + cid + "/teams/T1/desktop/live.m3u8", "/api/v1/contests/" + cid + "/live/T1"} {
+		rec, _ := doReqJSON(t, mux, http.MethodGet, path, "tok_mixed", nil)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("out-of-room proctor received %d on %s", rec.Code, path)
+		}
+	}
+	if _, err := srv.Store.DB.Exec(`UPDATE user_role_bindings SET room_ids='["r1"]' WHERE user_id='uMixed' AND role_id='role_proctor'`); err != nil {
+		t.Fatal(err)
+	}
+	// 画面来自考试机推到服务器的分片（S-01：服务器不再从考试机拉流）
+	liveDir := filepath.Join(srv.Cfg.DataDir, "streams", cid, "d1", "live")
+	_ = os.MkdirAll(liveDir, 0755)
+	_ = os.WriteFile(filepath.Join(liveDir, "seg_000001.ts"), []byte("TS"), 0644)
+	appendSegIndex(liveDir, segEntry{Name: "seg_000001.ts", Dur: 2, StartMs: time.Now().UnixMilli() - 3000})
+	recAllowed, _ := doReqJSON(t, mux, http.MethodGet, "/stream/"+cid+"/teams/T1/desktop/live.m3u8", "tok_mixed", nil)
+	if recAllowed.Code != http.StatusOK || !strings.Contains(recAllowed.Body.String(), "#EXTM3U") {
+		t.Fatalf("authorized proctor stream: %d %s", recAllowed.Code, recAllowed.Body.String())
+	}
+
+	// 设备登记的 hls_stream_url 指向任意地址（含云元数据地址）都不会被服务器访问：没有推流分片就返回 404
 	reqSSRF := httptest.NewRequest("GET", "/stream/"+cid+"/teams/T2/desktop/live.m3u8", nil)
 	reqSSRF.Header.Set("Authorization", "Bearer "+srv.Store.AdminToken())
 	recSSRF := httptest.NewRecorder()
 	mux.ServeHTTP(recSSRF, reqSSRF)
-	if recSSRF.Code != 403 {
-		t.Fatalf("unregistered SSRF HLS origin expected 403, got %d", recSSRF.Code)
+	if recSSRF.Code != http.StatusNotFound {
+		t.Fatalf("no pushed segments expected 404, got %d", recSSRF.Code)
 	}
-
-	// Cross-host redirect to metadata IP blocked (502, never follows redirect)
-	reqRedir := httptest.NewRequest("GET", "/stream/"+cid+"/teams/T1/desktop/redir.m3u8", nil)
-	reqRedir.Header.Set("Authorization", "Bearer "+srv.Store.AdminToken())
-	recRedir := httptest.NewRecorder()
-	mux.ServeHTTP(recRedir, reqRedir)
-	if recRedir.Code != 502 {
-		t.Fatalf("cross-host redirect expected 502 blocked, got %d", recRedir.Code)
+	if edgeHits != 0 {
+		t.Fatalf("server must never connect to exam machines, edge hits = %d", edgeHits)
 	}
 }

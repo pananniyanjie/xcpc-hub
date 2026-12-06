@@ -15,7 +15,7 @@
 **判题由上游 OJ 负责，Hub 负责赛务协同。** 中心服务持久化赛事数据和事件，为公众门户、工作人员、大屏与设备提供各自的入口。考试端以配置可缓存、短暂断网时保留答题状态为设计目标。
 
 > [!IMPORTANT]
-> **开源筹备中 · 仅供隔离环境试用。** 当前版本包含初始化测试账号，部分业务和设备接口的访问控制仍待完善。请使用虚拟赛事数据，并将试用服务绑定到本机或隔离网络。正式办赛前需完成权限与凭据加固，以及目标赛场的端到端演练。
+> **开源筹备中 · 仅供隔离环境试用。** 实时画面推流、事件录制回放和部分设备指令仍在实现中（见 [第一轮验收报告](docs/report/17-验收报告.md) 与 [清理说明 §5](docs/report/18-旧版兼容清理与接口规范.md)）。请使用虚拟赛事数据，并将试用服务绑定到本机或隔离网络。正式办赛前需完成目标赛场的端到端演练。
 
 ## 功能
 
@@ -45,12 +45,12 @@ flowchart TB
 | 模块 | 职责 |
 | --- | --- |
 | **Go 服务** | 在单一进程中提供 Contest Data Server（CDS）、赛务 REST API、设备控制通道、HLS 转发与校时服务。SQLite 保存赛务主数据与事件，二进制内嵌构建后的 Web 静态资源。 [server/](server/) |
-| **Web** | Vue 3、TypeScript 与 Vite 构建的单页应用，包含赛事门户、各角色工作台、管理后台和两类大屏。 [web/](web/) |
+| **Web** | Vue 3、TypeScript、Vite 与 Naive UI 构建的单页应用，包含公众门户、控制台、移动工作台和两类大屏。 [web/](web/) · [产品设计](docs/report/README.md) |
 | **考试端** | Electron 与 Vue 应用包含签到流程、本地配置缓存、浏览器策略和边缘录屏模块。Rust 探针与守护服务单独构建，Windows 管控与录屏需要目标环境联调。 [clients/exam-client/](clients/exam-client/) |
-| **打印端** | Python 客户端提供 ESC/POS 小票预览和打印、代码打印任务及本地队列。 [clients/balloon-printer/](clients/balloon-printer/) |
+| **打印端** | Python（PySide6 界面）客户端，提供 ESC/POS 小票预览和打印、代码打印任务及本地队列。 [clients/balloon-printer/](clients/balloon-printer/) |
 | **统一启动器** | Rust 命令行程序负责校时、拉取清单、缓存分片和启动对应角色的客户端。 [clients/launcher/](clients/launcher/) |
 
-服务端以单实例方式部署，当前支持 SQLite。 [架构决策](docs/architecture-decisions.md) · [指挥大屏评审](docs/wave4-command-screen-review.md)
+服务端以单实例方式部署，默认使用 SQLite。 [架构决策](docs/architecture-decisions.md) · [接口与权限规范](docs/report/18-旧版兼容清理与接口规范.md)
 
 ## 快速开始
 
@@ -92,17 +92,18 @@ if ($env:XCPC_ADMIN_PASS) {
 }
 ```
 
-打开 `http://127.0.0.1:8080/` 查看系统入口。全新数据库可用 `admin` 和刚输入的密码登录 `http://127.0.0.1:8080/admin`，创建测试赛事并试用队伍导入和排座。`XCPC_ADMIN_PASS` 仅在首次初始化账号时生效。
+打开 `http://127.0.0.1:8080/` 查看公众门户。全新数据库可用 `admin` 和刚输入的密码在 `/login` 登录，进入控制台创建测试赛事、导入队伍并排座。`XCPC_ADMIN_PASS` 仅在首次初始化账号时生效。需要演示账号时，以 `--demo` 启动或设置 `XCPC_ENABLE_DEMO_ACCOUNTS=1`。
 
 | 入口 | 路径 |
 | --- | --- |
-| 赛事门户 · 报名、寻座、公开榜单、证书核验 | `/portal` |
-| 管理后台 · 赛事、机房、设备与赛务工作流 | `/admin` |
-| 大屏 · 赛场播控、指挥中心 | `/screen` · `/screen/command` |
-| 下载中心 · 终端角色与分发信息 | `/downloads` |
+| 公众门户 · 寻座、榜单、报名、证书核验、竞赛档案 | `/` · `/seat` · `/board` · `/register` · `/verify` · `/archive/{简称}` |
+| 控制台 · 赛中运行、赛前准备、赛后、系统 | `/console` |
+| 移动工作台 · 派送、拍摄、我的机房、教练 | `/m` |
+| 大屏 · 赛场大屏、指挥大屏（首次打开显示 6 位配对码） | `/screen/venue` · `/screen/command` |
+| 客户端下载 | `/downloads` |
 | API · CLICS 根端点、交互文档、OpenAPI 3.1 | `/api` · `/api/docs` · `/api/openapi.json` |
 
-受保护的 API 支持 Bearer Token 或 Basic Auth，具体权限由各路由校验。
+受保护的 API 支持 Bearer Token 或 Basic Auth。每个接口所需的权限码由服务端路由表自动写入 `/api/openapi.json`；权限与 12 个预置角色的对应关系见 [角色与权限模型](docs/report/02-用户角色与权限模型.md)。
 
 <details>
 <summary>数据目录、端口与容器构建</summary>
@@ -123,7 +124,7 @@ if ($env:XCPC_ADMIN_PASS) {
 
 - 前端开发时先启动 Go 服务，再在 `web/` 下运行 `pnpm dev`。Vite 开发服务器通过代理访问本机 `8080` 上的后端。 [Vite 配置](web/vite.config.ts)
 - 常用验证入口包括 `web/` 下的 `pnpm build`、`server/` 下的 `go test ./...`，以及打印端目录下的 `python -m unittest discover -s tests -v`。 [Makefile](Makefile)
-- 本机 HTTP 演练覆盖建赛、导入、排座、签到与打印，打印机、ICPC Tools 和 Windows 守护服务的实机联调另行验收。 [演练报告](docs/e2e-drill-report.md) · [验收清单](TODO.md)
+- 打印机、ICPC Tools 和 Windows 守护服务的实机联调另行验收。 [验收清单](TODO.md) · [验收报告](docs/report/17-验收报告.md)
 - 提交 Issue 或 PR 时请附上涉及的角色、上游赛事源、终端环境和脱敏日志。涉及封榜、断线恢复或设备控制的改动，请同时说明复验场景。
 
 ## 许可

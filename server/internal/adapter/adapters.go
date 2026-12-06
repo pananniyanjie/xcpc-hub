@@ -16,14 +16,14 @@ import (
 )
 
 type SyncStatus struct {
-	ContestID     string    `json:"contest_id"`
-	UpstreamType  string    `json:"upstream_type"`
-	Running       bool      `json:"running"`
-	EventsSynced  int64     `json:"events_synced"`
-	LastToken     string    `json:"last_token"`
-	LastSyncAt    time.Time `json:"last_sync_at"`
-	LastError     string    `json:"last_error,omitempty"`
-	ReplaySpeed   float64   `json:"replay_speed,omitempty"`
+	ContestID    string    `json:"contest_id"`
+	UpstreamType string    `json:"upstream_type"`
+	Running      bool      `json:"running"`
+	EventsSynced int64     `json:"events_synced"`
+	LastToken    string    `json:"last_token"`
+	LastSyncAt   time.Time `json:"last_sync_at"`
+	LastError    string    `json:"last_error,omitempty"`
+	ReplaySpeed  float64   `json:"replay_speed,omitempty"`
 }
 
 type Runner struct {
@@ -32,6 +32,7 @@ type Runner struct {
 	cancels map[string]context.CancelFunc
 	stats   map[string]*SyncStatus
 	client  *http.Client
+	teamMap TeamMapLoader
 }
 
 func NewRunner(cdsEng *cds.Engine) *Runner {
@@ -193,7 +194,16 @@ func (r *Runner) ReplayNDJSONFile(contestID, filePath string, speed float64) (in
 
 	go func() {
 		defer f.Close()
-		defer r.Stop(contestID)
+		// 只结束本次回放：期间若已开始新的回放，不能把新回放一起停掉
+		defer func() {
+			cancel()
+			r.mu.Lock()
+			if r.stats[contestID] == st {
+				delete(r.cancels, contestID)
+				st.Running = false
+			}
+			r.mu.Unlock()
+		}()
 		scanner := bufio.NewScanner(f)
 		scanner.Buffer(make([]byte, 0, 512*1024), 16*1024*1024)
 		delay := time.Duration(float64(20*time.Millisecond) / speed)
@@ -219,8 +229,17 @@ func (r *Runner) ReplayNDJSONFile(contestID, filePath string, speed float64) (in
 				r.mu.Unlock()
 			}
 			if strings.Contains(line, `"submissions"`) || strings.Contains(line, `"judgements"`) {
-				time.Sleep(delay)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+				}
 			}
+		}
+		if err := scanner.Err(); err != nil {
+			r.mu.Lock()
+			st.LastError = err.Error()
+			r.mu.Unlock()
 		}
 	}()
 
@@ -254,13 +273,21 @@ func (r *Runner) processNDJSONLine(contestID, line string) (token string, ingest
 				idCopy := idHolder.ID
 				idPtr = &idCopy
 			}
-			if err := r.cdsEng.IngestUpstreamEvent(contestID, env.Type, idPtr, item); err == nil {
+			item2, skip := r.rewriteTeams(contestID, env.Type, item)
+			if skip {
+				continue
+			}
+			if err := r.cdsEng.IngestUpstreamEvent(contestID, env.Type, idPtr, item2); err == nil {
 				ingested++
 			}
 		}
 		return env.Token, ingested, nil
 	}
-	if err := r.cdsEng.IngestUpstreamEvent(contestID, env.Type, env.ID, env.Data); err != nil {
+	data, skip := r.rewriteTeams(contestID, env.Type, env.Data)
+	if skip {
+		return env.Token, 0, nil
+	}
+	if err := r.cdsEng.IngestUpstreamEvent(contestID, env.Type, env.ID, data); err != nil {
 		return env.Token, 0, err
 	}
 	return env.Token, 1, nil

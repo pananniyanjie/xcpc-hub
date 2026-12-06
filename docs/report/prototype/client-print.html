@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>代码打印客户端 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  body { background: #c9d3e0; min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+  .win { width: 1440px; height: 900px; background: var(--bg-app); border-radius: 8px; overflow: hidden; box-shadow: 0 30px 60px rgba(16,24,40,.3); display: flex; flex-direction: column; border: 1px solid #98a2b3; position: relative; }
+  .titlebar { height: 32px; background: #fff; display: flex; align-items: center; padding-left: 12px; font-size: 12px; color: var(--text-2); border-bottom: 1px solid var(--border); flex: none; }
+  .titlebar .logo { width: 16px; height: 16px; border-radius: 4px; background: var(--brand-500); color: #fff; font-size: 10px; display: grid; place-items: center; margin-right: 8px; font-weight: 700; }
+  .titlebar .wc { margin-left: auto; display: flex; }
+  .titlebar .wc span { width: 46px; height: 32px; display: grid; place-items: center; }
+  .titlebar .wc span:hover { background: var(--gray-100); }
+  .titlebar .wc span.x:hover { background: #e81123; color: #fff; }
+  .head { height: 64px; background: #fff; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 20px; padding: 0 20px; flex: none; }
+  .head h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  .head .sub { font-size: 12px; color: var(--text-3); }
+  .chip { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border); font-size: 13px; }
+  .banner { display: none; align-items: center; gap: 12px; padding: 12px 20px; background: var(--danger); color: #fff; font-size: 14px; flex: none; }
+  .banner.show { display: flex; }
+  .banner .row { margin-left: auto; }
+  .banner .btn { background: #fff; color: var(--danger); border-color: #fff; }
+  .banner .btn.ghost { background: transparent; color: #fff; border-color: rgba(255,255,255,.6); }
+  .body { flex: 1; display: grid; grid-template-columns: 1fr 440px; min-height: 0; }
+  .list { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); background: #fff; }
+  .scroll { overflow-y: auto; flex: 1; }
+  .job { display: grid; grid-template-columns: 100px 1fr 1fr 60px 90px 140px 70px; align-items: center; gap: 12px; min-height: 58px; padding: 8px 20px; border-bottom: 1px solid var(--gray-100); cursor: pointer; }
+  .job.h { min-height: 36px; font-size: 12px; color: var(--text-3); background: var(--bg-subtle); cursor: default; }
+  .job:not(.h):hover { background: var(--gray-25); }
+  .job.sel { background: var(--brand-50); box-shadow: inset 3px 0 0 var(--brand-500); }
+  .job .seat { font-family: var(--font-num); font-size: 18px; font-weight: 600; }
+  .job .err { font-size: 12px; color: var(--danger); }
+  .progress-mini { height: 4px; border-radius: 2px; background: var(--gray-100); margin-top: 4px; overflow: hidden; }
+  .progress-mini i { display: block; height: 100%; background: var(--brand-500); transition: width .4s; }
+  .side { display: flex; flex-direction: column; min-height: 0; }
+  .side .sh { padding: 14px 20px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); background: #fff; }
+  .pdf-wrap { flex: 1; overflow-y: auto; background: #e4e7ec; padding: 24px; display: flex; flex-direction: column; align-items: center; gap: 16px; }
+  .a4 { width: 300px; height: 424px; background: #fff; box-shadow: 0 2px 8px rgba(16,24,40,.18); padding: 26px 24px; position: relative; font-family: "SimHei", "Microsoft YaHei", sans-serif; color: #111; flex: none; }
+  .a4 .bigseat { font-family: var(--font-num); font-size: 64px; font-weight: 800; text-align: center; margin-top: 28px; letter-spacing: 2px; }
+  .a4 .t { text-align: center; font-size: 18px; font-weight: 700; margin-top: 8px; }
+  .a4 .o { text-align: center; font-size: 13px; color: #444; }
+  .a4 dl { display: grid; grid-template-columns: 64px 1fr; gap: 6px; font-size: 12px; margin: 24px 0 0; }
+  .a4 dt { color: #666; } .a4 dd { margin: 0; }
+  .a4 .qr { position: absolute; right: 24px; bottom: 26px; width: 72px; height: 72px; background: conic-gradient(#111 25%, #fff 0 50%, #111 0 75%, #fff 0) 0 0/12px 12px; border: 4px solid #fff; outline: 1px solid #111; }
+  .a4 .pg { position: absolute; left: 24px; bottom: 26px; font-size: 12px; color: #666; }
+  .a4 .cutline { position: absolute; left: 0; right: 0; top: 0; height: 6px; background: #111; }
+  .a4.code { padding: 20px 18px; font-family: var(--font-mono); font-size: 8px; line-height: 1.55; color: #333; }
+  .a4.code .hd { display: flex; justify-content: space-between; font-family: var(--font-sans); font-size: 10px; border-bottom: 1px solid #ccc; padding-bottom: 4px; margin-bottom: 6px; }
+  .rules { padding: 12px 20px; background: #fff; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-3); display: flex; gap: 16px; align-items: center; }
+  .statusbar { height: 32px; background: #fff; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 24px; padding: 0 20px; font-size: 12px; color: var(--text-3); flex: none; }
+  .statusbar b { color: var(--text-1); font-family: var(--font-num); font-weight: 600; }
+  .win .mask { position: absolute; }
+</style>
+</head>
+<body>
+<div class="win">
+  <div class="titlebar"><span class="logo">X</span>XCPC Hub 代码打印站<div class="wc"><span>—</span><span>☐</span><span class="x">✕</span></div></div>
+
+  <div class="head">
+    <div><h1>302 机房代码打印站</h1><div class="sub">2026 浙江省大学生程序设计竞赛 · 负责 302、303 机房</div></div>
+    <span class="chip"><span class="status ok"></span>服务器已连接</span>
+    <span class="chip" id="chip-printer"><span class="status ok"></span>HP LaserJet M403 · 就绪</span>
+    <span class="chip" id="chip-paper"><span class="status ok"></span>纸盒 A4 · 约 380 张</span>
+    <div style="margin-left:auto" class="row">
+      <button class="btn" onclick="UI.openModal('m-printer')"><i data-icon="settings"></i>打印机设置</button>
+      <button class="btn" id="btn-pause"><i data-icon="pause"></i>暂停打印</button>
+    </div>
+  </div>
+
+  <div class="banner" id="banner">
+    <i data-icon="alert"></i><span><b>打印机卡纸</b>，302-008 的任务在第 3 / 6 页中断，已暂停后续任务（排队 4 个）</span>
+    <div class="row"><button class="btn btn-sm ghost" id="b-skip">跳过此任务</button><button class="btn btn-sm" id="b-resume">已处理，从第 3 页续打</button></div>
+  </div>
+
+  <div class="body">
+    <section class="list">
+      <div class="row-between" style="padding:12px 20px">
+        <div class="segmented" id="flt"><button class="active" data-f="all">全部</button><button data-f="q">排队</button><button data-f="p">打印中</button><button data-f="f">失败</button><button data-f="d">已打印</button></div>
+        <div class="row">
+          <button class="btn btn-sm" onclick="jam()"><i data-icon="alert" class="icon-sm"></i>演示卡纸</button>
+        </div>
+      </div>
+      <div class="job h"><span>机位</span><span>队伍</span><span>文件</span><span>页数</span><span>提交</span><span>状态</span><span></span></div>
+      <div class="scroll" id="jobs"></div>
+    </section>
+
+    <section class="side">
+      <div class="sh"><b>打印预览</b><span class="muted" style="font-size:12px" id="pv-meta"></span></div>
+      <div class="pdf-wrap" id="pdf"></div>
+      <div class="rules"><i data-icon="info" class="icon-sm"></i><span>每队上限 20 页 · 单次 10 页 · 自动加印封面</span><span style="margin-left:auto">规则由控制台 · 代码打印下发</span></div>
+    </section>
+  </div>
+
+  <div class="statusbar">
+    <span>今日任务 <b>86</b></span>
+    <span>打印页数 <b>412</b></span>
+    <span>排队 <b id="s-q">2</b></span>
+    <span>失败 <b id="s-f">1</b></span>
+    <span>平均等待 <b>48 秒</b></span>
+    <span style="margin-left:auto">时钟已校准 · 偏差 3 毫秒</span>
+    <span>客户端 2.4.1</span>
+  </div>
+
+  <div class="mask" id="m-printer" onclick="if(event.target===this)UI.closeModal('m-printer')">
+    <div class="modal">
+      <div class="modal-head"><div><h3>打印机设置</h3><p>使用本机已安装的 Windows 打印机。</p></div><button class="icon-btn" onclick="UI.closeModal('m-printer')"><i data-icon="x"></i></button></div>
+      <div class="modal-body form">
+        <div class="field"><label>打印机</label><select class="select"><option>HP LaserJet Pro M403（默认）</option><option>Brother HL-5590DN</option><option>Microsoft Print to PDF</option></select><span class="hint">未找到打印机？请先在 Windows 设置中安装驱动</span></div>
+        <div class="form-grid">
+          <div class="field"><label>纸张</label><div class="segmented"><button class="active">A4</button><button>B5</button></div></div>
+          <div class="field"><label>双面打印</label><div class="segmented"><button>单面</button><button class="active">长边翻转</button></div></div>
+          <div class="field"><label>份数</label><div class="row" style="gap:0"><button class="btn" style="border-radius:8px 0 0 8px;width:34px;padding:0">−</button><div class="input num" style="border-radius:0;width:60px;display:flex;align-items:center;justify-content:center;border-left:0;border-right:0">1</div><button class="btn" style="border-radius:0 8px 8px 0;width:34px;padding:0">+</button></div></div>
+          <div class="field"><label>封面</label><label class="check"><input type="checkbox" checked>每个任务加印封面页</label></div>
+        </div>
+      </div>
+      <div class="modal-foot"><button class="btn" onclick="UI.toast('测试页已发送')"><i data-icon="printer"></i>打印测试页</button><div class="right"><button class="btn" onclick="UI.closeModal('m-printer')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('m-printer');UI.toast('打印机设置已保存')">保存</button></div></div>
+    </div>
+  </div>
+</div>
+
+<div class="proto-note"><b>设计要点</b>队列按状态筛选，失败行直接写明原因并给出处理按钮。卡纸时暂停后续任务，可从中断页续打或跳过。封面大字机位号便于志愿者分拣派送。双击收起。</div>
+
+<script src="assets/app.js"></script>
+<script>
+UI.init();
+const J = [
+  { seat: '302-017', team: '星辰大海', org: '浙江工业大学', file: 'C.cpp', pages: 3, t: '10:41:20', st: 'p', prog: 2 },
+  { seat: '303-011', team: 'AC 自动机', org: '杭州电子科技大学', file: 'segtree.cpp', pages: 6, t: '10:41:05', st: 'q' },
+  { seat: '302-031', team: '二分查找人生', org: '浙江理工大学', file: 'main.py', pages: 2, t: '10:40:58', st: 'q' },
+  { seat: '303-024', team: '回溯不回头', org: '温州大学', file: 'dp.cpp', pages: 12, t: '10:40:31', st: 'f', err: '超过单次 10 页上限，已拒绝，选手已收到提示' },
+  { seat: '302-008', team: '动态规划大师', org: '浙江工业大学', file: 'graph.java', pages: 6, t: '10:39:47', st: 'd' },
+  { seat: '303-002', team: '线段树之歌', org: '宁波大学', file: 'E.cpp', pages: 1, t: '10:38:12', st: 'd' },
+];
+const ST = { q: ['info', '排队'], p: ['info pulse', '打印中'], f: ['danger', '失败'], d: ['ok', '已打印'] };
+let f = 'all', sel = 0;
+function render() {
+  document.getElementById('jobs').innerHTML = J.map((j, i) => [j, i]).filter(([j]) => f === 'all' || j.st === f).map(([j, i]) => `
+    <div class="job ${i === sel ? 'sel' : ''}" data-i="${i}">
+      <span class="seat">${j.seat}</span>
+      <div><div style="font-weight:500">${j.team}</div><div class="muted" style="font-size:12px">${j.org}</div></div>
+      <div class="mono">${j.file}${j.err ? `<div class="err">${j.err}</div>` : ''}</div>
+      <span class="num">${j.pages}</span>
+      <span class="num muted">${j.t}</span>
+      <div><span class="status ${ST[j.st][0]}">${ST[j.st][1]}${j.st === 'p' ? ` ${j.prog}/${j.pages}` : ''}</span>${j.st === 'p' ? `<div class="progress-mini"><i style="width:${(j.prog / j.pages) * 100}%"></i></div>` : ''}</div>
+      <span>${j.st === 'd' || j.st === 'f' ? `<button class="btn btn-text btn-sm" data-rp="${i}">${j.st === 'f' ? '详情' : '重打'}</button>` : j.st === 'q' ? `<button class="btn btn-text btn-sm" data-cancel="${i}">取消</button>` : ''}</span>
+    </div>`).join('') || '<div class="empty"><h4>没有任务</h4></div>';
+  document.querySelectorAll('.job[data-i]').forEach((el) => el.addEventListener('click', (e) => {
+    const rp = e.target.closest('[data-rp]'), cc = e.target.closest('[data-cancel]');
+    if (rp) { const j = J[+rp.dataset.rp]; UI.toast(j.st === 'f' ? '超页任务需选手在考试端拆分后重新提交' : `已重打 ${j.seat} 的任务`, j.st === 'f' ? 'info' : 'ok'); return; }
+    if (cc) { UI.toast('已取消该任务，选手会收到通知', 'ok', true); return; }
+    sel = +el.dataset.i; render(); pdf();
+  }));
+  document.getElementById('s-q').textContent = J.filter((j) => j.st === 'q').length;
+}
+function pdf() {
+  const j = J[sel];
+  document.getElementById('pv-meta').textContent = `${j.file} · 共 ${j.pages + 1} 页（含封面）`;
+  const lines = Array.from({ length: 34 }, (_, k) => `<div>${String(k + 1).padStart(3, ' ')}  ${['#include &lt;bits/stdc++.h&gt;', 'using namespace std;', '', 'int main() {', '    int n; cin &gt;&gt; n;', '    vector&lt;long long&gt; a(n);', '    for (auto &amp;x : a) cin &gt;&gt; x;', '    // ...', '}'][k % 9]}</div>`).join('');
+  document.getElementById('pdf').innerHTML = `
+    <div class="a4"><div class="cutline"></div>
+      <div class="o" style="margin-top:10px">代码打印 · 2026 浙江省赛</div>
+      <div class="bigseat">${j.seat}</div>
+      <div class="t">${j.team}</div><div class="o">${j.org}</div>
+      <dl><dt>文件</dt><dd class="mono">${j.file}</dd><dt>页数</dt><dd>${j.pages} 页</dd><dt>提交时间</dt><dd>${j.t}</dd><dt>本队累计</dt><dd>${j.pages + 5} / 20 页</dd></dl>
+      <div class="pg">封面 · 共 ${j.pages + 1} 页</div><div class="qr"></div>
+    </div>
+    <div class="a4 code"><div class="hd"><span>${j.seat} · ${j.team}</span><span>${j.file} · 第 1 / ${j.pages} 页</span></div>${lines}</div>`;
+}
+document.querySelectorAll('#flt button').forEach((b) => b.addEventListener('click', () => { document.querySelectorAll('#flt button').forEach((x) => x.classList.remove('active')); b.classList.add('active'); f = b.dataset.f; render(); }));
+
+let paused = false;
+function setPaused(on) {
+  paused = on;
+  const b = document.getElementById('btn-pause');
+  b.innerHTML = on ? `${icon('play')}继续打印` : `${icon('pause')}暂停打印`;
+  b.classList.toggle('btn-primary', on);
+}
+document.getElementById('btn-pause').onclick = () => { setPaused(!paused); UI.toast(paused ? '已暂停，新任务将排队' : '已继续打印'); };
+function jam() {
+  setPaused(true);
+  document.getElementById('banner').classList.add('show');
+  document.getElementById('chip-printer').innerHTML = '<span class="status danger pulse"></span>HP LaserJet M403 · 卡纸';
+  J[4].st = 'p'; J[4].prog = 2; render();
+}
+function clearJam(msg) {
+  setPaused(false);
+  document.getElementById('banner').classList.remove('show');
+  document.getElementById('chip-printer').innerHTML = '<span class="status ok"></span>HP LaserJet M403 · 就绪';
+  UI.toast(msg); render();
+}
+document.getElementById('b-resume').onclick = () => { J[4].st = 'd'; clearJam('已从第 3 页续打，继续处理排队任务'); };
+document.getElementById('b-skip').onclick = () => { J[4].st = 'f'; J[4].err = '卡纸中断，已跳过，可在控制台重打'; clearJam('已跳过该任务'); };
+
+let tick = 0;
+setInterval(() => { const j = J[0]; if (j.st === 'p' && !paused) { j.prog++; if (j.prog >= j.pages) { j.st = 'd'; } render(); } }, 2500);
+render(); pdf();
+</script>
+</body>
+</html>

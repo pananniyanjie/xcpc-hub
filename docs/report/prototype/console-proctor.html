@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>监考中心 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .pc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
+  .pc-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 16px; }
+  .stat-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 15px; border: 1px solid var(--border); background: #fff; font-size: 13px; color: var(--text-2); cursor: pointer; }
+  .stat-chip b { font-family: var(--font-num); font-weight: 600; color: var(--text-1); }
+  .stat-chip i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .stat-chip.active { border-color: var(--brand-500); background: var(--brand-50); color: var(--brand-700); }
+  .stat-chip:hover { border-color: var(--gray-400); }
+  .map-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 20px; border-bottom: 1px solid var(--border); }
+  .map-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .seat-map { margin: 16px 20px 20px; min-height: 480px; }
+  .seat-row { display: grid; grid-template-columns: 28px repeat(4, minmax(0, 1fr)) 36px repeat(4, minmax(0, 1fr)); gap: 8px; align-items: center; margin-bottom: 10px; }
+  .row-label { font-size: 12px; color: var(--text-4); text-align: center; font-family: var(--font-num); }
+  .aisle-v { height: 100%; border-left: 1px dashed var(--gray-300); margin-left: 17px; }
+  .door { position: absolute; right: -1px; bottom: 30px; width: 6px; height: 56px; background: var(--brand-200); border-radius: 3px; }
+  .door-label { position: absolute; right: 12px; bottom: 50px; font-size: 11px; color: var(--text-4); }
+  .seat .ev i.t-ticket { background: var(--warn); }
+  .seat .ev i.t-sus { background: #dc6803; }
+  .seat .ev i.t-danger { background: var(--danger); }
+  .seat-map.dim .seat:not(.match) { opacity: 0.25; }
+  .seat.flash { animation: flash-sel 0.6s 3; }
+  @keyframes flash-sel { 50% { outline: 3px solid var(--brand-500); outline-offset: 3px; } }
+  .marquee { position: absolute; border: 1px solid var(--brand-500); background: rgba(51, 112, 255, 0.08); pointer-events: none; z-index: 5; }
+  .compact .seat { height: 40px; }
+  .compact .seat .team { display: none; }
+  .compact .seat-row { margin-bottom: 6px; }
+  .pop { position: fixed; z-index: 60; width: 260px; background: #fff; border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-xl); padding: 14px; pointer-events: none; font-size: 13px; }
+  .pop .hd { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .pop .hd b { font-family: var(--font-num); font-size: 15px; }
+  .pop .desc-list { grid-template-columns: 64px 1fr; gap: 6px 8px; font-size: 13px; }
+  .pop .foot { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--gray-100); color: var(--text-4); font-size: 12px; }
+  .side { position: sticky; top: 0; }
+  .side .tabs { padding: 0 16px; }
+  .ev-list { max-height: calc(100vh - 250px); overflow-y: auto; }
+  .ev-item { display: flex; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--gray-100); cursor: pointer; }
+  .ev-item:hover { background: var(--gray-25); }
+  .ev-item.active { background: var(--brand-50); }
+  .ev-bar { width: 3px; border-radius: 2px; flex: none; }
+  .ev-item .ttl { font-size: 14px; }
+  .ev-item .meta { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+  .ev-item .acts { display: none; gap: 6px; margin-top: 8px; }
+  .ev-item.active .acts { display: flex; }
+  .pinned-label { font-size: 12px; color: var(--text-4); padding: 10px 16px 4px; }
+  .video-dock.min .vd-grid { display: none; }
+  .video-dock .vd-head .segmented { background: rgba(255,255,255,0.08); }
+  .video-dock .vd-head .segmented button { color: #98a2b3; height: 24px; }
+  .video-dock .vd-head .segmented button.active { background: rgba(255,255,255,0.16); color: #fff; box-shadow: none; }
+  .vd-btn { background: transparent; border: 0; color: #98a2b3; width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; cursor: pointer; }
+  .vd-btn:hover { background: rgba(255,255,255,0.1); color: #fff; }
+  .vtile .v-team { font-size: 12px; color: #d0d5dd; margin-left: 6px; }
+  .vtile .warn-ribbon { position: absolute; left: 10px; bottom: 44px; background: rgba(240,68,56,0.92); color: #fff; font-size: 12px; padding: 3px 8px; border-radius: 4px; }
+  .vtile .fake-browser { position: absolute; left: 30%; top: 30%; width: 44%; height: 50%; background: #f2f4f7; border-radius: 4px; box-shadow: 0 6px 20px rgba(0,0,0,0.5); }
+  .vtile .fake-browser::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 12px; background: #d0d5dd; border-radius: 4px 4px 0 0; }
+  .pick-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); margin-bottom: 8px; cursor: pointer; }
+  .pick-row.on { border-color: var(--brand-500); background: var(--brand-50); }
+  .pick-row.disabled { opacity: 0.45; }
+</style>
+</head>
+<body>
+<main id="main">
+<div class="page">
+  <div class="page-header">
+    <div>
+      <div class="crumbs">赛中运行 <i data-icon="chevronRight" class="icon-sm"></i> 监考中心</div>
+      <h1>监考中心</h1>
+    </div>
+    <div class="actions">
+      <span class="muted" style="font-size:13px">负责范围：302、303 机房</span>
+      <button class="btn" onclick="UI.toast('已向 302 机房全部 39 台设备发送消息')"><i data-icon="message"></i>向本机房发消息</button>
+      <button class="btn btn-primary" id="btn-open-video" onclick="openVideo()"><i data-icon="video"></i>查看画面</button>
+    </div>
+  </div>
+
+  <div class="card pc-toolbar">
+    <div class="segmented" id="room-seg">
+      <button class="active">302 机房</button><button>303 机房</button><button>304 机房</button><button>305 机房</button><button>全部</button>
+    </div>
+    <span style="width:1px;height:20px;background:var(--border)"></span>
+    <div class="row wrap" id="stat-chips">
+      <span class="stat-chip" data-f="ok"><i style="background:var(--ok)"></i>正常 <b>32</b></span>
+      <span class="stat-chip" data-f="warn"><i style="background:var(--warn)"></i>关注 <b>4</b></span>
+      <span class="stat-chip" data-f="danger"><i style="background:var(--danger)"></i>高危 <b>1</b></span>
+      <span class="stat-chip" data-f="offline"><i style="background:var(--idle)"></i>离线 <b>2</b></span>
+      <span class="stat-chip" data-f="empty"><i style="border:1.5px dashed var(--gray-400);width:9px;height:9px"></i>未使用 <b>1</b></span>
+    </div>
+    <div class="grow"></div>
+    <div class="segmented" id="view-seg">
+      <button class="active" data-v="plan"><i data-icon="map" class="icon-sm"></i>平面图</button>
+      <button data-v="compact"><i data-icon="grid" class="icon-sm"></i>紧凑网格</button>
+    </div>
+  </div>
+
+  <div class="pc-layout mt-16">
+    <div class="card">
+      <div class="map-head">
+        <div class="row gap-12">
+          <h2>实训楼 302 机房</h2>
+          <span class="muted" style="font-size:13px">40 个机位 · 在线 37 · 比赛剩余 03:18:44</span>
+        </div>
+        <div class="legend">
+          <span><i style="border-color:var(--ok);background:#fff"></i>正常</span>
+          <span><i style="border-color:var(--warn);background:var(--warn-bg)"></i>有工单 / 可疑</span>
+          <span><i style="border-color:var(--danger);background:var(--danger-bg)"></i>高危</span>
+          <span><i style="border-color:var(--gray-300);background:var(--gray-100)"></i>离线</span>
+          <span><i style="border-style:dashed;border-color:var(--gray-300)"></i>未使用</span>
+          <span><i style="border-style:dashed;border-color:var(--brand-200);background:var(--brand-50)"></i>备用</span>
+        </div>
+      </div>
+      <div class="seat-map" id="seat-map">
+        <div class="podium">讲台 · 监考席</div>
+        <div id="seat-rows"></div>
+        <div class="door"></div><div class="door-label">后门</div>
+        <div class="row mt-12 muted" style="font-size:12px;gap:16px">
+          <span><kbd>单击</kbd> 选中</span><span><kbd>Ctrl</kbd>/<kbd>Shift</kbd> + 单击 多选</span><span>空白处拖动 框选</span><span><kbd>双击</kbd> 直接查看画面</span><span><kbd>Esc</kbd> 取消选择</span>
+        </div>
+      </div>
+    </div>
+
+    <aside class="card side">
+      <div class="tabs" data-group="side">
+        <div class="tab active" data-pane="pane-ev">事件 <span class="count">7</span></div>
+        <div class="tab" data-pane="pane-tk">工单 <span class="count">2</span></div>
+      </div>
+      <div id="pane-ev" data-pane-group="side" class="ev-list"></div>
+      <div id="pane-tk" data-pane-group="side" class="ev-list hidden"></div>
+    </aside>
+  </div>
+</div>
+</main>
+
+<!-- 悬停气泡卡 -->
+<div class="pop hidden" id="pop"></div>
+
+<!-- 批量操作浮条 -->
+<div class="bulk-bar" id="bulk">
+  <span>已选 <b class="num" id="bulk-n">0</b> 台</span>
+  <span class="sep"></span>
+  <button class="btn btn-sm btn-primary" onclick="openVideo()"><i data-icon="video"></i>查看画面</button>
+  <button class="btn btn-sm" onclick="UI.openModal('msg-modal')"><i data-icon="message"></i>发消息</button>
+  <button class="btn btn-sm" onclick="UI.openModal('lock-modal')"><i data-icon="lock"></i>锁屏</button>
+  <button class="btn btn-sm" data-dropdown="bulk-more"><i data-icon="more"></i>更多</button>
+  <button class="btn btn-sm" style="background:transparent;border-color:transparent" onclick="clearSel()"><i data-icon="x"></i></button>
+</div>
+<div class="dropdown hidden" id="bulk-more" style="position:fixed;bottom:76px;left:calc(50% + 120px)">
+  <div class="item"><i data-icon="camera"></i>截取屏幕</div>
+  <div class="item"><i data-icon="refresh"></i>刷新配置</div>
+  <div class="item"><i data-icon="power"></i>重启客户端</div>
+  <div class="divider"></div>
+  <div class="item"><i data-icon="terminal"></i>更多指令…<span class="muted" style="margin-left:auto;font-size:12px">设备管理</span></div>
+</div>
+
+<!-- 浮动视频窗 -->
+<div class="video-dock hidden" id="dock">
+  <div class="vd-head">
+    <div class="title"><i data-icon="video"></i><span id="dock-title">实时画面</span></div>
+    <div class="row">
+      <div class="segmented" id="dock-layout">
+        <button data-n="1">1</button><button data-n="2">2</button><button data-n="4" class="active">4</button>
+      </div>
+      <button class="vd-btn" title="最小化" onclick="document.getElementById('dock').classList.toggle('min')"><i data-icon="minus"></i></button>
+      <button class="vd-btn" title="关闭" onclick="closeDock()"><i data-icon="x"></i></button>
+    </div>
+  </div>
+  <div class="vd-grid n4" id="dock-grid"></div>
+</div>
+
+<!-- 超过 4 路选择 -->
+<div class="mask" id="pick-modal" onclick="if(event.target===this)UI.closeModal('pick-modal')">
+  <div class="modal modal-sm">
+    <div class="modal-head"><div><h3>最多同时查看 4 路</h3><p>已选 <span id="pick-total">0</span> 台，请勾选要查看的 4 台。高危与关注机位已默认勾选。</p></div></div>
+    <div class="modal-body" id="pick-list" style="max-height:360px"></div>
+    <div class="modal-foot"><span class="muted" style="font-size:13px">已勾选 <b class="num" id="pick-n">0</b> / 4</span><div class="right"><button class="btn" onclick="UI.closeModal('pick-modal')">取消</button><button class="btn btn-primary" onclick="confirmPick()">查看画面</button></div></div>
+  </div>
+</div>
+
+<!-- 发消息 -->
+<div class="mask" id="msg-modal" onclick="if(event.target===this)UI.closeModal('msg-modal')">
+  <div class="modal">
+    <div class="modal-head"><div><h3>发送消息</h3><p>发送给已选的 <span class="sel-n">0</span> 台考试机</p></div></div>
+    <div class="modal-body form">
+      <div class="field"><label>常用消息</label>
+        <div class="row wrap">
+          <span class="filter-chip" onclick="msgFill(this)">请保持安静</span>
+          <span class="filter-chip" onclick="msgFill(this)">请勿使用手机等电子设备</span>
+          <span class="filter-chip" onclick="msgFill(this)">监考员马上到你身边</span>
+          <span class="filter-chip" onclick="msgFill(this)">请关闭与比赛无关的程序</span>
+        </div>
+      </div>
+      <div class="field"><label>级别</label><div class="segmented"><button class="active">普通</button><button>重要</button><button>紧急</button></div></div>
+      <div class="field"><label>内容<span class="req">*</span></label><textarea class="textarea" id="msg-text" placeholder="选手将在屏幕右上角看到这条消息"></textarea></div>
+      <label class="check"><input type="checkbox" checked>需要选手点击“我知道了”</label>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('msg-modal')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('msg-modal');UI.toast('消息已送达 '+sel.size+' 台设备')">发送</button></div></div>
+  </div>
+</div>
+
+<!-- 锁屏 -->
+<div class="mask" id="lock-modal" onclick="if(event.target===this)UI.closeModal('lock-modal')">
+  <div class="modal modal-sm">
+    <div class="modal-head"><div><h3>锁定 <span class="sel-n">0</span> 台考试机的屏幕？</h3><p>选手将无法操作，比赛计时不暂停。可随时解除锁屏。</p></div></div>
+    <div class="modal-body form">
+      <div class="field"><label>锁屏提示</label><input class="input" value="监考员正在核实情况，请稍候"></div>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('lock-modal')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('lock-modal');UI.toast('已锁定 '+sel.size+' 台设备的屏幕','ok',true)">锁屏</button></div></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>设计要点</b>默认只显示机位与事件角标，正常时整面墙是安静的白绿色；只有关注（橙）与高危（红色闪烁）跳出来。选中 1–4 台直接开浮动画面窗，超过 4 台先挑选。双击关闭本说明。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'proctor', wide: true });
+
+const TEAMS = ['浙江大学·求是一队','浙江工业大学·动态规划大师','杭州电子科技大学·AC 自动机','浙江理工大学·二分查找人生','宁波大学·甬上青云','浙江师范大学·红黑树','中国计量大学·度量衡','浙江工商大学·贪心不贪','温州大学·瓯江潮','浙江科技大学·线段树','嘉兴大学·南湖之光','浙江海洋大学·深海探测','绍兴文理学院·兰亭序','湖州师范学院·太湖石','台州学院·括苍山','浙江财经大学·复利','浙江农林大学·竹林七贤','浙江工业大学·星辰大海','杭州师范大学·西溪','浙江传媒学院·镜头语言','丽水学院·秀山丽水','浙江万里学院·万里行','宁波诺丁汉大学·Nottingham','浙大城市学院·城市之光','浙江外国语学院·多语种','浙江树人学院·树人','杭州电子科技大学·位运算','浙江大学·求是二队','宁波工程学院·工程师','衢州学院·烂柯山','浙江中医药大学·本草','温州医科大学·白衣','浙江水利水电学院·治水','浙江越秀外国语学院·越秀','杭州医学院·杏林','浙大宁波理工学院·启真','浙江工业大学·拓扑排序','浙江理工大学·丝路','浙江大学·求是三队','嘉兴南湖学院·红船'];
+const SPECIAL = {
+  17: { st: 'danger', ev: [['t-danger','危']], last: '10:41:02 检测到未授权浏览器访问' },
+  6: { st: 'warn', ev: [['t-ticket','工']], last: '10:38 求助：键盘部分按键失灵' },
+  22: { st: 'warn', ev: [['t-sus','疑']], last: '10:35 USB 存储设备接入' },
+  29: { st: 'warn', ev: [['t-sus','疑']], last: '10:30 窗口频繁切换（12 次/分钟）' },
+  34: { st: 'warn', ev: [['t-ticket','工'],['t-sus','疑']], last: '10:27 求助：申请离座' },
+  11: { st: 'offline', last: '10:39 心跳中断 2 分钟' },
+  38: { st: 'offline', last: '10:40 心跳中断 1 分钟' },
+  40: { st: 'empty' },
+};
+const STAGE_TXT = { ok: '比赛进行中', warn: '比赛进行中', danger: '比赛进行中', offline: '设备离线', empty: '—' };
+const seats = [];
+for (let i = 1; i <= 40; i++) {
+  const sp = SPECIAL[i] || { st: 'ok' };
+  const [org, name] = sp.st === 'empty' ? ['', ''] : TEAMS[i - 1].split('·');
+  seats.push({ no: i, code: '302-' + String(i).padStart(3, '0'), org, name, ...sp });
+}
+
+const rowsEl = document.getElementById('seat-rows');
+function renderSeats() {
+  let html = '';
+  for (let r = 0; r < 5; r++) {
+    html += `<div class="seat-row"><div class="row-label">${r + 1} 排</div>`;
+    for (let c = 0; c < 8; c++) {
+      if (c === 4) html += '<div class="aisle-v"></div>';
+      const s = seats[r * 8 + c];
+      const cls = s.st === 'ok' ? '' : s.st === 'empty' ? 'empty-seat' : s.st;
+      html += `<div class="seat ${cls}" data-no="${s.no}">
+        <span class="code">${s.code.slice(4)}</span>
+        <span class="team">${s.st === 'empty' ? '未使用' : s.name}</span>
+        ${s.ev ? `<span class="ev">${s.ev.map(([k, t]) => `<i class="${k}">${t}</i>`).join('')}</span>` : ''}
+      </div>`;
+    }
+    html += '</div>';
+  }
+  rowsEl.innerHTML = html;
+}
+renderSeats();
+
+/* -------- 选择 -------- */
+const sel = new Set();
+let lastClicked = null;
+function syncSel() {
+  document.querySelectorAll('.seat').forEach((el) => el.classList.toggle('selected', sel.has(+el.dataset.no)));
+  document.getElementById('bulk').classList.toggle('show', sel.size > 0);
+  document.getElementById('bulk-n').textContent = sel.size;
+  document.querySelectorAll('.sel-n').forEach((e) => (e.textContent = sel.size));
+}
+function clearSel() { sel.clear(); syncSel(); }
+rowsEl.addEventListener('click', (e) => {
+  const el = e.target.closest('.seat');
+  if (!el) return;
+  const no = +el.dataset.no;
+  if (seats[no - 1].st === 'empty') return;
+  if (e.shiftKey && lastClicked) {
+    const [a, b] = [Math.min(lastClicked, no), Math.max(lastClicked, no)];
+    for (let i = a; i <= b; i++) if (seats[i - 1].st !== 'empty') sel.add(i);
+  } else if (e.ctrlKey || e.metaKey) {
+    sel.has(no) ? sel.delete(no) : sel.add(no);
+  } else {
+    sel.clear(); sel.add(no);
+  }
+  lastClicked = no;
+  syncSel();
+});
+rowsEl.addEventListener('dblclick', (e) => {
+  const el = e.target.closest('.seat');
+  if (!el || seats[+el.dataset.no - 1].st === 'empty') return;
+  sel.clear(); sel.add(+el.dataset.no); syncSel(); openVideo();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') clearSel(); });
+
+/* 框选 */
+const mapEl = document.getElementById('seat-map');
+let mq = null, start = null;
+mapEl.addEventListener('mousedown', (e) => {
+  if (e.target.closest('.seat') || e.button !== 0) return;
+  const r = mapEl.getBoundingClientRect();
+  start = { x: e.clientX - r.left, y: e.clientY - r.top, add: e.ctrlKey || e.shiftKey };
+  mq = document.createElement('div'); mq.className = 'marquee'; mapEl.appendChild(mq);
+  e.preventDefault();
+});
+window.addEventListener('mousemove', (e) => {
+  if (!mq) return;
+  const r = mapEl.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  const L = Math.min(x, start.x), T = Math.min(y, start.y), W = Math.abs(x - start.x), H = Math.abs(y - start.y);
+  Object.assign(mq.style, { left: L + 'px', top: T + 'px', width: W + 'px', height: H + 'px' });
+});
+window.addEventListener('mouseup', () => {
+  if (!mq) return;
+  const box = mq.getBoundingClientRect();
+  if (!start.add) sel.clear();
+  if (box.width > 6 || box.height > 6) {
+    document.querySelectorAll('.seat').forEach((el) => {
+      const b = el.getBoundingClientRect();
+      const hit = b.left < box.right && b.right > box.left && b.top < box.bottom && b.bottom > box.top;
+      if (hit && seats[+el.dataset.no - 1].st !== 'empty') sel.add(+el.dataset.no);
+    });
+  }
+  mq.remove(); mq = null; syncSel();
+});
+
+/* 悬停气泡 */
+const pop = document.getElementById('pop');
+rowsEl.addEventListener('mousemove', (e) => {
+  const el = e.target.closest('.seat');
+  if (!el || mq) { pop.classList.add('hidden'); return; }
+  const s = seats[+el.dataset.no - 1];
+  if (s.st === 'empty') { pop.classList.add('hidden'); return; }
+  const stTag = { ok: '<span class="status ok">在线</span>', warn: '<span class="status warn">需关注</span>', danger: '<span class="status danger pulse">高危待研判</span>', offline: '<span class="status">离线</span>' }[s.st];
+  pop.innerHTML = `<div class="hd"><b>${s.code}</b>${stTag}</div>
+    <dl class="desc-list"><dt>队伍</dt><dd>${s.name}</dd><dt>学校</dt><dd>${s.org}</dd><dt>检录</dt><dd>${STAGE_TXT[s.st]}</dd><dt>最近事件</dt><dd>${s.last || '无异常'}</dd></dl>
+    <div class="foot">双击查看画面 · 右侧事件栏可研判</div>`;
+  pop.classList.remove('hidden');
+  const x = Math.min(e.clientX + 16, innerWidth - 280), y = Math.min(e.clientY + 16, innerHeight - 200);
+  pop.style.left = x + 'px'; pop.style.top = y + 'px';
+});
+rowsEl.addEventListener('mouseleave', () => pop.classList.add('hidden'));
+
+/* 状态筛选芯片 */
+document.querySelectorAll('.stat-chip').forEach((c) => c.addEventListener('click', () => {
+  const on = !c.classList.contains('active');
+  document.querySelectorAll('.stat-chip').forEach((x) => x.classList.remove('active'));
+  mapEl.classList.toggle('dim', on);
+  document.querySelectorAll('.seat').forEach((el) => el.classList.remove('match'));
+  if (on) {
+    c.classList.add('active');
+    const f = c.dataset.f;
+    document.querySelectorAll('.seat').forEach((el) => {
+      const st = seats[+el.dataset.no - 1].st;
+      if (st === f) el.classList.add('match');
+    });
+  }
+}));
+document.querySelectorAll('#view-seg button').forEach((b) => b.addEventListener('click', () => mapEl.classList.toggle('compact', b.dataset.v === 'compact')));
+
+/* -------- 视频窗 -------- */
+let viewing = [];
+function openVideo(list) {
+  const chosen = list || [...sel];
+  if (!chosen.length) { UI.toast('先在机位墙上选择 1–4 台机器', 'warn'); return; }
+  if (chosen.length > 4) return openPick(chosen);
+  viewing = chosen;
+  renderDock();
+}
+function renderDock() {
+  const n = viewing.length;
+  const dock = document.getElementById('dock');
+  dock.classList.remove('hidden', 'min');
+  const grid = document.getElementById('dock-grid');
+  const layout = n === 1 ? 1 : n === 2 ? 2 : 4;
+  grid.className = 'vd-grid n' + layout;
+  dock.style.width = layout === 1 ? '720px' : '880px';
+  document.querySelectorAll('#dock-layout button').forEach((b) => b.classList.toggle('active', +b.dataset.n === layout));
+  document.getElementById('dock-title').textContent = `实时画面 · ${n} 路`;
+  const slots = layout === 4 ? 4 : layout;
+  let html = '';
+  for (let i = 0; i < slots; i++) {
+    const no = viewing[i];
+    if (!no) { html += '<div class="vtile empty-slot">在机位墙上 Ctrl + 单击 添加画面</div>'; continue; }
+    const s = seats[no - 1];
+    const off = s.st === 'offline';
+    html += `<div class="vtile ${s.st === 'danger' ? 'alarm' : ''}">
+      ${off ? '<div style="position:absolute;inset:0;display:grid;place-items:center;color:#667085;font-size:13px">设备离线，显示最后画面 10:39:12</div>' : `<div class="screen-sim"><div class="code-lines">${'<i></i>'.repeat(14)}</div><div class="side"></div>${s.st === 'danger' ? '<div class="fake-browser"></div>' : ''}</div>`}
+      <div class="v-top"><span><span class="seatno">${s.code}</span><span class="v-team">${s.name}</span></span>${off ? '<span class="tag tag-idle">离线</span>' : '<span class="live">实时</span>'}</div>
+      ${s.st === 'danger' ? '<div class="warn-ribbon">10:41:02 未授权浏览器访问</div>' : ''}
+      <div class="v-bottom">
+        <div class="row gap-4"><button onclick="UI.toast('已切换到回看，定位 30 秒前')">${icon('rewind','icon-sm')}回看</button><button onclick="UI.toast('截图已保存到队伍档案')">${icon('camera','icon-sm')}截图</button><button>${icon('maximize','icon-sm')}全屏</button></div>
+        <div class="row gap-4"><button onclick="location.href='console-team.html'">${icon('user','icon-sm')}档案</button><button onclick="UI.openModal('msg-modal')">${icon('message','icon-sm')}发消息</button></div>
+      </div>
+    </div>`;
+  }
+  grid.innerHTML = html;
+}
+function closeDock() { document.getElementById('dock').classList.add('hidden'); }
+document.querySelectorAll('#dock-layout button').forEach((b) => b.addEventListener('click', () => {
+  const n = +b.dataset.n;
+  if (n < viewing.length) viewing = viewing.slice(0, n);
+  renderDock();
+  if (n === 4 && viewing.length < 4) { document.getElementById('dock-grid').className = 'vd-grid n4'; }
+}));
+
+/* 超过 4 路 */
+let pickSet = new Set(), pickPool = [];
+function openPick(list) {
+  pickPool = list;
+  const pri = (no) => ({ danger: 0, warn: 1 }[seats[no - 1].st] ?? 2);
+  pickSet = new Set([...list].sort((a, b) => pri(a) - pri(b)).slice(0, 4));
+  document.getElementById('pick-total').textContent = list.length;
+  drawPick();
+  UI.openModal('pick-modal');
+}
+function drawPick() {
+  document.getElementById('pick-list').innerHTML = pickPool.map((no) => {
+    const s = seats[no - 1];
+    const on = pickSet.has(no), dis = !on && pickSet.size >= 4;
+    const tag = { danger: '<span class="tag tag-danger">高危</span>', warn: '<span class="tag tag-warn">关注</span>', offline: '<span class="tag tag-idle">离线</span>' }[s.st] || '';
+    return `<div class="pick-row ${on ? 'on' : ''} ${dis ? 'disabled' : ''}" onclick="togglePick(${no})"><input type="checkbox" ${on ? 'checked' : ''} ${dis ? 'disabled' : ''} style="accent-color:var(--brand-500)"><b class="num">${s.code}</b><span class="grow muted">${s.name}</span>${tag}</div>`;
+  }).join('');
+  document.getElementById('pick-n').textContent = pickSet.size;
+}
+function togglePick(no) {
+  if (pickSet.has(no)) pickSet.delete(no); else if (pickSet.size < 4) pickSet.add(no);
+  drawPick();
+}
+function confirmPick() { UI.closeModal('pick-modal'); viewing = [...pickSet]; renderDock(); }
+
+/* -------- 侧栏事件 / 工单 -------- */
+const EVENTS = [
+  { no: 17, lv: 'danger', t: '检测到未授权浏览器访问', m: '命中 3 次 · chrome.exe 访问 chat.example.com', time: '10:41:02', pin: true },
+  { no: 22, lv: 'warn', t: 'USB 存储设备接入', m: '可移动磁盘 E:，已阻止读取', time: '10:35:18' },
+  { no: 29, lv: 'warn', t: '窗口频繁切换', m: '1 分钟内切换 12 次', time: '10:30:44' },
+  { no: 34, lv: 'warn', t: '后台出现未登记进程', m: 'notepad++.exe，首次出现', time: '10:27:09' },
+  { no: 38, lv: 'idle', t: '设备离线', m: '心跳中断 1 分钟', time: '10:40:05' },
+  { no: 11, lv: 'idle', t: '设备离线', m: '心跳中断 2 分钟', time: '10:39:12' },
+  { no: 5, lv: 'ok', t: '提交通过 · E 题', m: '用时 01:58:40', time: '10:20:31' },
+];
+const TICKETS = [
+  { no: 6, t: '键盘部分按键失灵', m: '设备故障 · 等待 3 分钟', time: '10:38:20', lv: 'warn' },
+  { no: 34, t: '申请离座（洗手间）', m: '离座登记 · 等待 1 分钟', time: '10:40:11', lv: 'warn' },
+];
+const lvColor = { danger: 'var(--danger)', warn: 'var(--warn)', idle: 'var(--idle)', ok: 'var(--ok)' };
+function evHTML(e, i, kind) {
+  const s = seats[e.no - 1];
+  const acts = kind === 'ev'
+    ? `<button class="btn btn-sm" onclick="event.stopPropagation();openVideo([${e.no}])">${icon('video','icon-sm')}查看画面</button>${e.lv === 'danger' || e.lv === 'warn' ? `<button class="btn btn-sm btn-primary" onclick="event.stopPropagation();location.href='console-alerts.html'">研判</button>` : ''}`
+    : `<button class="btn btn-sm btn-primary" onclick="event.stopPropagation();UI.toast('已接单，请前往 ${s.code}')">接单</button><button class="btn btn-sm" onclick="event.stopPropagation();openVideo([${e.no}])">${icon('video','icon-sm')}查看画面</button>`;
+  return `<div class="ev-item" data-no="${e.no}" data-i="${kind}${i}">
+    <span class="ev-bar" style="background:${lvColor[e.lv]}"></span>
+    <div class="grow"><div class="row-between"><span class="ttl">${e.t}</span><span class="tl-time">${e.time}</span></div>
+    <div class="meta"><b class="num" style="color:var(--text-2)">${s.code}</b> · ${s.name} · ${e.m}</div>
+    <div class="acts">${acts}</div></div></div>`;
+}
+document.getElementById('pane-ev').innerHTML =
+  '<div class="pinned-label">待研判</div>' + EVENTS.filter((e) => e.pin).map((e, i) => evHTML(e, i, 'ev')).join('') +
+  '<div class="pinned-label">最近</div>' + EVENTS.filter((e) => !e.pin).map((e, i) => evHTML(e, i + 1, 'ev')).join('');
+document.getElementById('pane-tk').innerHTML = TICKETS.map((e, i) => evHTML(e, i, 'tk')).join('');
+document.querySelectorAll('.ev-list').forEach((list) => list.addEventListener('click', (ev) => {
+  const it = ev.target.closest('.ev-item'); if (!it) return;
+  document.querySelectorAll('.ev-item').forEach((x) => x.classList.remove('active'));
+  it.classList.add('active');
+  const seatEl = document.querySelector(`.seat[data-no="${it.dataset.no}"]`);
+  seatEl.classList.remove('flash'); void seatEl.offsetWidth; seatEl.classList.add('flash');
+  seatEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}));
+
+UI.init();
+</script>
+</body>
+</html>

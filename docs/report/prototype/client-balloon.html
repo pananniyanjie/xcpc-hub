@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>气球小票客户端 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  body { background: #c9d3e0; min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+  .win { width: 1440px; height: 900px; background: var(--bg-app); border-radius: 8px; overflow: hidden; box-shadow: 0 30px 60px rgba(16,24,40,.3); display: flex; flex-direction: column; border: 1px solid #98a2b3; position: relative; }
+  .titlebar { height: 32px; background: #fff; display: flex; align-items: center; padding-left: 12px; font-size: 12px; color: var(--text-2); border-bottom: 1px solid var(--border); flex: none; }
+  .titlebar .logo { width: 16px; height: 16px; border-radius: 4px; background: var(--brand-500); color: #fff; font-size: 10px; display: grid; place-items: center; margin-right: 8px; font-weight: 700; }
+  .titlebar .wc { margin-left: auto; display: flex; }
+  .titlebar .wc span { width: 46px; height: 32px; display: grid; place-items: center; color: var(--text-2); }
+  .titlebar .wc span:hover { background: var(--gray-100); }
+  .titlebar .wc span.x:hover { background: #e81123; color: #fff; }
+  .head { height: 64px; background: #fff; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 20px; padding: 0 20px; flex: none; }
+  .head h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  .head .sub { font-size: 12px; color: var(--text-3); }
+  .chip { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border); font-size: 13px; }
+  .banner { display: none; align-items: center; gap: 12px; padding: 12px 20px; background: var(--danger); color: #fff; font-size: 14px; flex: none; }
+  .banner.show { display: flex; }
+  .banner .btn { margin-left: auto; background: #fff; color: var(--danger); border-color: #fff; }
+  .banner.paused { background: var(--warn); }
+  .banner.paused .btn { color: #b54708; }
+  .body { flex: 1; display: grid; grid-template-columns: 1fr 420px; min-height: 0; }
+  .list { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); background: #fff; }
+  .list .tabs { padding: 0 20px; }
+  .scroll { overflow-y: auto; flex: 1; }
+  .tk { display: grid; grid-template-columns: 48px 110px 1fr 90px 100px 90px; align-items: center; gap: 12px; height: 60px; padding: 0 20px; border-bottom: 1px solid var(--gray-100); cursor: pointer; }
+  .tk:hover { background: var(--gray-25); }
+  .tk.sel { background: var(--brand-50); box-shadow: inset 3px 0 0 var(--brand-500); }
+  .tk .seat { font-family: var(--font-num); font-size: 20px; font-weight: 600; }
+  .tk .nm { min-width: 0; } .tk .nm div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tk .fb { display: inline-flex; padding: 0 6px; height: 18px; align-items: center; border-radius: 4px; background: var(--gray-900); color: #fdb022; font-size: 11px; margin-left: 6px; font-weight: 600; }
+  .preview { display: flex; flex-direction: column; min-height: 0; }
+  .preview .pv-head { padding: 14px 20px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); background: #fff; }
+  .paper-wrap { flex: 1; overflow-y: auto; display: flex; justify-content: center; padding: 24px 0; background: #e4e7ec; }
+  .paper { background: #fffdf8; box-shadow: 0 2px 8px rgba(16,24,40,.15); padding: 16px 14px 28px; font-family: "SimHei", "Microsoft YaHei", monospace; color: #111; position: relative; transition: width .2s; }
+  .paper::after { content: ""; position: absolute; left: 0; right: 0; bottom: -8px; height: 8px; background: linear-gradient(-45deg, transparent 4px, #fffdf8 0) 0 0/8px 8px repeat-x, linear-gradient(45deg, transparent 4px, #fffdf8 0) 0 0/8px 8px repeat-x; }
+  .paper.w58 { width: 232px; } .paper.w80 { width: 320px; }
+  .paper .c { text-align: center; }
+  .paper .hr { border-top: 1px dashed #333; margin: 10px 0; }
+  .paper .bigseat { font-size: 46px; font-weight: 800; text-align: center; letter-spacing: 1px; line-height: 1.1; }
+  .paper .w80 .bigseat { font-size: 56px; }
+  .paper .prob { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 20px; font-weight: 700; margin-top: 6px; }
+  .paper .prob i { width: 26px; height: 26px; border-radius: 50%; border: 2px solid #111; display: inline-block; }
+  .paper .inv { background: #111; color: #fff; text-align: center; font-weight: 800; padding: 4px 0; margin-top: 8px; letter-spacing: 4px; }
+  .paper .qr { width: 96px; height: 96px; margin: 10px auto 4px; background:
+    conic-gradient(#111 25%, #fff 0 50%, #111 0 75%, #fff 0) 0 0/16px 16px; border: 6px solid #fff; outline: 2px solid #111; }
+  .paper .barcode { height: 40px; margin: 8px 6px 2px; background: repeating-linear-gradient(90deg, #111 0 2px, #fff 2px 3px, #111 3px 4px, #fff 4px 7px, #111 7px 10px, #fff 10px 11px); }
+  .paper small { font-size: 11px; }
+  .statusbar { height: 32px; background: #fff; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 24px; padding: 0 20px; font-size: 12px; color: var(--text-3); flex: none; }
+  .statusbar b { color: var(--text-1); font-family: var(--font-num); font-weight: 600; }
+  .win .mask { position: absolute; }
+  .conn-fields > div { display: none; } .conn-fields > div.on { display: grid; }
+  .wiz-step { display: none; } .wiz-step.on { display: block; }
+  .qrbox { width: 150px; height: 150px; border-radius: 8px; background: conic-gradient(#101828 25%, #fff 0 50%, #101828 0 75%, #fff 0) 0 0/18px 18px; border: 10px solid #fff; outline: 1px solid var(--border); }
+  .room-opt { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+</style>
+</head>
+<body>
+<div class="win" id="win">
+  <div class="titlebar"><span class="logo">X</span>XCPC Hub 气球打印站<div class="wc"><span>—</span><span>☐</span><span class="x">✕</span></div></div>
+
+  <div class="head">
+    <div><h1>302 机房打印站</h1><div class="sub">2026 浙江省大学生程序设计竞赛 · 派送范围：线下全部</div></div>
+    <span class="chip"><span class="status ok"></span>服务器已连接</span>
+    <span class="chip" id="chip-printer"><span class="status ok"></span>打印机正常 · 网络打印机 10.30.2.250</span>
+    <span class="chip" id="chip-paper"><span class="status ok"></span>纸张充足</span>
+    <div style="margin-left:auto" class="row">
+      <button class="btn" onclick="UI.openModal('m-wizard')"><i data-icon="refresh"></i>重新配置</button>
+      <button class="btn" onclick="UI.openModal('m-printer')"><i data-icon="settings"></i>打印机设置</button>
+      <button class="btn" id="btn-pause"><i data-icon="pause"></i>暂停出票</button>
+    </div>
+  </div>
+
+  <div class="banner" id="banner">
+    <i data-icon="alert"></i><span id="banner-text">打印机缺纸，已暂停出票，新任务排队 6 张</span>
+    <button class="btn btn-sm" id="banner-btn">换纸完成，继续</button>
+  </div>
+
+  <div class="body">
+    <section class="list">
+      <div class="row-between" style="padding:12px 20px 0">
+        <div class="tabs" style="padding:0;border:0" data-group="q">
+          <div class="tab active" data-q="todo">待打印 <span class="count" id="c-todo">3</span></div>
+          <div class="tab" data-q="done">已打印 <span class="count">128</span></div>
+        </div>
+        <div class="row">
+          <button class="btn btn-sm" onclick="UI.toast('演示：缺纸','warn');paperOut()"><i data-icon="alert" class="icon-sm"></i>演示缺纸</button>
+          <button class="btn btn-sm" onclick="UI.toast('已打印测试页')"><i data-icon="printer" class="icon-sm"></i>打印测试页</button>
+        </div>
+      </div>
+      <div class="tk" style="height:36px;font-size:12px;color:var(--text-3);cursor:default;background:var(--bg-subtle);margin-top:12px"><span>题目</span><span>机位</span><span>队伍</span><span>通过时间</span><span>状态</span><span></span></div>
+      <div class="scroll" id="queue"></div>
+    </section>
+
+    <section class="preview">
+      <div class="pv-head">
+        <b>小票预览</b>
+        <div class="segmented" id="paper-w"><button class="active" data-w="58">58 mm</button><button data-w="80">80 mm</button></div>
+      </div>
+      <div class="paper-wrap"><div class="paper w58" id="paper"></div></div>
+      <div style="padding:12px 20px;background:#fff;border-top:1px solid var(--border)" class="row-between">
+        <span class="muted" style="font-size:12px">模板由控制台 · 气球派送统一下发</span>
+        <button class="btn btn-sm" id="reprint-sel"><i data-icon="printer" class="icon-sm"></i>重打此票</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="statusbar">
+    <span>今日出票 <b id="s-count">128</b></span>
+    <span>积压 <b id="s-back">3</b></span>
+    <span>平均出票延迟 <b>2.4 秒</b></span>
+    <span>一血 <b>4</b></span>
+    <span style="margin-left:auto">时钟已校准 · 偏差 3 毫秒</span>
+    <span>客户端 2.4.1</span>
+  </div>
+
+  <!-- 打印机设置 -->
+  <div class="mask" id="m-printer" onclick="if(event.target===this)UI.closeModal('m-printer')">
+    <div class="modal">
+      <div class="modal-head"><div><h3>打印机设置</h3><p>热敏小票打印机，支持 58 mm 与 80 mm 纸宽。</p></div><button class="icon-btn" onclick="UI.closeModal('m-printer')"><i data-icon="x"></i></button></div>
+      <div class="modal-body form">
+        <div class="field"><label>连接方式</label>
+          <div class="segmented" id="conn"><button class="active" data-c="net">网络打印机</button><button data-c="win">Windows 打印机</button><button data-c="usb">USB</button><button data-c="com">串口</button></div>
+        </div>
+        <div class="conn-fields">
+          <div class="on form-grid" data-c="net"><div class="field"><label>打印机地址</label><input class="input" value="10.30.2.250"></div><div class="field"><label>端口</label><input class="input" value="9100"></div></div>
+          <div class="form-grid" data-c="win"><div class="field span-2"><label>选择打印机</label><select class="select"><option>XP-58IIH（已安装）</option><option>POS-80C（已安装）</option></select></div></div>
+          <div class="form-grid" data-c="usb"><div class="field span-2"><label>USB 设备</label><select class="select"><option>Xprinter USB Printer（VID 0416 / PID 5011）</option></select><span class="hint">未显示？请重新插拔打印机后点击刷新</span></div></div>
+          <div class="form-grid" data-c="com"><div class="field"><label>端口</label><select class="select"><option>COM3</option><option>COM4</option></select></div><div class="field"><label>波特率</label><select class="select"><option>9600</option><option>19200</option><option selected>115200</option></select></div></div>
+        </div>
+        <div class="field"><label>纸宽</label><div class="segmented"><button class="active">58 mm</button><button>80 mm</button></div></div>
+        <div class="field"><label>出票后切纸</label><label class="check"><input type="checkbox" checked>自动切纸</label></div>
+      </div>
+      <div class="modal-foot"><button class="btn" onclick="UI.toast('测试页已发送，请检查出纸')"><i data-icon="printer"></i>打印测试页</button><div class="right"><button class="btn" onclick="UI.closeModal('m-printer')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('m-printer');UI.toast('打印机设置已保存')">保存</button></div></div>
+    </div>
+  </div>
+
+  <!-- 首次启动向导 -->
+  <div class="mask" id="m-wizard">
+    <div class="modal modal-lg">
+      <div class="modal-head"><div><h3>设置打印站</h3><p>首次使用需要完成以下 4 步。</p></div></div>
+      <div style="padding:20px 24px 0"><div class="steps" id="wz-steps">
+        <div class="step active"><span class="no">1</span>连接服务器</div><div class="step-line"></div>
+        <div class="step"><span class="no">2</span>选择机房</div><div class="step-line"></div>
+        <div class="step"><span class="no">3</span>连接打印机</div><div class="step-line"></div>
+        <div class="step"><span class="no">4</span>打印测试页</div>
+      </div></div>
+      <div class="modal-body" style="min-height:280px">
+        <div class="wiz-step on">
+          <div class="grid grid-2" style="gap:24px;align-items:start">
+            <div class="form"><div class="field"><label>服务器地址</label><input class="input" value="10.30.0.10:8080"><span class="hint">也可以使用右侧配对码</span></div>
+              <div class="alert alert-ok"><i data-icon="checkCircle"></i><div>已连接 · 2026 浙江省大学生程序设计竞赛</div></div></div>
+            <div style="text-align:center"><div class="qrbox" style="margin:0 auto"></div><div class="mt-8">配对码 <b class="num" style="font-size:20px">573 204</b></div><div class="muted" style="font-size:12px">在控制台 · 设备管理中扫描或输入</div></div>
+          </div>
+        </div>
+        <div class="wiz-step">
+          <div class="field-label mb-8">本打印站负责的机房（可多选）</div>
+          <div class="room-opt" data-option-group>
+            <div class="option-card active"><span class="radio"></span><div><div class="title">302 机房</div><div class="desc">40 个机位</div></div></div>
+            <div class="option-card"><span class="radio"></span><div><div class="title">303 机房</div><div class="desc">48 个机位</div></div></div>
+            <div class="option-card"><span class="radio"></span><div><div class="title">304 机房</div><div class="desc">48 个机位</div></div></div>
+            <div class="option-card"><span class="radio"></span><div><div class="title">305 机房</div><div class="desc">50 个机位</div></div></div>
+          </div>
+          <div class="field mt-16"><label>站点名称</label><input class="input" value="302 机房打印站" style="width:320px"></div>
+        </div>
+        <div class="wiz-step">
+          <div class="field"><label>连接方式</label><div class="segmented"><button class="active">网络打印机</button><button>Windows 打印机</button><button>USB</button><button>串口</button></div></div>
+          <div class="form-grid mt-16"><div class="field"><label>打印机地址</label><input class="input" value="10.30.2.250"></div><div class="field"><label>端口</label><input class="input" value="9100"></div></div>
+          <div class="alert alert-ok mt-16"><i data-icon="checkCircle"></i><div>打印机已就绪 · 纸宽 58 mm</div></div>
+        </div>
+        <div class="wiz-step" style="text-align:center;padding-top:20px">
+          <div class="ci-icon done" style="width:56px;height:56px;margin:0 auto"><i data-icon="printer" class="icon-xl"></i></div>
+          <h3 style="margin:16px 0 6px">已打印测试页</h3>
+          <p class="muted">请确认小票上的机位号、二维码清晰，并用手机扫码试一次。</p>
+          <div class="row" style="justify-content:center;margin-top:12px"><button class="btn" onclick="UI.toast('测试页已重新打印')">再打一张</button></div>
+        </div>
+      </div>
+      <div class="modal-foot"><button class="btn" id="wz-prev">上一步</button><div class="right"><button class="btn btn-primary" id="wz-next">下一步</button></div></div>
+    </div>
+  </div>
+</div>
+
+<div class="proto-note"><b>设计要点</b>打印站只做三件事：出票、看状态、处理异常。只接收“派送范围”内（默认线下）的任务；缺纸自动暂停并排队，换纸后按通过时间补打。双击收起。</div>
+
+<script src="assets/app.js"></script>
+<script>
+UI.init();
+const T = [
+  { p: 'C', c: '#f04438', cn: '红', seat: '302-017', team: '星辰大海', org: '浙江工业大学', t: '10:41:02', st: 'todo', fb: true },
+  { p: 'F', c: '#12b76a', cn: '绿', seat: '302-008', team: 'AC 自动机', org: '杭州电子科技大学', t: '10:40:51', st: 'todo' },
+  { p: 'A', c: '#fdb022', cn: '黄', seat: '302-031', team: '二分查找人生', org: '浙江理工大学', t: '10:40:13', st: 'todo' },
+  { p: 'B', c: '#3370ff', cn: '蓝', seat: '302-022', team: '动态规划大师', org: '浙江工业大学', t: '10:38:40', st: 'done' },
+  { p: 'E', c: '#9e77ed', cn: '紫', seat: '302-004', team: '贪心不贪', org: '浙江大学', t: '10:37:02', st: 'done' },
+  { p: 'K', c: '#ffffff', cn: '白', seat: '302-012', team: '线段树之歌', org: '宁波大学', t: '10:35:47', st: 'done', fb: true },
+];
+let q = 'todo', sel = 0, w = 58, paused = false;
+function badge(x) { return `<span class="balloon" style="background:${x.c};${x.c === '#ffffff' ? 'color:#111;text-shadow:none' : ''}">${x.p}</span>`; }
+function renderQ() {
+  const rows = T.map((x, i) => [x, i]).filter(([x]) => x.st === q);
+  document.getElementById('queue').innerHTML = rows.map(([x, i]) => `
+    <div class="tk ${i === sel ? 'sel' : ''}" data-i="${i}">
+      ${badge(x)}<span class="seat">${x.seat}</span>
+      <div class="nm"><div style="font-weight:500">${x.team}${x.fb ? '<span class="fb">一血</span>' : ''}</div><div class="muted" style="font-size:12px">${x.org}</div></div>
+      <span class="num muted">${x.t}</span>
+      <span class="status ${x.st === 'todo' ? (paused ? 'warn' : 'info') : 'ok'}">${x.st === 'todo' ? (paused ? '排队中' : '待打印') : '已打印'}</span>
+      <button class="btn btn-text btn-sm" data-rp="${i}">${icon('printer', 'icon-sm')}重打</button>
+    </div>`).join('') || '<div class="empty"><h4>没有待打印的小票</h4><p>新的通过会自动出票</p></div>';
+  document.querySelectorAll('.tk[data-i]').forEach((el) => el.addEventListener('click', (e) => {
+    if (e.target.closest('[data-rp]')) { UI.toast(`已重打 ${T[+e.target.closest('[data-rp]').dataset.rp].seat} 的小票`, 'ok'); return; }
+    sel = +el.dataset.i; renderQ(); renderPaper();
+  }));
+}
+function renderPaper() {
+  const x = T[sel];
+  document.getElementById('paper').className = 'paper w' + w;
+  document.getElementById('paper').innerHTML = `
+    <div class="c" style="font-weight:700">XCPC 气球派送单</div>
+    <div class="c"><small>2026 浙江省赛 · 302 机房</small></div>
+    <div class="hr"></div>
+    <div class="bigseat" style="${w === 80 ? 'font-size:58px' : ''}">${x.seat}</div>
+    <div class="prob"><i style="background:${x.c}"></i>${x.p} 题 · ${x.cn}色</div>
+    ${x.fb ? '<div class="inv">一 血</div>' : ''}
+    <div class="hr"></div>
+    <div><b>${x.team}</b></div><div><small>${x.org}</small></div>
+    <div><small>通过时间 ${x.t}</small></div>
+    <div class="qr"></div>
+    <div class="barcode"></div>
+    <div class="c"><small>送达后扫码签收</small></div>`;
+}
+document.querySelectorAll('[data-group="q"] .tab').forEach((t) => t.addEventListener('click', () => {
+  document.querySelectorAll('[data-group="q"] .tab').forEach((x) => x.classList.remove('active')); t.classList.add('active');
+  q = t.dataset.q; renderQ();
+}));
+document.querySelectorAll('#paper-w button').forEach((b) => b.addEventListener('click', () => { w = +b.dataset.w; renderPaper(); }));
+document.getElementById('reprint-sel').onclick = () => UI.toast(`已重打 ${T[sel].seat} 的小票`);
+
+/* 暂停 / 缺纸 */
+const banner = document.getElementById('banner');
+function setPaused(on, reason) {
+  paused = on;
+  const btn = document.getElementById('btn-pause');
+  btn.innerHTML = on ? `${icon('play')}继续出票` : `${icon('pause')}暂停出票`;
+  btn.classList.toggle('btn-primary', on);
+  if (!on) banner.classList.remove('show');
+  renderQ();
+}
+function paperOut() {
+  setPaused(true);
+  banner.className = 'banner show';
+  document.getElementById('banner-text').textContent = '打印机缺纸，已暂停出票，新任务排队 6 张';
+  document.getElementById('banner-btn').textContent = '换纸完成，继续';
+  document.getElementById('chip-paper').innerHTML = '<span class="status danger pulse"></span>缺纸';
+  document.getElementById('s-back').textContent = '6';
+}
+document.getElementById('btn-pause').onclick = () => {
+  if (paused) return resume();
+  setPaused(true);
+  banner.className = 'banner paused show';
+  document.getElementById('banner-text').textContent = '已手动暂停出票，新任务将排队等待';
+  document.getElementById('banner-btn').textContent = '继续出票';
+};
+function resume() {
+  const n = document.getElementById('s-back').textContent;
+  setPaused(false);
+  document.getElementById('chip-paper').innerHTML = '<span class="status ok"></span>纸张充足';
+  UI.toast(`已恢复出票，按通过时间补打 ${n} 张`);
+  document.getElementById('s-back').textContent = '0';
+}
+document.getElementById('banner-btn').onclick = resume;
+
+/* 打印机设置：连接方式切换 */
+document.querySelectorAll('#conn button').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('.conn-fields > div').forEach((d) => d.classList.toggle('on', d.dataset.c === b.dataset.c));
+}));
+
+/* 向导 */
+let ws = 0;
+const steps = document.querySelectorAll('#m-wizard .wiz-step'), stepEls = document.querySelectorAll('#wz-steps .step');
+function wz() {
+  steps.forEach((s, i) => s.classList.toggle('on', i === ws));
+  stepEls.forEach((s, i) => { s.classList.toggle('active', i === ws); s.classList.toggle('done', i < ws); });
+  document.getElementById('wz-prev').style.visibility = ws ? 'visible' : 'hidden';
+  document.getElementById('wz-next').textContent = ws === 3 ? '开始出票' : ws === 2 ? '打印测试页' : '下一步';
+}
+document.getElementById('wz-next').onclick = () => { if (ws < 3) { ws++; wz(); } else { UI.closeModal('m-wizard'); UI.toast('打印站已就绪'); ws = 0; wz(); } };
+document.getElementById('wz-prev').onclick = () => { if (ws) { ws--; wz(); } };
+wz();
+renderQ(); renderPaper();
+</script>
+</body>
+</html>

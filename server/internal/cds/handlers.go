@@ -128,14 +128,19 @@ func (e *Engine) handleListContests(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	defer rows.Close()
-	list := make([]map[string]interface{}, 0)
+	// 先读完赛事编号再逐个构建，避免结果集未关闭时再占用连接
+	var ids []string
 	for rows.Next() {
 		var cid string
 		if rows.Scan(&cid) == nil {
-			if obj, err := e.buildContestObject(cid); err == nil {
-				list = append(list, obj)
-			}
+			ids = append(ids, cid)
+		}
+	}
+	rows.Close()
+	list := make([]map[string]interface{}, 0)
+	for _, cid := range ids {
+		if obj, err := e.buildContestObject(cid); err == nil {
+			list = append(list, obj)
 		}
 	}
 	writeJSON(w, http.StatusOK, list)
@@ -330,17 +335,44 @@ func (e *Engine) handleGroupByID(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) listOrganizations(cid string) []map[string]interface{} {
-	rows, err := e.Store.DB.Query(`SELECT id, icpc_id, name, formal_name, country, logo_url FROM organizations WHERE contest_id = ? ORDER BY id`, cid)
+	// 榜单显示名称：full 全称 / display 显示名称（默认）/ short 简称（学校与单位页设置，存于 locale_template.org_display）
+	boardName := "display"
+	var localeRaw string
+	_ = e.Store.DB.QueryRow(`SELECT COALESCE(locale_template,'{}') FROM contests WHERE id = ?`, cid).Scan(&localeRaw)
+	var doc struct {
+		OrgDisplay struct {
+			BoardName string `json:"board_name"`
+		} `json:"org_display"`
+	}
+	if json.Unmarshal([]byte(localeRaw), &doc) == nil && doc.OrgDisplay.BoardName != "" {
+		boardName = doc.OrgDisplay.BoardName
+	}
+	rows, err := e.Store.DB.Query(`SELECT id, icpc_id, name, formal_name, country, logo_url, COALESCE(display_name,''), COALESCE(short_name,''), COALESCE(name_en,''), COALESCE(short_name_en,''), COALESCE(logo_dark,''), COALESCE(brand_color,'') FROM organizations WHERE contest_id = ? ORDER BY id`, cid)
 	out := []map[string]interface{}{}
 	if err != nil {
 		return out
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, icpcID, name, fname, country, logo string
-		if rows.Scan(&id, &icpcID, &name, &fname, &country, &logo) == nil {
+		var id, icpcID, name, fname, country, logo, disp, short, nameEn, shortEn, logoDark, brand string
+		if rows.Scan(&id, &icpcID, &name, &fname, &country, &logo, &disp, &short, &nameEn, &shortEn, &logoDark, &brand) == nil {
 			if fname == "" {
 				fname = name
+			}
+			if disp == "" {
+				disp = name
+			}
+			switch boardName {
+			case "full":
+				name = fname
+			case "short":
+				if short != "" {
+					name = short
+				} else {
+					name = disp
+				}
+			default:
+				name = disp
 			}
 			if logo == "" {
 				logo = fmt.Sprintf("/api/v1/media/badge/%s/%s.svg", cid, id)
@@ -356,6 +388,16 @@ func (e *Engine) listOrganizations(cid string) []map[string]interface{} {
 			}
 			if country != "" {
 				m["country"] = country
+			}
+			// 扩展字段：大屏中英文与滚榜光效使用
+			m["short_name"] = short
+			m["name_en"] = nameEn
+			m["short_name_en"] = shortEn
+			if logoDark != "" {
+				m["logo_dark"] = logoDark
+			}
+			if brand != "" {
+				m["brand_color"] = brand
 			}
 			out = append(out, m)
 		}
@@ -518,7 +560,7 @@ func (e *Engine) handleJudgementByID(w http.ResponseWriter, r *http.Request) {
 
 func (e *Engine) handleClarifications(w http.ResponseWriter, r *http.Request) {
 	cid := r.PathValue("cid")
-	rows, err := e.Store.DB.Query(`SELECT id, title, content, created_at FROM broadcasts WHERE contest_id = ? ORDER BY created_at ASC`, cid)
+	rows, err := e.Store.DB.Query(`SELECT id, title, content, created_at FROM broadcasts WHERE contest_id = ? AND COALESCE(room_id,'') = '' AND COALESCE(target_rooms,'[]') IN ('[]','') AND COALESCE(target_teams,'[]') IN ('[]','') ORDER BY created_at ASC`, cid)
 	out := []map[string]interface{}{}
 	if err == nil {
 		defer rows.Close()

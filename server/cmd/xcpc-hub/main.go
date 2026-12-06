@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -30,6 +32,15 @@ func main() {
 	}
 	defer store.Close()
 	log.Printf("[XCPC-Hub] Storage ready: driver=%s target=%s", store.Driver, storage.SanitizeDSN(store.Driver, store.RawDSN))
+	if store.AdminCreatedOnBoot {
+		log.Printf("[XCPC-Hub] ================= 初始化管理员凭证 (首次启动) =================")
+		log.Printf("[XCPC-Hub]   管理员账号: %s", cfg.DefaultAdminUser)
+		log.Printf("[XCPC-Hub]   管理员密码: %s  (可通过 XCPC_ADMIN_PASS 环境变量自定义)", cfg.DefaultAdminPass)
+		log.Printf("[XCPC-Hub]   API Token : %s", store.AdminToken())
+		log.Printf("[XCPC-Hub] ==============================================================")
+	} else {
+		log.Printf("[XCPC-Hub] Admin account ready: user=%s (使用数据库中已保存密码) | API Token=%s", cfg.DefaultAdminUser, store.AdminToken())
+	}
 
 	srv, err := api.NewServer(cfg, store)
 	if err != nil {
@@ -40,6 +51,13 @@ func main() {
 	}
 	defer srv.NTP.Stop()
 
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	defer bgCancel()
+	srv.StartAutoLifecycleLoop(bgCtx)
+	srv.StartRecordingCloser(bgCtx)
+	startPoolWatchdog(bgCtx, store.DB, cfg.DataDir)
+	go srv.AutoPublishBuiltinPackages() // 首次发布随包考试端要计算约 200MB 文件的哈希，放后台避免拖慢启动
+
 	mux := http.NewServeMux()
 	srv.RegisterAllRoutes(mux)
 
@@ -47,6 +65,15 @@ func main() {
 	fileSrv := http.FileServer(http.FS(webSub))
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		// Unknown API / stream paths and non-GET requests must not fall back to the SPA:
+		// returning index.html with 200 would hide wrong or removed endpoints from clients.
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/stream/") ||
+			strings.HasPrefix(r.URL.Path, "/presentation/") || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"接口不存在"}`))
+			return
+		}
 		p := strings.TrimPrefix(r.URL.Path, "/")
 		if p == "" {
 			p = "index.html"
@@ -56,7 +83,7 @@ func main() {
 			fileSrv.ServeHTTP(w, r)
 			return
 		}
-		// The Vue router handles direct requests to application routes such as /portal.
+		// The Vue router handles direct requests to application routes such as /console.
 		r2 := *r
 		u2 := *r.URL
 		u2.Path = "/"
@@ -74,7 +101,35 @@ func main() {
 	}
 	origin := "http://" + net.JoinHostPort(host, port)
 	log.Printf("[XCPC-Hub] Web: %s/ | API: %s/api/docs | Listening on %s", origin, origin, listener.Addr())
-	if err := http.Serve(listener, srv.WithCORS(mux)); err != nil {
+	accessAll := strings.EqualFold(os.Getenv("XCPC_ACCESS_LOG"), "all")
+	log.Printf("[XCPC-Hub] 访问日志：记录失败请求、慢请求与设备连接%s；本机地址：%s", map[bool]string{true: "（全部请求）", false: ""}[accessAll], strings.Join(localIPv4s(), "、"))
+	httpSrv := &http.Server{
+		Handler:           api.WithAccessLog(srv.WithCORS(mux), accessAll),
+		ReadHeaderTimeout: 15 * time.Second,
+		ErrorLog:          log.New(os.Stderr, "[HTTP] ", log.LstdFlags),
+	}
+	if err := httpSrv.Serve(listener); err != nil {
 		log.Fatalf("[XCPC-Hub] HTTP server error: %v", err)
 	}
+}
+
+// localIPv4s 列出本机局域网地址，方便核对客户端填写的服务器地址。
+func localIPv4s() []string {
+	var out []string
+	ifaces, _ := net.Interfaces()
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, a := range addrs {
+			if ipn, ok := a.(*net.IPNet); ok && ipn.IP.To4() != nil {
+				out = append(out, ipn.IP.String())
+			}
+		}
+	}
+	if len(out) == 0 {
+		out = []string{"（未检测到）"}
+	}
+	return out
 }

@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>求助工单 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
+  .lane { background: var(--gray-100); border-radius: var(--radius-lg); padding: 12px; min-height: 560px; }
+  .lane-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 12px; font-weight: 600; }
+  .lane-head .n { font-family: var(--font-num); font-weight: 500; color: var(--text-3); margin-left: 6px; }
+  .tk { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; cursor: pointer; transition: box-shadow .15s, transform .15s; position: relative; }
+  .tk:hover { box-shadow: var(--shadow-md); transform: translateY(-1px); }
+  .tk.late-warn { border-left: 3px solid var(--warn); }
+  .tk.late-danger { border-left: 3px solid var(--danger); }
+  .tk-top { display: flex; align-items: center; gap: 8px; }
+  .tk-seat { font-family: var(--font-num); font-weight: 600; font-size: 15px; }
+  .cat { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; flex: none; }
+  .cat-dev { background: var(--danger-bg); color: var(--danger); }
+  .cat-per { background: var(--info-bg); color: var(--brand-600); }
+  .cat-away { background: var(--warn-bg); color: #b54708; }
+  .cat-other { background: var(--gray-100); color: var(--text-2); }
+  .tk-msg { margin: 8px 0 10px; font-size: 13.5px; color: var(--text-1); }
+  .tk-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-3); }
+  .wait { font-family: var(--font-num); }
+  .wait.w { color: #b54708; font-weight: 600; }
+  .wait.d { color: var(--danger); font-weight: 600; }
+  .tk-actions { display: flex; gap: 6px; margin-top: 10px; }
+  .avatar-sm { width: 22px; height: 22px; font-size: 11px; }
+  .chat { display: flex; flex-direction: column; gap: 10px; }
+  .bubble { max-width: 80%; padding: 8px 12px; border-radius: 12px; font-size: 13.5px; }
+  .bubble.them { background: var(--gray-100); align-self: flex-start; border-top-left-radius: 4px; }
+  .bubble.me { background: var(--brand-500); color: #fff; align-self: flex-end; border-top-right-radius: 4px; }
+  .bubble small { display: block; font-size: 11px; opacity: .7; margin-top: 2px; }
+  .video-entry { border-radius: 10px; background: #0b1220; aspect-ratio: 16/9; position: relative; overflow: hidden; display: grid; place-items: center; color: #e4e7ec; cursor: pointer; }
+  .video-entry .play { width: 48px; height: 48px; border-radius: 50%; background: rgba(255,255,255,.15); display: grid; place-items: center; }
+  .video-entry .lab { position: absolute; left: 10px; top: 8px; font-size: 12px; }
+</style>
+</head>
+<body>
+<main id="main"><div class="page page-wide">
+
+  <div class="page-header">
+    <div>
+      <div class="crumbs">赛中运行 <i data-icon="chevronRight" class="icon-sm"></i> 求助工单</div>
+      <h1>求助工单</h1>
+    </div>
+    <div class="actions">
+      <span class="muted" style="font-size:13px">平均响应 <b class="num" style="color:var(--text-1)">1 分 42 秒</b> · 今日 37 单</span>
+      <button class="btn"><i data-icon="plus"></i>代为登记</button>
+    </div>
+  </div>
+
+  <div class="row mb-16" style="gap:8px">
+    <span class="filter-chip applied">机房：302、303 <i data-icon="x" class="icon-sm"></i></span>
+    <span class="filter-chip">类别 <i data-icon="chevronDown" class="icon-sm"></i></span>
+    <label class="check" style="margin-left:8px"><span class="switch" id="mine"></span>只看我的</label>
+    <div class="grow"></div>
+    <label class="check muted" style="font-size:13px"><span class="switch on"></span>新工单提示音</label>
+  </div>
+
+  <div class="board">
+    <div class="lane">
+      <div class="lane-head"><span>待接单<span class="n">3</span></span></div>
+      <div class="tk late-danger" onclick="openTk()">
+        <div class="tk-top"><span class="cat cat-dev"><i data-icon="monitor" class="icon-sm"></i></span><span class="tk-seat">303-004</span><span class="muted" style="font-size:12px">设备故障</span><span class="grow"></span><span class="wait d">9:12</span></div>
+        <div class="tk-msg">键盘失灵，部分按键无反应，已重启无效</div>
+        <div class="tk-meta">二分查找人生 · 浙江理工大学</div>
+        <div class="tk-actions"><button class="btn btn-primary btn-sm" onclick="event.stopPropagation();UI.toast('已接单 303-004')">接单</button><button class="btn btn-sm" onclick="event.stopPropagation();UI.openModal('assign')">转派</button></div>
+      </div>
+      <div class="tk late-warn" onclick="openTk()">
+        <div class="tk-top"><span class="cat cat-away"><i data-icon="logout" class="icon-sm"></i></span><span class="tk-seat">302-022</span><span class="muted" style="font-size:12px">离座登记</span><span class="grow"></span><span class="wait w">4:05</span></div>
+        <div class="tk-msg">队员申请去洗手间</div>
+        <div class="tk-meta">动态规划大师 · 宁波大学</div>
+        <div class="tk-actions"><button class="btn btn-primary btn-sm" onclick="event.stopPropagation()">接单</button><button class="btn btn-sm" onclick="event.stopPropagation();UI.openModal('assign')">转派</button></div>
+      </div>
+      <div class="tk" onclick="openTk()">
+        <div class="tk-top"><span class="cat cat-per"><i data-icon="mouse" class="icon-sm"></i></span><span class="tk-seat">302-031</span><span class="muted" style="font-size:12px">外设更换</span><span class="grow"></span><span class="wait">0:48</span></div>
+        <div class="tk-msg">鼠标滚轮失灵</div>
+        <div class="tk-meta">Hello World · 浙江师范大学</div>
+        <div class="tk-actions"><button class="btn btn-primary btn-sm" onclick="event.stopPropagation()">接单</button><button class="btn btn-sm" onclick="event.stopPropagation();UI.openModal('assign')">转派</button></div>
+      </div>
+    </div>
+
+    <div class="lane">
+      <div class="lane-head"><span>处理中<span class="n">2</span></span></div>
+      <div class="tk" onclick="openTk()">
+        <div class="tk-top"><span class="cat cat-dev"><i data-icon="monitor" class="icon-sm"></i></span><span class="tk-seat">302-017</span><span class="muted" style="font-size:12px">设备故障</span><span class="grow"></span><span class="wait">2:31</span></div>
+        <div class="tk-msg">IDE 卡死无法保存</div>
+        <div class="tk-meta"><span class="avatar avatar-sm">林</span>林知远 处理中 · 1 分钟</div>
+        <div class="tk-actions"><button class="btn btn-sm" onclick="event.stopPropagation();UI.openModal('done')"><i data-icon="check" class="icon-sm"></i>完成</button><button class="btn btn-text btn-sm" onclick="event.stopPropagation();UI.openModal('assign')">转派</button></div>
+      </div>
+      <div class="tk" onclick="openTk()">
+        <div class="tk-top"><span class="cat cat-other"><i data-icon="message" class="icon-sm"></i></span><span class="tk-seat">303-040</span><span class="muted" style="font-size:12px">其他</span><span class="grow"></span><span class="wait">1:10</span></div>
+        <div class="tk-msg">询问代码打印取件位置</div>
+        <div class="tk-meta"><span class="avatar avatar-sm" style="background:var(--ok-bg);color:#067647">周</span>周敏 处理中</div>
+        <div class="tk-actions"><button class="btn btn-sm" onclick="event.stopPropagation();UI.openModal('done')"><i data-icon="check" class="icon-sm"></i>完成</button><button class="btn btn-text btn-sm" onclick="event.stopPropagation();UI.openModal('assign')">转派</button></div>
+      </div>
+    </div>
+
+    <div class="lane">
+      <div class="lane-head"><span>已完成<span class="n">32</span></span><button class="btn btn-text btn-sm">查看全部</button></div>
+      <div class="tk" style="opacity:.85">
+        <div class="tk-top"><span class="cat cat-dev"><i data-icon="monitor" class="icon-sm"></i></span><span class="tk-seat">302-008</span><span class="muted" style="font-size:12px">设备故障</span><span class="grow"></span><span class="status ok" style="font-size:12px">10:32</span></div>
+        <div class="tk-msg">死机 → 已换到备用机 302-041，比赛时间补偿 3 分钟</div>
+        <div class="tk-meta"><span class="avatar avatar-sm">林</span>林知远 · 用时 3 分 10 秒</div>
+      </div>
+      <div class="tk" style="opacity:.85">
+        <div class="tk-top"><span class="cat cat-per"><i data-icon="mouse" class="icon-sm"></i></span><span class="tk-seat">303-012</span><span class="muted" style="font-size:12px">外设更换</span><span class="grow"></span><span class="status ok" style="font-size:12px">10:18</span></div>
+        <div class="tk-msg">已更换键盘</div>
+        <div class="tk-meta"><span class="avatar avatar-sm" style="background:var(--ok-bg);color:#067647">周</span>周敏 · 用时 1 分 05 秒</div>
+      </div>
+      <div class="tk" style="opacity:.85">
+        <div class="tk-top"><span class="cat cat-away"><i data-icon="logout" class="icon-sm"></i></span><span class="tk-seat">302-002</span><span class="muted" style="font-size:12px">离座登记</span><span class="grow"></span><span class="status ok" style="font-size:12px">10:05</span></div>
+        <div class="tk-msg">离座 4 分钟，已陪同返回</div>
+        <div class="tk-meta"><span class="avatar avatar-sm" style="background:var(--ok-bg);color:#067647">周</span>周敏</div>
+      </div>
+    </div>
+  </div>
+
+</div></main>
+
+<!-- 详情抽屉 -->
+<div class="drawer-mask" id="tk-drawer" onclick="if(event.target===this)UI.toggleDrawer('tk-drawer')">
+  <div class="drawer">
+    <div class="card-header">
+      <div><h3 class="row"><span class="tk-seat" style="font-size:17px">303-004</span><span class="tag tag-danger">等待 9:12</span></h3><div class="muted" style="font-size:13px;margin-top:2px">设备故障 · 二分查找人生 · 浙江理工大学</div></div>
+      <button class="icon-btn" onclick="UI.toggleDrawer('tk-drawer')"><i data-icon="x"></i></button>
+    </div>
+    <div style="overflow-y:auto;flex:1;padding:16px 20px" class="col gap-16">
+      <div class="video-entry" onclick="location.href='console-team.html'">
+        <span class="lab"><span class="tag tag-info">实时画面</span></span>
+        <span class="play"><i data-icon="play"></i></span>
+      </div>
+      <div class="row" style="gap:8px">
+        <a class="btn btn-sm grow" href="console-team.html"><i data-icon="users" class="icon-sm"></i>队伍档案</a>
+        <button class="btn btn-sm grow"><i data-icon="swap" class="icon-sm"></i>换座</button>
+        <button class="btn btn-sm grow"><i data-icon="timer" class="icon-sm"></i>补偿时间</button>
+      </div>
+      <div>
+        <div class="section-title" style="font-size:14px">与选手沟通</div>
+        <div class="chat">
+          <div class="bubble them">键盘失灵，部分按键无反应，已重启无效<small>10:32 · 选手</small></div>
+          <div class="bubble me">收到，工作人员马上过来，请先不要关闭编辑器<small>10:33 · 自动回复</small></div>
+        </div>
+        <div class="row mt-12"><input class="input" placeholder="发送消息到考试端"><button class="btn btn-primary"><i data-icon="send"></i></button></div>
+        <div class="row mt-8 wrap" style="gap:6px">
+          <span class="filter-chip" style="height:26px">马上到</span><span class="filter-chip" style="height:26px">请稍等</span><span class="filter-chip" style="height:26px">已为你登记</span>
+        </div>
+      </div>
+      <div>
+        <div class="section-title" style="font-size:14px">处理记录</div>
+        <div class="timeline">
+          <div class="tl-item warn"><div class="tl-time">10:32:04</div><div class="tl-title">选手发起求助</div></div>
+          <div class="tl-item info"><div class="tl-time">10:33:00</div><div class="tl-title">已推送给 303 机房监考员</div><div class="tl-meta">周敏、陈立</div></div>
+          <div class="tl-item danger"><div class="tl-time">10:40:00</div><div class="tl-title">超过 8 分钟未接单，已升级通知技术支持</div></div>
+        </div>
+      </div>
+    </div>
+    <div class="card-footer" style="justify-content:space-between">
+      <button class="btn" onclick="UI.openModal('assign')">转派</button>
+      <button class="btn btn-primary" onclick="UI.toggleDrawer('tk-drawer');UI.toast('已接单 303-004')">接单</button>
+    </div>
+  </div>
+</div>
+
+<div class="mask" id="assign" onclick="if(event.target===this)UI.closeModal('assign')">
+  <div class="modal modal-sm">
+    <div class="modal-head"><div><h3>转派工单</h3><p>303-004 · 设备故障</p></div></div>
+    <div class="modal-body col gap-12">
+      <div class="option-card active"><span class="avatar">周</span><div class="grow"><div class="title">周敏</div><div class="desc">监考员 · 303 机房 · 处理中 1 单</div></div></div>
+      <div class="option-card"><span class="avatar">陈</span><div class="grow"><div class="title">陈立</div><div class="desc">监考员 · 303 机房 · 空闲</div></div></div>
+      <div class="option-card"><span class="avatar">赵</span><div class="grow"><div class="title">赵强</div><div class="desc">技术支持 · 全部机房 · 空闲</div></div></div>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('assign')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('assign');UI.toast('已转派给 周敏')">转派</button></div></div>
+  </div>
+</div>
+
+<div class="mask" id="done" onclick="if(event.target===this)UI.closeModal('done')">
+  <div class="modal">
+    <div class="modal-head"><div><h3>完成工单</h3><p>302-017 · IDE 卡死无法保存</p></div></div>
+    <div class="modal-body form">
+      <div class="field"><label>处理结果</label>
+        <div class="row wrap" style="gap:8px"><span class="filter-chip applied">已修复</span><span class="filter-chip">已更换设备</span><span class="filter-chip">已换座</span><span class="filter-chip">无需处理</span></div>
+      </div>
+      <div class="field"><label>说明</label><textarea class="textarea" placeholder="简要记录处理过程，会进入队伍档案"></textarea></div>
+      <div class="field"><label>补偿比赛时间</label><div class="segmented"><button class="active">不补偿</button><button>3 分钟</button><button>5 分钟</button><button>自定义</button></div><span class="hint">补偿需要赛事主管确认后生效。</span></div>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('done')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('done');UI.toast('工单已完成')">完成</button></div></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>原型说明 · 求助工单</b>看板按状态分列；等待超 3 分钟橙色、超 8 分钟红色并自动升级；完成时选择结果，可申请时间补偿。双击收起。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'tickets', wide: true }); UI.init();
+function openTk() { UI.toggleDrawer('tk-drawer'); }
+document.querySelectorAll('#done .filter-chip').forEach(c => c.onclick = () => { document.querySelectorAll('#done .filter-chip').forEach(x => x.classList.remove('applied')); c.classList.add('applied'); });
+document.querySelectorAll('#assign .option-card').forEach(c => c.onclick = () => { document.querySelectorAll('#assign .option-card').forEach(x => x.classList.remove('active')); c.classList.add('active'); });
+</script>
+</body>
+</html>

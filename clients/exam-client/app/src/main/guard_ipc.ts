@@ -5,6 +5,7 @@ export interface GuardStatus {
   connected: boolean
   stage: string
   enforced: boolean
+  apply_failed: boolean
   learning: boolean
   policy_version: number
   backend: string
@@ -26,6 +27,7 @@ export class GuardIPCClient {
     connected: false,
     stage: 'PRE_LOCKED',
     enforced: false,
+    apply_failed: false,
     learning: false,
     policy_version: 0,
     backend: 'unavailable',
@@ -35,10 +37,11 @@ export class GuardIPCClient {
     tamper_heals: 0
   }
 
-  constructor(addr = process.env.XCPC_GUARD_IPC_ADDR || '127.0.0.1:19528') {
+  constructor(addr = process.env.XCPC_GUARD_IPC_ADDR || '127.0.0.1:19528', private readonly enabled = true) {
     const [h, p] = addr.split(':')
+    const port = Number(p)
     this.host = h || '127.0.0.1'
-    this.port = Number(p) || 19528
+    this.port = Number.isInteger(port) && port > 0 && port <= 65535 ? port : 19528
   }
 
   public getStatus(): GuardStatus {
@@ -46,6 +49,7 @@ export class GuardIPCClient {
   }
 
   public sendCommand(line: string, timeoutMs = 2000): Promise<any | null> {
+    if (!this.enabled) return Promise.resolve(null)
     return new Promise((resolve) => {
       const sock = net.createConnection({ host: this.host, port: this.port })
       let buf = ''
@@ -53,6 +57,12 @@ export class GuardIPCClient {
       const finish = (val: any | null) => {
         if (settled) return
         settled = true
+        if (val === null) {
+          this.lastStatus.connected = false
+          this.lastStatus.enforced = false
+          this.lastStatus.apply_failed = false
+          this.lastStatus.backend = 'unavailable'
+        }
         sock.destroy()
         resolve(val)
       }
@@ -73,6 +83,7 @@ export class GuardIPCClient {
                 connected: true,
                 stage: parsed.stage || this.lastStatus.stage,
                 enforced: Boolean(parsed.enforced),
+                apply_failed: parsed.apply_failed === true,
                 learning: Boolean(parsed.learning),
                 policy_version: Number(parsed.policy_version || 0),
                 backend: parsed.backend || 'none',
@@ -90,14 +101,9 @@ export class GuardIPCClient {
           }
         }
       })
-      sock.on('timeout', () => {
-        this.lastStatus.connected = false
-        finish(null)
-      })
-      sock.on('error', () => {
-        this.lastStatus.connected = false
-        finish(null)
-      })
+      sock.on('timeout', () => finish(null))
+      sock.on('error', () => finish(null))
+      sock.on('close', () => finish(null))
     })
   }
 
@@ -107,12 +113,6 @@ export class GuardIPCClient {
       await this.sendCommand(`HUB:${u.hostname}`)
     } catch {
       await this.sendCommand(`HUB:${serverBase}`)
-    }
-  }
-
-  public async syncHlsPort(port: number): Promise<void> {
-    if (port > 0) {
-      await this.sendCommand(`HLS_PORT:${port}`)
     }
   }
 

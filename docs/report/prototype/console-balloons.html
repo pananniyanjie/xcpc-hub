@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>气球派送 - XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .station { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .station .top { display: flex; justify-content: space-between; align-items: center; }
+  .station .paper { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-3); }
+  .station .paper .progress { flex: 1; }
+  .station.paused { background: var(--warn-bg); border-color: var(--warn-border); }
+  .color-strip { display: flex; gap: 10px; flex-wrap: wrap; }
+  .color-cell { display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 6px; border: 1px solid var(--border); border-radius: 22px; background: #fff; }
+  .color-cell .num { font-size: 16px; font-weight: 600; }
+  .color-cell small { color: var(--text-3); font-size: 12px; }
+  .fb { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border-radius: 4px; background: var(--gray-900); color: #fde68a; font-size: 11px; font-weight: 600; }
+  .overdue { color: var(--danger); font-weight: 500; }
+  .tpl-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; flex: 1; min-height: 0; }
+  .tpl-form { overflow-y: auto; padding: 20px 24px; border-right: 1px solid var(--border); }
+  .tpl-preview { background: var(--gray-100); display: flex; flex-direction: column; align-items: center; padding: 24px 16px; overflow-y: auto; }
+  .ticket { background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.12); padding: 14px 12px 18px; font-family: var(--font-mono); color: #111; position: relative; transition: width .2s; }
+  .ticket::after { content: ""; position: absolute; left: 0; right: 0; bottom: -6px; height: 6px; background: linear-gradient(-45deg, transparent 4px, #fff 0) 0 0/8px 6px, linear-gradient(45deg, transparent 4px, #fff 0) 0 0/8px 6px; }
+  .ticket .center { text-align: center; }
+  .ticket .h { font-family: var(--font-sans); font-weight: 700; font-size: 15px; }
+  .ticket .sub { font-size: 11px; color: #444; }
+  .ticket .dash { border-top: 1px dashed #999; margin: 8px 0; }
+  .ticket .seat { font-family: var(--font-num); font-weight: 700; text-align: center; line-height: 1.1; }
+  .ticket .prob { display: flex; justify-content: center; align-items: center; gap: 8px; font-family: var(--font-sans); font-weight: 600; }
+  .ticket .inv { background: #111; color: #fff; text-align: center; font-weight: 700; padding: 2px 0; font-family: var(--font-sans); font-size: 12px; margin: 6px 0; }
+  .ticket .qr { width: 72px; height: 72px; margin: 6px auto; background: repeating-conic-gradient(#111 0 25%, #fff 0 50%) 0 0/9px 9px; }
+  .ticket .bar { height: 32px; margin: 6px 8px 0; background: repeating-linear-gradient(90deg, #111 0 2px, #fff 2px 3px, #111 3px 4px, #fff 4px 7px); }
+  .ticket .row-t { display: flex; justify-content: space-between; font-size: 11px; }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+  <div class="page-header">
+    <div><div class="crumbs">赛中运行</div><h1>气球派送</h1></div>
+    <div class="actions">
+      <button class="btn" onclick="UI.toggleDrawer('settings-drawer')"><i data-icon="settings"></i>派送设置</button>
+      <button class="btn" onclick="UI.toggleDrawer('tpl-drawer')"><i data-icon="fileText"></i>小票模板</button>
+      <button class="btn"><i data-icon="download"></i>导出</button>
+    </div>
+  </div>
+
+  <div class="grid grid-4 mb-16">
+    <div class="card stat"><div class="label">待打印</div><div class="value">3</div><div class="foot">303 打印站暂停中，积压 3 张</div></div>
+    <div class="card stat"><div class="label">待派送</div><div class="value">14</div><div class="foot">已领取 9 · 未领取 5</div></div>
+    <div class="card stat"><div class="label">平均送达时长</div><div class="value">4<small>分</small>12<small>秒</small></div><div class="foot">近 30 分钟 · 较上一时段 <span style="color:var(--ok)">快 38 秒</span></div></div>
+    <div class="card stat"><div class="label"><span class="status danger"></span>超过 10 分钟未送达</div><div class="value" style="color:var(--danger)">2</div><div class="foot"><a href="#">只看超时</a></div></div>
+  </div>
+
+  <div class="grid grid-main-side mb-16">
+    <div class="card">
+      <div class="card-header"><h3>待派送气球</h3><span class="muted" style="font-size:13px">按题目汇总，便于分球</span></div>
+      <div class="card-body"><div class="color-strip" id="colors"></div></div>
+    </div>
+    <div class="card">
+      <div class="card-header"><h3>打印站</h3><span class="muted" style="font-size:13px">4 / 4 在线</span></div>
+      <div class="grid grid-2" style="gap:10px;padding:12px">
+        <div class="card station"><div class="top"><b>302 机房</b><span class="status ok">打印中</span></div><div class="paper">纸量<div class="progress ok"><i style="width:72%"></i></div>72%</div><button class="btn btn-sm" onclick="UI.openModal('pause-modal')"><i data-icon="pause"></i>暂停</button></div>
+        <div class="card station paused"><div class="top"><b>303 机房</b><span class="status warn">已暂停</span></div><div class="paper">纸量<div class="progress warn"><i style="width:4%"></i></div>换纸中</div><button class="btn btn-sm btn-primary" onclick="UI.toast('已恢复，按通过顺序补打 3 张')"><i data-icon="play"></i>恢复并补打 3 张</button></div>
+        <div class="card station"><div class="top"><b>304 机房</b><span class="status ok">打印中</span></div><div class="paper">纸量<div class="progress ok"><i style="width:55%"></i></div>55%</div><button class="btn btn-sm" onclick="UI.openModal('pause-modal')"><i data-icon="pause"></i>暂停</button></div>
+        <div class="card station"><div class="top"><b>305 机房</b><span class="status ok">空闲</span></div><div class="paper">纸量<div class="progress ok"><i style="width:90%"></i></div>90%</div><button class="btn btn-sm" onclick="UI.openModal('pause-modal')"><i data-icon="pause"></i>暂停</button></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="tabs">
+      <div class="tab active">待派送 <span class="count">14</span></div>
+      <div class="tab">待打印 <span class="count">3</span></div>
+      <div class="tab">已送达 <span class="count">412</span></div>
+    </div>
+    <div class="toolbar">
+      <div class="input-icon" style="width:240px"><i data-icon="search"></i><input class="input" placeholder="搜索机位、队名"></div>
+      <div class="filters">
+        <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>机房</span>
+        <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>题目</span>
+        <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>领取人</span>
+      </div>
+      <div class="grow"></div>
+      <span class="muted" style="font-size:13px">按等待时长排序</span>
+    </div>
+    <table class="table">
+      <thead><tr><th>题目</th><th>机位</th><th>队伍</th><th>状态</th><th>领取人</th><th>等待</th><th></th></tr></thead>
+      <tbody id="task-body"></tbody>
+    </table>
+  </div>
+</div></main>
+
+<!-- 暂停确认 -->
+<div class="mask" id="pause-modal">
+  <div class="modal modal-sm">
+    <div class="modal-head"><div><h3>暂停 302 机房打印站？</h3></div></div>
+    <div class="modal-body"><p style="margin:0;color:var(--text-2)">暂停期间新的气球小票会排队等待，不会丢失。恢复后按题目通过的先后顺序补打。</p></div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('pause-modal')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('pause-modal');UI.toast('302 打印站已暂停')">暂停打印</button></div></div>
+  </div>
+</div>
+
+<!-- 改派 -->
+<div class="mask" id="reassign-modal">
+  <div class="modal modal-sm">
+    <div class="modal-head"><div><h3>改派任务</h3><p>302-017 · 题目 C · 星辰大海</p></div></div>
+    <div class="modal-body"><div class="field"><label>派送人</label>
+      <select class="select"><option>vol-03 · 302 机房 · 手上 1 个任务</option><option>vol-05 · 302 机房 · 空闲</option><option>vol-08 · 303 机房 · 手上 2 个任务</option></select>
+      <span class="hint">对方手机会收到新任务提醒</span></div></div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('reassign-modal')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('reassign-modal');UI.toast('已改派给 vol-05')">改派</button></div></div>
+  </div>
+</div>
+
+<!-- 派送设置 -->
+<div class="drawer-mask" id="settings-drawer" onclick="if(event.target===this)UI.toggleDrawer('settings-drawer')">
+  <div class="drawer">
+    <div class="card-header"><h3>派送设置</h3><button class="icon-btn" onclick="UI.toggleDrawer('settings-drawer')"><i data-icon="x"></i></button></div>
+    <div style="padding:20px;overflow-y:auto;flex:1" class="form">
+      <div class="field"><label>签收方式</label>
+        <div class="col" data-option-group>
+          <div class="option-card active"><span class="radio"></span><div><div class="title">扫码签收</div><div class="desc">志愿者送到后扫描小票二维码完成。可统计送达时长，推荐使用。</div></div></div>
+          <div class="option-card"><span class="radio"></span><div><div class="title">打印即完成</div><div class="desc">小票打印后自动视为送达。适合人手不足的校赛。</div></div></div>
+        </div></div>
+      <div class="field"><label>超时提醒</label>
+        <div class="row"><div class="input-group" style="width:140px"><input class="input num" value="10"><span class="addon">分钟</span></div><span class="muted" style="font-size:13px">超过后在列表中标红，并提醒气球协调员</span></div></div>
+      <div class="row-between"><div><div>一血单独提醒</div><div class="muted" style="font-size:12px">每题首个通过的队伍，小票加印“一血”标记</div></div><span class="switch on"></span></div>
+      <div class="row-between"><div><div>自动分配给机房志愿者</div><div class="muted" style="font-size:12px">关闭后志愿者需在手机上自行领取</div></div><span class="switch"></span></div>
+    </div>
+    <div class="card-footer"><button class="btn" onclick="UI.toggleDrawer('settings-drawer')">取消</button><button class="btn btn-primary" onclick="UI.toggleDrawer('settings-drawer');UI.toast('派送设置已保存')">保存</button></div>
+  </div>
+</div>
+
+<!-- 小票模板 -->
+<div class="drawer-mask" id="tpl-drawer" onclick="if(event.target===this)UI.toggleDrawer('tpl-drawer')">
+  <div class="drawer" style="width:860px">
+    <div class="card-header"><h3>小票模板</h3><button class="icon-btn" onclick="UI.toggleDrawer('tpl-drawer')"><i data-icon="x"></i></button></div>
+    <div class="tpl-layout">
+      <div class="tpl-form form">
+        <div class="field"><label>纸宽</label><div class="segmented" id="paper-seg"><button class="active" data-w="58">58 mm</button><button data-w="80">80 mm</button></div></div>
+        <div class="field"><label>标题</label><input class="input" id="t-title" value="气球派送单" oninput="ticket()"></div>
+        <div class="field"><label>副标题</label><input class="input" id="t-sub" value="请核对机位后送达" oninput="ticket()"></div>
+        <div class="field"><label>机位号字号</label><div class="segmented" id="size-seg"><button data-s="1">标准</button><button class="active" data-s="2">大</button><button data-s="3">特大</button></div></div>
+        <div class="field"><label>打印内容</label>
+          <div class="col">
+            <label class="check"><input type="checkbox" id="c-team" checked onchange="ticket()">学校与队名</label>
+            <label class="check"><input type="checkbox" id="c-fb" checked onchange="ticket()">一血标记</label>
+            <label class="check"><input type="checkbox" id="c-qr" checked onchange="ticket()">签收二维码</label>
+            <label class="check"><input type="checkbox" id="c-bar" onchange="ticket()">条形码</label>
+          </div></div>
+        <div class="field"><label>底部提示</label><input class="input" id="t-foot" value="送达后请扫码签收" oninput="ticket()"></div>
+      </div>
+      <div class="tpl-preview">
+        <div class="muted mb-16" style="font-size:12px">预览 · 一血样例</div>
+        <div class="ticket" id="ticket"></div>
+        <button class="btn btn-sm mt-24"><i data-icon="printer"></i>打印测试页</button>
+      </div>
+    </div>
+    <div class="card-footer"><span class="muted grow" style="font-size:12px">保存后所有打印站立即使用新模板</span><button class="btn" onclick="UI.toggleDrawer('tpl-drawer')">取消</button><button class="btn btn-primary" onclick="UI.toggleDrawer('tpl-drawer');UI.toast('小票模板已保存')">保存</button></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>原型说明 · 气球派送</b>原后台的签收模式和启停开关移入“派送设置”，模板编辑移入抽屉并实时预览。页面主体只回答“有没有积压、哪里卡住”。打印站暂停需确认，恢复时提示补打数量。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'balloons' });
+
+const P = { A:['#F04438','红'], B:['#F79009','橙'], C:['#FACC15','黄'], D:['#12B76A','绿'], E:['#3370FF','蓝'], F:['#7A5AF8','紫'], G:['#EE46BC','粉'], H:['#FFFFFF','白'], I:['#101828','黑'] };
+const counts = { A:1, B:3, C:4, D:2, E:1, F:2, H:1 };
+document.getElementById('colors').innerHTML = Object.entries(counts).map(([k,v]) =>
+  `<div class="color-cell"><span class="balloon" style="background:${P[k][0]}">${k}</span><div><div class="num">${v}</div></div><small>${P[k][1]}</small></div>`).join('');
+
+const tasks = [
+  ['C','302-017','星辰大海','浙江工业大学','claimed','vol-03',13,false],
+  ['B','303-018','贪心不足','宁波大学','claimed','vol-08',11,false],
+  ['F','304-011','线段树之歌','浙江大学','claimed','vol-05',8,true],
+  ['C','302-009','AC 自动机','杭州电子科技大学','claimed','vol-03',6,false],
+  ['D','303-004','二分查找人生','浙江理工大学','printed','',5,false],
+  ['B','302-022','动态规划大师','浙江工业大学','printed','',4,false],
+  ['A','305-031','图论小队','温州大学','claimed','vol-11',3,true],
+  ['H','304-002','莫队算法','浙江大学','printed','',2,false],
+  ['E','302-030','位运算达人','宁波大学','claimed','vol-03',1,false],
+];
+document.getElementById('task-body').innerHTML = tasks.map(([p,seat,t,s,st,who,w,fb]) => `<tr>
+  <td><div class="row"><span class="balloon" style="background:${P[p][0]}">${p}</span>${fb ? '<span class="fb">一血</span>' : ''}</div></td>
+  <td class="num primary-text">${seat}</td>
+  <td><div class="primary-text">${t}</div><div class="secondary-text">${s}</div></td>
+  <td>${st === 'claimed' ? '<span class="status info">派送中</span>' : '<span class="status warn">待领取</span>'}</td>
+  <td style="font-size:13px">${who || '<span class="subtle">—</span>'}</td>
+  <td class="num ${w >= 10 ? 'overdue' : ''}">${w} 分钟</td>
+  <td class="cell-actions"><button class="btn btn-text btn-sm" onclick="UI.openModal('reassign-modal')">改派</button><button class="btn btn-text btn-sm" onclick="UI.toast('已发送重打，302 打印站')">重打</button><button class="btn btn-sm" onclick="this.closest('tr').remove();UI.toast('已标记送达','ok',true)">标记送达</button></td></tr>`).join('');
+
+let W = 58, S = 2;
+function ticket() {
+  const g = id => document.getElementById(id);
+  const t = g('ticket');
+  t.style.width = (W === 58 ? 220 : 300) + 'px';
+  const fs = { 1: 26, 2: 38, 3: 52 }[S] * (W === 80 ? 1.15 : 1);
+  t.innerHTML = `
+    <div class="center h">${g('t-title').value}</div>
+    <div class="center sub">${g('t-sub').value}</div>
+    <div class="dash"></div>
+    ${g('c-fb').checked ? '<div class="inv">一血 · 题目 F</div>' : ''}
+    <div class="seat" style="font-size:${fs}px">304-011</div>
+    <div class="center sub">实训楼 304 机房</div>
+    <div class="prob" style="margin-top:8px"><span class="balloon" style="background:#7A5AF8">F</span>紫色气球</div>
+    ${g('c-team').checked ? '<div class="dash"></div><div class="row-t"><span>浙江大学</span><span>线段树之歌</span></div>' : ''}
+    ${g('c-qr').checked ? '<div class="qr"></div>' : ''}
+    ${g('c-bar').checked ? '<div class="bar"></div>' : ''}
+    <div class="dash"></div>
+    <div class="row-t"><span>10:38:12</span><span>#0413</span></div>
+    <div class="center sub" style="margin-top:4px">${g('t-foot').value}</div>`;
+}
+document.querySelectorAll('#paper-seg button').forEach(b => b.addEventListener('click', () => { W = +b.dataset.w; ticket(); }));
+document.querySelectorAll('#size-seg button').forEach(b => b.addEventListener('click', () => { S = +b.dataset.s; ticket(); }));
+ticket();
+UI.init();
+</script>
+</body>
+</html>

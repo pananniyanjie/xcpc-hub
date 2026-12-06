@@ -1,0 +1,1 @@
+const t="xcpc_screen_cred";function r(){try{return localStorage.getItem(t)||""}catch{return""}}function c(e){try{e?localStorage.setItem(t,e):localStorage.removeItem(t)}catch{}}function n(){const e=r();return e?{"X-Screen-Token":e}:{}}export{c as a,n as s};

@@ -1,7 +1,7 @@
 """XCPC-Hub Balloon ESC/POS Receipt & Code Laser Print Client (`main.py`).
 
-Supports both GUI workstation mode (default) and `--headless` daemon mode, as well as
-`--mode balloon_printer` (ESC/POS 58/80mm thermal printer) and `--mode code_printer` (A4 laser PDF spooler).
+Supports both Qt (`PySide6`) GUI workstation mode (default, Doc 15 §6) and `--headless` daemon mode,
+as well as `--mode balloon_printer` (ESC/POS 58/80mm thermal printer) and `--mode code_printer` (A4 laser PDF spooler).
 """
 
 from __future__ import annotations
@@ -14,46 +14,48 @@ import time
 from pathlib import Path
 
 from agent.control_ws import ControlPlaneAgent
+from printer.audio_announcer import AudioAnnouncer
 from printer.escpos_driver import EscPosDispatcher
 from printer.pdf_spooler import PdfLaserSpooler
 from storage.local_store import LocalStore, PrintCoordinator
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    launcher_mode = "code_printer" if os.environ.get("XCPC_ROLE") == "print-client" else "balloon_printer"
     parser = argparse.ArgumentParser(
-        description="XCPC-Hub 气球热敏小票 & 代码激光打印客户端 (零必装第三方依赖)"
+        description="XCPC Hub 气球热敏凭条与选手代码双模式打印工作站"
     )
     parser.add_argument(
         "--server",
-        default=os.environ.get("XCPC_SERVER_URL", "http://127.0.0.1:8080"),
-        help="XCPC-Hub 服务端地址 (默认: http://127.0.0.1:8080)",
+        default=os.environ.get("XCPC_SERVER_URL", ""),
+        help="XCPC Hub 服务端地址 (默认: http://127.0.0.1:8080)",
     )
     parser.add_argument(
         "--contest",
-        default=os.environ.get("XCPC_CONTEST_ID", "demo2026"),
-        help="赛事 ID (默认: demo2026)",
+        default=os.environ.get("XCPC_CONTEST_ID", ""),
+        help="赛事标识 (默认: 设置页保存的值)",
     )
     parser.add_argument(
         "--room",
-        default=os.environ.get("XCPC_ROOM_ID", ""),
-        help="所属机房 ID，留空接收全场任务 (例如: room_302)",
+        default=os.environ.get("XCPC_ROOM_ID"),
+        help="所属考场标识，留空接收全场任务 (例如: room_302)",
     )
     parser.add_argument(
         "--client-id",
         default=os.environ.get("XCPC_CLIENT_ID", ""),
-        help="指定客户端唯一设备 ID",
+        help="指定客户端唯一设备标识",
     )
     parser.add_argument(
         "--mode",
         choices=["balloon_printer", "code_printer"],
-        default=os.environ.get("XCPC_PRINTER_MODE", "balloon_printer"),
-        help="客户端工作模式: balloon_printer (气球小票) 或 code_printer (代码打印)",
+        default=os.environ.get("XCPC_PRINTER_MODE") or launcher_mode,
+        help="客户端工作模式: balloon_printer (气球凭条) 或 code_printer (代码打印)",
     )
     parser.add_argument(
         "--backend",
         choices=["memory", "tcp9100", "win32raw", "serial"],
         default="memory",
-        help="热敏小票输出后端 (默认: memory 内存调试捕获模式)",
+        help="热敏小票输出后端 (默认: memory 内存预览模式)",
     )
     parser.add_argument(
         "--printer-target",
@@ -67,8 +69,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--token",
-        default=os.environ.get("XCPC_STAFF_TOKEN", "tok_admin_default_2026"),
-        help="Staff API Bearer Token",
+        default=os.environ.get("XCPC_STAFF_TOKEN", ""),
+        help="工作站访问凭据令牌",
+    )
+    parser.add_argument(
+        "--mute",
+        action="store_true",
+        help="静音模式（关闭气球/首杀语音播报）",
     )
     parser.add_argument(
         "--headless",
@@ -84,6 +91,11 @@ def main(argv: list[str] | None = None) -> int:
     base_dir.mkdir(parents=True, exist_ok=True)
 
     store = LocalStore(args.db_path)
+    # 命令行 / 环境变量优先，其次为设置页保存的值
+    args.server = (args.server or store.get_config("server_url", "") or "http://127.0.0.1:8080").rstrip("/")
+    args.contest = args.contest or store.get_config("contest_id", "") or "demo2026"
+    if args.room is None:
+        args.room = store.get_config("room_id", "") or ""
     saved_backend = store.get_config("printer_backend", args.backend)
     saved_target = store.get_config("printer_target", args.printer_target)
     backend_kind = args.backend if args.backend != "memory" else saved_backend
@@ -97,11 +109,13 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=(backend_kind == "memory"),
         auth_token=args.token,
     )
+    audio = AudioAnnouncer(muted=args.mute, dry_run=args.headless)
     coordinator = PrintCoordinator(
         store=store,
         escpos_dispatcher=escpos,
         pdf_spooler=pdf_spooler,
         contest_id=args.contest,
+        audio_announcer=audio,
     )
     agent = ControlPlaneAgent(
         coordinator=coordinator,
@@ -132,21 +146,18 @@ def main(argv: list[str] | None = None) -> int:
         store.close()
         return 0
 
-    import tkinter as tk
-    from ui.main_window import BalloonPrinterWindow
+    from PySide6.QtWidgets import QApplication
+    from ui.qt_window import PrinterWorkstationWindow
 
-    root = tk.Tk()
-    _win = BalloonPrinterWindow(root, coordinator=coordinator, agent=agent)
+    qt_app = QApplication(sys.argv)
+    win = PrinterWorkstationWindow(coordinator=coordinator, agent=agent)
+    win.show()
     agent.start_background()
 
-    def _on_close() -> None:
-        agent.stop()
-        store.close()
-        root.destroy()
-
-    root.protocol("WM_DELETE_WINDOW", _on_close)
-    root.mainloop()
-    return 0
+    exit_code = qt_app.exec()
+    agent.stop()
+    store.close()
+    return int(exit_code)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>移动工作台 · XCPC Hub 原型</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  body { background: #e9ecf2; }
+  .stage-title { max-width: 1400px; margin: 32px auto 0; padding: 0 32px; }
+  .stage-title h1 { margin: 0; font-size: 22px; font-weight: 600; }
+  .stage-title p { margin: 4px 0 0; color: var(--text-3); }
+  .phone-wrap { display: flex; flex-direction: column; align-items: center; }
+  .m-header .row-between h1 { font-size: 20px; }
+  .scope { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--text-2); background: var(--gray-100); padding: 4px 10px; border-radius: 14px; }
+
+  /* 工作台 */
+  .hello { background: linear-gradient(135deg, #3370ff, #5b8cff); color: #fff; border-radius: 16px; padding: 16px; }
+  .hello .k { font-size: 12px; opacity: .85; }
+  .hello .v { font-family: var(--font-num); font-size: 28px; font-weight: 600; }
+  .hello .stage { display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,.18); padding: 3px 10px; border-radius: 12px; font-size: 12px; }
+  .role-card { display: flex; gap: 12px; align-items: center; }
+  .role-card .ic { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; flex: none; }
+  .role-card .ic .icon { width: 22px; height: 22px; }
+  .role-card .t { flex: 1; }
+  .role-card .t b { font-weight: 600; font-size: 15px; }
+  .role-card .t small { display: block; color: var(--text-3); font-size: 12px; margin-top: 2px; }
+  .role-card .big { font-family: var(--font-num); font-size: 22px; font-weight: 600; }
+
+  /* 派送 */
+  .color-bar { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+  .color-bar .cb { flex: none; display: flex; align-items: center; gap: 6px; background: #fff; border-radius: 18px; padding: 4px 10px 4px 4px; box-shadow: var(--shadow-xs); font-family: var(--font-num); font-weight: 600; }
+  .task { display: flex; gap: 12px; align-items: center; }
+  .task .seatno { font-family: var(--font-num); font-size: 24px; font-weight: 700; letter-spacing: -.01em; }
+  .task .meta { font-size: 12px; color: var(--text-3); }
+  .task .wait { font-family: var(--font-num); font-size: 13px; }
+  .task.late .wait { color: var(--danger); font-weight: 600; }
+  .fb { display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 6px; border-radius: 4px; background: #1d2939; color: #fdd34d; font-size: 11px; font-weight: 600; }
+  .claimed { border-left: 3px solid var(--brand-500); }
+
+  /* 小地图 */
+  .mini-map { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 12px; padding: 12px; position: relative; }
+  .mini-map .pod { height: 14px; margin: 0 40px 10px; background: var(--gray-200); border-radius: 4px; font-size: 9px; color: var(--text-3); text-align: center; line-height: 14px; }
+  .mini-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
+  .mini-grid i { height: 16px; border-radius: 3px; background: #fff; border: 1px solid var(--gray-300); }
+  .mini-grid i.me { background: var(--brand-500); border-color: var(--brand-500); position: relative; animation: ping 1.4s infinite; }
+  @keyframes ping { 0% { box-shadow: 0 0 0 0 rgba(51,112,255,.6); } 100% { box-shadow: 0 0 0 10px rgba(51,112,255,0); } }
+  .mini-map .door { position: absolute; bottom: -1px; right: 22px; width: 34px; height: 4px; background: var(--ok); border-radius: 2px; }
+  .mini-map .door-l { position: absolute; bottom: 6px; right: 14px; font-size: 10px; color: var(--ok); }
+  .route { display: flex; gap: 10px; align-items: flex-start; background: var(--brand-50); color: var(--brand-700); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
+
+  /* 摄影 */
+  .shot { display: flex; gap: 12px; align-items: center; }
+  .thumb { width: 64px; height: 48px; border-radius: 8px; flex: none; background: linear-gradient(135deg, #c7d7fe, #e0eaff); display: grid; place-items: center; color: var(--brand-600); }
+  .thumb.todo { background: var(--gray-100); border: 1.5px dashed var(--gray-300); color: var(--text-4); }
+  .tier { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; color: var(--text-1); }
+  .tier i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+
+  /* 相机 */
+  .cam { position: relative; height: 380px; border-radius: 16px; overflow: hidden; background: radial-gradient(ellipse at 40% 40%, #46526b, #12172a 75%); }
+  .cam .persons { position: absolute; left: 40px; right: 40px; bottom: 60px; display: flex; justify-content: space-around; align-items: flex-end; }
+  .cam .persons span { width: 70px; height: 120px; border-radius: 40px 40px 8px 8px; background: rgba(255,255,255,.12); position: relative; }
+  .cam .persons span::before { content: ""; position: absolute; top: -40px; left: 15px; width: 40px; height: 40px; border-radius: 50%; background: rgba(255,255,255,.16); }
+  .cam .desk { position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: rgba(0,0,0,.3); }
+  .cam .tag-detect { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); border: 2px solid #12b76a; border-radius: 8px; padding: 4px 10px; color: #fff; font-family: var(--font-num); font-size: 14px; background: rgba(18,183,106,.25); }
+  .cam .corner { position: absolute; width: 24px; height: 24px; border-color: rgba(255,255,255,.8); border-style: solid; }
+  .cam .c1 { top: 16px; left: 16px; border-width: 2px 0 0 2px; } .cam .c2 { top: 16px; right: 16px; border-width: 2px 2px 0 0; }
+  .cam .c3 { bottom: 16px; left: 16px; border-width: 0 0 2px 2px; } .cam .c4 { bottom: 16px; right: 16px; border-width: 0 2px 2px 0; }
+
+  /* 监考机位 */
+  .pgrid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px; }
+  .ps { height: 40px; border-radius: 6px; background: #fff; border: 1.5px solid var(--ok-border); font-family: var(--font-num); font-size: 11px; font-weight: 600; display: grid; place-items: center; position: relative; }
+  .ps::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--ok); border-radius: 6px 0 0 6px; }
+  .ps.warn { background: var(--warn-bg); border-color: var(--warn); } .ps.warn::before { background: var(--warn); }
+  .ps.danger { background: var(--danger-bg); border-color: var(--danger); animation: seat-blink 1s steps(2,start) infinite; } .ps.danger::before { background: var(--danger); }
+  .ps.offline { background: var(--gray-100); border-color: var(--gray-300); color: var(--text-3); } .ps.offline::before { background: var(--idle); }
+  .ps.empty-seat { background: transparent; border: 1.5px dashed var(--gray-300); color: var(--text-4); } .ps.empty-seat::before { display: none; }
+  .ps.sel { outline: 2px solid var(--brand-500); outline-offset: 1px; }
+  .summary-row { display: flex; gap: 8px; }
+  .summary-row .s { flex: 1; background: #fff; border-radius: 12px; padding: 8px 10px; }
+  .summary-row .s b { font-family: var(--font-num); font-size: 20px; display: block; }
+  .summary-row .s small { font-size: 11px; color: var(--text-3); }
+
+  /* 告警 */
+  .evidence { height: 150px; border-radius: 10px; background: #0f172a; position: relative; overflow: hidden; }
+  .evidence .bar { height: 18px; background: #1e293b; }
+  .evidence .win { position: absolute; left: 30px; top: 30px; right: 30px; bottom: 16px; background: #fff; border-radius: 4px; border: 2px solid var(--danger); }
+  .evidence .win::before { content: "chat.example.com"; position: absolute; top: 4px; left: 8px; font-size: 10px; color: var(--text-3); font-family: var(--font-mono); }
+  .evidence .win i { position: absolute; left: 10px; right: 30px; height: 6px; background: var(--gray-200); border-radius: 3px; }
+  .evidence .ts { position: absolute; right: 8px; bottom: 6px; font-size: 10px; color: #fff; font-family: var(--font-num); background: rgba(0,0,0,.5); padding: 1px 6px; border-radius: 4px; }
+
+  /* 紧急 */
+  .hold-btn { position: relative; overflow: hidden; height: 64px; border-radius: 16px; border: 1.5px solid var(--danger); background: #fff; color: var(--danger); font-size: 17px; font-weight: 600; width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; user-select: none; cursor: pointer; }
+  .hold-btn .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--danger); }
+  .hold-btn span, .hold-btn svg { position: relative; z-index: 1; }
+  .hold-btn.holding { color: #fff; }
+  .hold-btn.holding .fill { width: 100%; transition: width 2s linear; }
+  .hold-btn.done { background: var(--danger); color: #fff; }
+  .kpi { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .kpi .m-card { margin: 0; }
+  .kpi b { font-family: var(--font-num); font-size: 24px; font-weight: 600; display: block; }
+  .kpi small { color: var(--text-3); font-size: 12px; }
+
+  /* 教练 */
+  .steps7 { display: flex; gap: 3px; }
+  .steps7 i { flex: 1; height: 4px; border-radius: 2px; background: var(--gray-200); }
+  .steps7 i.on { background: var(--ok); }
+  .rank { font-family: var(--font-num); font-size: 26px; font-weight: 700; }
+  .photo-strip { height: 90px; border-radius: 10px; background: linear-gradient(135deg, #64748b, #1e293b); position: relative; overflow: hidden; }
+  .photo-strip::after { content: ""; position: absolute; left: 20%; right: 20%; bottom: 0; height: 60%; background: radial-gradient(ellipse at 50% 100%, rgba(255,255,255,.25), transparent 70%); }
+</style>
+</head>
+<body>
+<div class="stage-title">
+  <h1>移动工作台</h1>
+  <p>志愿者、摄影师、监考员、赛事主管、教练都在手机上完成本职工作。底部固定 5 栏，中间的扫码按钮可以识别所有 XCPC1 码。</p>
+</div>
+
+<div class="phone-stage">
+
+  <!-- ① 工作台 -->
+  <div class="phone-wrap">
+    <div class="phone"><div class="phone-screen">
+      <div class="m-status"><span>9:41</span><span>●●● ▮</span></div>
+      <div class="m-header">
+        <div class="row-between"><h1>工作台</h1><span class="avatar">陈</span></div>
+        <div class="sub">陈一鸣 · 派送志愿者、摄影师</div>
+      </div>
+      <div class="m-body">
+        <div class="hello">
+          <div class="row-between"><span class="stage"><span class="status ok" style="color:#fff"></span>比赛进行中</span><span class="k">2026 浙江省赛</span></div>
+          <div class="row-between mt-12" style="align-items:flex-end">
+            <div><div class="k">比赛剩余</div><div class="v">03:18:44</div></div>
+            <div style="text-align:right"><div class="k">距离封榜</div><div class="v" style="font-size:20px">01:41:16</div></div>
+          </div>
+        </div>
+        <div class="m-section-title"><span>我的工作</span></div>
+        <div class="m-card role-card">
+          <div class="ic" style="background:#fff4ed;color:#ef6820"><i data-icon="balloon"></i></div>
+          <div class="t"><b>气球派送</b><small>302、303 机房 · 已送达 18</small></div>
+          <div style="text-align:right"><div class="big">6</div><small class="muted" style="font-size:11px">待送</small></div>
+          <i data-icon="chevronRight" class="subtle"></i>
+        </div>
+        <div class="m-card role-card">
+          <div class="ic" style="background:#f4f3ff;color:#6941c6"><i data-icon="camera"></i></div>
+          <div class="t"><b>拍摄清单</b><small>冲奖队伍 · 已拍 23 / 40</small></div>
+          <div style="text-align:right"><div class="big">17</div><small class="muted" style="font-size:11px">待拍</small></div>
+          <i data-icon="chevronRight" class="subtle"></i>
+        </div>
+        <div class="m-section-title"><span>最新消息</span><a>全部</a></div>
+        <div class="m-card" style="display:flex;gap:10px">
+          <span class="status info"></span>
+          <div class="grow"><div style="font-size:14px">C 题样例 2 输出已更正</div><div class="muted" style="font-size:12px">全场广播 · 8 分钟前</div></div>
+        </div>
+        <div class="m-card" style="display:flex;gap:10px">
+          <span class="status warn"></span>
+          <div class="grow"><div style="font-size:14px">302 机房气球打印站缺纸，已暂停出票</div><div class="muted" style="font-size:12px">气球协调员 · 12 分钟前</div></div>
+        </div>
+      </div>
+      <div class="m-tabbar">
+        <div class="t"><i data-icon="list"></i>任务</div>
+        <div class="t"><i data-icon="message"></i>消息<span class="dot">2</span></div>
+        <div class="t"><span class="scan-fab"><i data-icon="scan"></i></span></div>
+        <div class="t active"><i data-icon="grid"></i>工作台</div>
+        <div class="t"><i data-icon="user"></i>我的</div>
+      </div>
+    </div></div>
+    <div class="phone-caption">① 工作台 · 多角色用户</div>
+  </div>
+
+  <!-- ② 派送任务 -->
+  <div class="phone-wrap">
+    <div class="phone"><div class="phone-screen">
+      <div class="m-status"><span>9:41</span><span>●●● ▮</span></div>
+      <div class="m-header">
+        <div class="row-between"><h1>气球派送</h1><span class="scope">302、303 机房 <i data-icon="chevronDown" class="icon-sm"></i></span></div>
+        <div class="m-segment mt-12"><button>我领取的 · 2</button><button class="active">全部待送 · 6</button></div>
+      </div>
+      <div class="m-body">
+        <div class="color-bar">
+          <span class="cb"><span class="balloon" style="background:#f04438">A</span>2</span>
+          <span class="cb"><span class="balloon" style="background:#fac515">C</span>1</span>
+          <span class="cb"><span class="balloon" style="background:#12b76a">D</span>1</span>
+          <span class="cb"><span class="balloon" style="background:#3370ff">F</span>1</span>
+          <span class="cb"><span class="balloon" style="background:#fff;color:#fff">H</span>1</span>
+        </div>
+        <div class="m-section-title"><span>按等待时间排序</span><span>已送达 18</span></div>
+        <div class="m-card task late claimed">
+          <span class="balloon balloon-lg" style="background:#f04438">A</span>
+          <div class="grow"><div class="seatno">302-017</div><div class="meta">星辰大海 · 浙江工业大学</div></div>
+          <div style="text-align:right"><div class="wait">9 分钟</div><div class="meta">我已领取</div></div>
+        </div>
+        <div class="m-card task claimed">
+          <span class="balloon balloon-lg" style="background:#fac515">C</span>
+          <div class="grow"><div class="seatno">302-024</div><div class="meta">二分查找人生 · 浙江理工大学</div></div>
+          <div style="text-align:right"><div class="wait">4 分钟</div><div class="meta">我已领取</div></div>
+        </div>
+        <div class="m-card task">
+          <span class="balloon balloon-lg" style="background:#12b76a">D</span>
+          <div class="grow"><div class="seatno">303-006 <span class="fb"><i data-icon="star" class="icon-sm"></i>一血</span></div><div class="meta">AC 自动机 · 杭州电子科技大学</div></div>
+          <div style="text-align:right"><div class="wait">1 分钟</div><button class="btn btn-sm mt-8">领取</button></div>
+        </div>
+        <div class="m-card task">
+          <span class="balloon balloon-lg" style="background:#3370ff">F</span>
+          <div class="grow"><div class="seatno">303-031</div><div class="meta">动态规划大师 · 浙江工业大学</div></div>
+          <div style="text-align:right"><div class="wait">刚刚</div><button class="btn btn-sm mt-8">领取</button></div>
+        </div>
+        <div class="m-card task">
+          <span class="balloon balloon-lg" style="background:#fff;color:#fff">H</span>
+          <div class="grow"><div class="seatno">302-002</div><div class="meta">夜航星 · 宁波大学</div></div>
+          <div style="text-align:right"><div class="wait">刚刚</div><button class="btn btn-sm mt-8">领取</button></div>
+        </div>
+      </div>
+      <div class="m-tabbar">
+        <div class="t active"><i data-icon="list"></i>任务</div>
+        <div class="t"><i data-icon="message"></i>消息</div>
+        <div class="t"><span class="scan-fab"><i data-icon="scan"></i></span></div>
+        <div class="t"><i data-icon="grid"></i>工作台</div>
+        <div class="t"><i data-icon="user"></i>我的</div>
+      </div>
+    </div></div>
+    <div class="phone-caption">② 派送任务 · 按题色计数</div>
+  </div>
+
+  <!-- ③ 扫码结果 -->
+  <div class="phone-wrap">
+    <div class="phone"><div class="phone-screen">
+      <div class="m-status"><span>9:41</span><span>●●● ▮</span></div>
+      <div class="m-header">
+        <div class="row" style="color:var(--text-2)"><i data-icon="chevronLeft"></i><span>扫码结果</span></div>
+      </div>
+      <div class="m-body">
+        <div class="m-card">
+          <div class="row" style="gap:12px">
+            <span class="balloon balloon-lg" style="background:#f04438">A</span>
+            <div class="grow">
+              <div class="muted" style="font-size:12px">A 题 · 红色气球</div>
+              <div style="font-family:var(--font-num);font-size:34px;font-weight:700;line-height:1.1">302-017</div>
+            </div>
+            <span class="tag tag-warn">等待 9 分钟</span>
+          </div>
+          <div class="mt-12" style="font-size:15px;font-weight:500">星辰大海</div>
+          <div class="muted" style="font-size:13px">浙江工业大学 · 实训楼 302 机房</div>
+        </div>
+        <div class="m-card">
+          <div class="mini-map">
+            <div class="pod">讲台</div>
+            <div class="mini-grid" id="mm"></div>
+            <div class="door"></div><span class="door-l">后门</span>
+          </div>
+          <div class="route mt-12"><i data-icon="mapPin"></i><span>从<b>后门</b>进入，第 <b>3</b> 排右数第 <b>2</b> 位</span></div>
+        </div>
+        <button class="btn btn-primary m-btn" style="height:56px;font-size:17px" onclick="UI.toast('已送达 302-017','ok',true)"><i data-icon="check"></i>确认送达</button>
+        <div class="row mt-12" style="gap:8px">
+          <button class="btn m-btn grow"><i data-icon="printer"></i>小票重打</button>
+          <button class="btn m-btn grow btn-danger-ghost"><i data-icon="ban"></i>无法送达</button>
+        </div>
+      </div>
+    </div></div>
+    <div class="phone-caption">③ 扫码后 · 定位并送达</div>
+  </div>
+
+  <!-- ④ 拍摄清单 -->
+  <div class="phone-wrap">
+    <div class="phone"><div class="phone-screen">
+      <div class="m-status"><span>9:41</span><span>●●● ▮</span></div>
+      <div class="m-header">
+        <div class="row-between"><h1>拍摄清单</h1><span class="scope">冲奖队伍</span></div>
+        <div class="row-between mt-12" style="font-size:13px"><span class="muted">已拍 <b class="num" style="color:var(--text-1)">23</b> / 40</span><span class="muted">按实时排名排序</span></div>
+        <div class="progress ok mt-8"><i style="width:57.5%"></i></div>
+      </div>
+      <div class="m-body">
+        <div class="m-section-title"><span class="tier"><i style="background:#eaaa08"></i>金牌区 · 第 1–19 名</span><span>待拍 3</span></div>
+        <div class="m-card shot">
+          <div class="thumb todo"><i data-icon="camera"></i></div>
+          <div class="grow"><div style="font-weight:500">夜航星</div><div class="muted" style="font-size:12px"><span class="num">302-002</span> · 宁波大学 · 第 4 名</div></div>
+          <button class="btn btn-primary btn-sm"><i data-icon="camera" class="icon-sm"></i>拍照</button>
+        </div>
+        <div class="m-card shot">
+          <div class="thumb todo"><i data-icon="camera"></i></div>
+          <div class="grow"><div style="font-weight:500">AC 自动机</div><div class="muted" style="font-size:12px"><span class="num">303-006</span> · 杭州电子科技大学 · 第 7 名</div></div>
+          <button class="btn btn-primary btn-sm"><i data-icon="camera" class="icon-sm"></i>拍照</button>
+        </div>
+        <div class="m-card shot">
+          <div class="thumb"><i data-icon="image"></i></div>
+          <div class="grow"><div style="font-weight:500">星辰大海</div><div class="muted" style="font-size:12px"><span class="num">302-017</span> · 浙江工业大学 · 第 1 名</div></div>
+          <span class="tag tag-ok">已拍</span>
+        </div>
+        <div class="m-section-title"><span class="tier"><i style="background:#98a2b3"></i>银牌区 · 第 20–56 名</span><span>待拍 14</span></div>
+        <div class="m-card shot">
+          <div class="thumb todo"><i data-icon="camera"></i></div>
+          <div class="grow"><div style="font-weight:500">二分查找人生</div><div class="muted" style="font-size:12px"><span class="num">302-024</span> · 浙江理工大学 · 第 21 名</div></div>
+          <button class="btn btn-sm"><i data-icon="camera" class="icon-sm"></i>拍照</button>
+        </div>
+        <div class="m-card shot">
+          <div class="thumb todo"><i data-icon="camera"></i></div>
+          <div class="grow"><div style="font-weight:500">动态规划大师</div><div class="muted" style="font-size:12px"><span class="num">303-031</span> · 浙江工业大学 · 第 26 名</div></div>
+          <button class="btn btn-sm"><i data-icon="camera" class="icon-sm"></i>拍照</button>
+        </div>
+      </div>
+      <div class="m-tabbar">
+        <div class="t active"><i data-icon="list"></i>任务</div>
+        <div class="t"><i data-icon="message"></i>消息</div>
+        <div class="t"><span class="scan-fab"><i data-icon="scan"></i></span></div>
+        <div class="t"><i data-icon="grid"></i>工作台</div>
+        <div class="t"><i data-icon="user"></i>我的</div>
+      </div>
+    </div></div>
+    <div class="phone-caption">④ 摄影 · 冲奖拍摄清单</div>
+  </div>
+
+  <!-- ⑤ 拍照上传 -->
+  <div class="phone-wrap">
+    <div class="phone"><div class="phone-screen" style="background:#0b0f1a;color:#fff">
+      <div class="m-status" style="background:transparent;color:#fff"><span>9:41</span><span>●●● ▮</span></div>
+      <div style="padding:0 16px" class="row-between"><i data-icon="x"></i><span style="font-size:15px">拍摄现场照</span><i data-icon="refresh"></i></div>
+      <div style="padding:14px 16px">
+        <div class="cam">
+          <div class="corner c1"></div><div class="corner c2"></div><div class="corner c3"></div><div class="corner c4"></div>
+          <div class="persons"><span></span><span></span><span></span></div>
+          <div class="desk"></div>
+          <div class="tag-detect">桌签 302-002</div>
+        </div>
+      </div>
+      <div style="background:#fff;color:var(--text-1);border-radius:20px 20px 0 0;flex:1;padding:16px">
+        <div class="row" style="gap:10px">
+          <span class="ci-icon done"><i data-icon="check" class="icon-sm"></i></span>
+          <div class="grow"><div style="font-size:12px" class="muted">已从桌签识别机位</div><div style="font-weight:600;font-size:16px">302-002 · 夜航星</div><div class="muted" style="font-size:12px">宁波大学 · 当前第 4 名</div></div>
+          <button class="btn btn-text btn-sm">更换</button>
+        </div>
+        <div class="row mt-16" style="gap:8px">
+          <button class="btn m-btn" style="width:110px">重拍</button>
+          <button class="btn btn-primary m-btn grow" onclick="UI.toast('照片已上传','ok')"><i data-icon="upload"></i>上传</button>
+        </div>
+        <div class="muted mt-12" style="font-size:12px;text-align:center">照片用于滚榜与颁奖大屏</div>
+      </div>
+    </div></div>
+    <div class="phone-caption">⑤ 拍照 · 自动识别机位后上传</div>
+  </div>
+
+  <!-- ⑥ 我的机房 -->
+  <div class="phone-wrap">
+    <div class="phone"><div class="phone-screen">
+      <div class="m-status"><span>9:41</span><span>●●● ▮</span></div>
+      <div class="m-header">
+        <div class="row-between"><h1>我的机房</h1><span class="scope">302 机房 <i data-icon="chevronDown" class="icon-sm"></i></span></div>
+      </div>
+      <div class="m-body">
+        <div class="summary-row">
+          <div class="s"><b style="color:var(--danger)">1</b><small>高危</small></div>
+          <div class="s"><b style="color:var(--warn)">2</b><small>关注</small></div>
+          <div class="s"><b>36</b><small>在线</small></div>
+          <div class="s"><b style="color:var(--text-3)">1</b><small>离线</small></div>
+        </div>
+        <div class="m-card mt-12">
+          <div class="pod" style="height:16px;background:var(--gray-200);border-radius:4px;font-size:10px;color:var(--text-3);text-align:center;margin:0 50px 10px">讲台</div>
+          <div class="pgrid" id="pg"></div>
+          <div class="legend mt-12" style="font-size:11px">
+            <span><i style="border-color:var(--ok);background:#fff"></i>正常</span>
+            <span><i style="border-color:var(--warn);background:var(--warn-bg)"></i>关注</span>
+            <span><i style="border-color:var(--danger);background:var(--danger-bg)"></i>高危</span>
+            <span><i style="border-color:var(--gray-300);background:var(--gray-100)"></i>离线</span>
+          </div>
+        </div>
+      </div>
+      <div class="m-sheet-mask"></div>
+      <div class="m-sheet">
+        <div class="grabber"></div>
+        <div class="row-between">
+          <div><div style="font-family:var(--font-num);font-size:22px;font-weight:700">302-017</div><div style="font-weight:500">星辰大海 <span class="muted" style="font-weight:400">· 浙江工业大学</span></div></div>
+          <span class="tag tag-danger">高危</span>
+        </div>
+        <div class="timeline mt-12" style="font-size:13px">
+          <div class="tl-item danger"><span class="tl-time">10:40:52</span><div class="tl-title">访问未授权网站 chat.example.com</div></div>
+          <div class="tl-item warn"><span class="tl-time">10:22:10</span><div class="tl-title">求助：键盘按键失灵（已办结）</div></div>
+        </div>
+        <div class="row" style="gap:8px">
+          <button class="btn btn-primary m-btn grow"><i data-icon="video"></i>查看画面</button>
+          <button class="btn m-btn grow"><i data-icon="message"></i>发消息</button>
+          <button class="btn m-btn grow"><i data-icon="hand"></i>处理工单</button>
+        </div>
+      </div>
+    </div></div>
+    <div class="phone-caption">⑥ 监考 · 我的机房</div>
+  </div>
+
+  <!-- ⑦ 告警通知 -->
+  <div class="phone-wrap">
+    <div class="phone"><div class="phone-screen">
+      <div class="m-status"><span>9:41</span><span>●●● ▮</span></div>
+      <div class="m-header"><div class="row" style="color:var(--text-2)"><i data-icon="chevronLeft"></i><span>告警详情</span></div></div>
+      <div class="m-body">
+        <div class="m-card" style="border:1.5px solid var(--danger-border)">
+          <div class="row-between"><span class="tag tag-solid-danger"><i data-icon="alert" class="icon-sm"></i>高危</span><span class="muted num" style="font-size:12px">10:40:52 · 比赛时间 02:18:36</span></div>
+          <div style="font-size:17px;font-weight:600;margin-top:10px">访问未授权网站</div>
+          <div class="muted" style="font-size:13px;margin-top:2px">考试端拦截到 chat.example.com，本场已发生 3 次</div>
+          <div class="desc-list mt-12" style="grid-template-columns:64px 1fr;font-size:13px">
+            <dt>机位</dt><dd class="num">302-017</dd>
+            <dt>队伍</dt><dd>星辰大海 · 浙江工业大学</dd>
+            <dt>处理人</dt><dd>待认领</dd>
+          </div>
+        </div>
+        <div class="m-section-title"><span>证据截图</span><span>拦截时自动截取</span></div>
+        <div class="evidence"><div class="bar"></div><div class="win"><i style="top:24px"></i><i style="top:38px;right:60px"></i><i style="top:52px;right:90px"></i></div><span class="ts">10:40:52</span></div>
+        <button class="btn btn-primary m-btn mt-16"><i data-icon="video"></i>查看实时画面</button>
+        <div class="row mt-8" style="gap:8px">
+          <button class="btn m-btn grow">标记关注</button>
+          <button class="btn m-btn grow btn-danger-ghost"><i data-icon="flag"></i>上报裁判</button>
+        </div>
+        <div class="muted mt-12" style="font-size:12px;text-align:center">确认违规由纪律裁判在控制台裁定</div>
+      </div>
+    </div></div>
+    <div class="phone-caption">⑦ 告警推送 · 一线初判</div>
+  </div>
+
+  <!-- ⑧ 紧急操作 -->
+  <div class="phone-wrap">
+    <div class="phone"><div class="phone-screen">
+      <div class="m-status"><span>9:41</span><span>●●● ▮</span></div>
+      <div class="m-header">
+        <div class="row-between"><h1>赛况</h1><span class="stage-pill">进行中 03:18:44</span></div>
+      </div>
+      <div class="m-body">
+        <div class="kpi">
+          <div class="m-card"><small>在线考试机</small><b>185<span class="muted" style="font-size:14px"> / 186</span></b></div>
+          <div class="m-card"><small>累计通过</small><b>742</b></div>
+          <div class="m-card"><small>待处理告警</small><b style="color:var(--danger)">3</b></div>
+          <div class="m-card"><small>待送气球</small><b style="color:var(--warn)">14</b></div>
+        </div>
+        <div class="m-section-title"><span>紧急操作</span></div>
+        <div class="m-card">
+          <div style="font-weight:600">全场暂停比赛</div>
+          <div class="muted" style="font-size:13px;margin:4px 0 12px">186 台考试机立即锁屏，计时暂停。恢复后计时继续。</div>
+          <div class="hold-btn" id="hold"><div class="fill"></div><i data-icon="pause"></i><span id="hold-t">按住 2 秒暂停</span></div>
+        </div>
+        <div class="m-card">
+          <div style="font-weight:600">发布广播</div>
+          <div class="muted" style="font-size:13px;margin:4px 0 12px">推送到考试机弹窗与赛场大屏</div>
+          <textarea class="textarea" rows="3" placeholder="输入广播内容"></textarea>
+          <div class="m-segment mt-8"><button class="active">全场</button><button>指定机房</button></div>
+          <button class="btn btn-primary m-btn mt-12"><i data-icon="megaphone"></i>发布广播</button>
+        </div>
+      </div>
+    </div></div>
+    <div class="phone-caption">⑧ 赛事主管 · 紧急操作（长按确认）</div>
+  </div>
+
+  <!-- ⑨ 教练 -->
+  <div class="phone-wrap">
+    <div class="phone"><div class="phone-screen">
+      <div class="m-status"><span>9:41</span><span>●●● ▮</span></div>
+      <div class="m-header">
+        <div class="row-between"><h1>我指导的队伍</h1><span class="scope">浙江工业大学</span></div>
+        <div class="sub">3 支队伍 · 全部已检录 · 榜单已封榜，排名为封榜时数据</div>
+      </div>
+      <div class="m-body">
+        <div class="m-card">
+          <div class="row" style="gap:12px">
+            <div class="rank">1</div>
+            <div class="grow"><div style="font-weight:600">星辰大海</div><div class="muted" style="font-size:12px">林一、王二、陈三 · <span class="num">302-017</span></div></div>
+            <div style="text-align:right"><b class="num" style="font-size:20px">9</b><div class="muted" style="font-size:11px">题 · 1042 分钟</div></div>
+          </div>
+          <div class="photo-strip mt-12"></div>
+          <div class="row-between mt-12" style="font-size:12px"><span class="muted">检录</span><span style="color:var(--ok)">已完成</span></div>
+          <div class="steps7 mt-8"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></div>
+          <button class="btn btn-block mt-12"><i data-icon="video"></i>查看画面</button>
+        </div>
+        <div class="m-card">
+          <div class="row" style="gap:12px">
+            <div class="rank">26</div>
+            <div class="grow"><div style="font-weight:600">动态规划大师</div><div class="muted" style="font-size:12px">陈十、卫一、蒋二 · <span class="num">303-031</span></div></div>
+            <div style="text-align:right"><b class="num" style="font-size:20px">6</b><div class="muted" style="font-size:11px">题 · 731 分钟</div></div>
+          </div>
+          <div class="row-between mt-12" style="font-size:12px"><span class="muted">检录</span><span style="color:var(--ok)">已完成</span></div>
+          <div class="steps7 mt-8"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></div>
+          <div class="muted mt-8" style="font-size:12px">现场照待摄影组上传</div>
+        </div>
+        <div class="m-card">
+          <div class="row" style="gap:12px">
+            <div class="rank">88</div>
+            <div class="grow"><div style="font-weight:600">贪心不贪</div><div class="muted" style="font-size:12px">周一、吴二、郑三 · <span class="num">304-012</span></div></div>
+            <div style="text-align:right"><b class="num" style="font-size:20px">4</b><div class="muted" style="font-size:11px">题 · 512 分钟</div></div>
+          </div>
+          <div class="row-between mt-12" style="font-size:12px"><span class="muted">检录</span><span style="color:var(--ok)">已完成</span></div>
+          <div class="steps7 mt-8"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></div>
+        </div>
+      </div>
+      <div class="m-tabbar">
+        <div class="t active"><i data-icon="users"></i>队伍</div>
+        <div class="t"><i data-icon="trophy"></i>榜单</div>
+        <div class="t"><span class="scan-fab"><i data-icon="scan"></i></span></div>
+        <div class="t"><i data-icon="message"></i>通知</div>
+        <div class="t"><i data-icon="user"></i>我的</div>
+      </div>
+    </div></div>
+    <div class="phone-caption">⑨ 教练 · 我指导的队伍</div>
+  </div>
+
+  <!-- ⑩ 教练查看画面（主办方开启时） -->
+  <div class="phone-wrap">
+    <div class="phone"><div class="phone-screen" style="background:#0b1220;color:#e4e7ec">
+      <div class="m-status" style="background:#0b1220;color:#e4e7ec"><span>9:41</span><span>●●● ▮</span></div>
+      <div style="padding:6px 16px 12px" class="row-between">
+        <span class="row" style="gap:6px"><i data-icon="arrowLeft"></i><b>星辰大海</b></span>
+        <span class="num" style="font-size:13px;color:#98a2b3">302-017</span>
+      </div>
+      <div style="position:relative;margin:0 0 12px;aspect-ratio:16/10;background:linear-gradient(180deg,#1e293b 0 18px,#0f172a 18px);overflow:hidden">
+        <div style="position:absolute;left:12px;right:38%;top:30px;display:flex;flex-direction:column;gap:7px">
+          <i style="height:5px;border-radius:3px;background:#334155;display:block"></i><i style="height:5px;width:70%;border-radius:3px;background:#3b5bdb55;display:block"></i><i style="height:5px;border-radius:3px;background:#334155;display:block"></i><i style="height:5px;width:50%;border-radius:3px;background:#12b76a44;display:block"></i><i style="height:5px;border-radius:3px;background:#334155;display:block"></i><i style="height:5px;width:80%;border-radius:3px;background:#334155;display:block"></i>
+        </div>
+        <div style="position:absolute;right:0;top:18px;bottom:0;width:34%;background:#0b1220;border-left:1px solid #1e293b"></div>
+        <span style="position:absolute;left:10px;top:24px;transform:none;display:inline-flex;align-items:center;gap:5px;padding:1px 7px;border-radius:4px;background:rgba(247,144,9,.9);color:#fff;font-size:11px;font-weight:600;top:auto;bottom:10px">延迟 1 分钟</span>
+        <div style="position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;transform:rotate(-18deg);color:rgba(255,255,255,.13);font-size:18px;font-weight:600;letter-spacing:.1em;text-align:center;line-height:2.4">张老师 10:40<br>张老师 10:40</div>
+      </div>
+      <div style="padding:0 16px;font-size:13px;color:#98a2b3;line-height:1.8">
+        <div class="row-between"><span>排名</span><span class="num" style="color:#e4e7ec">#12 · 5 题</span></div>
+        <div class="row-between"><span>开放时段</span><span style="color:#e4e7ec">比赛进行中</span></div>
+        <div style="margin-top:14px;padding:10px 12px;border-radius:10px;background:#101828;font-size:12px">画面查看由主办方开启，仅限本人指导的队伍。查看记录会留存在操作日志中。</div>
+      </div>
+    </div></div>
+    <div class="phone-caption">⑩ 教练 · 查看画面（主办方开启时）</div>
+  </div>
+
+</div>
+
+<div class="proto-note"><b>原型说明</b>10 个手机框分别对应 03 §3 的移动端页面。可交互：③“确认送达”、⑤“上传”、⑧长按 2 秒暂停。双击此便签可折叠。</div>
+
+<script src="assets/app.js"></script>
+<script>
+  UI.init();
+  // 小地图：5 排 × 8 列，目标第 3 排右数第 2 位
+  const mm = document.getElementById('mm');
+  for (let r = 0; r < 5; r++) for (let c = 0; c < 8; c++) {
+    const i = document.createElement('i');
+    if (r === 2 && c === 6) i.className = 'me';
+    mm.appendChild(i);
+  }
+  // 监考机位墙：6 × 7
+  const pg = document.getElementById('pg');
+  const special = { 16: 'danger sel', 9: 'warn', 23: 'warn', 30: 'offline', 41: 'empty-seat' };
+  for (let n = 1; n <= 42; n++) {
+    const d = document.createElement('div');
+    d.className = 'ps ' + (special[n - 1] || '');
+    d.textContent = String(n).padStart(3, '0');
+    pg.appendChild(d);
+  }
+  // 长按确认
+  const hold = document.getElementById('hold'), ht = document.getElementById('hold-t');
+  let timer;
+  const start = () => { if (hold.classList.contains('done')) return; hold.classList.add('holding'); ht.textContent = '继续按住…'; timer = setTimeout(() => { hold.classList.remove('holding'); hold.classList.add('done'); ht.textContent = '已暂停 · 点击恢复'; UI.toast('全场已暂停', 'warn'); }, 2000); };
+  const cancel = () => { if (hold.classList.contains('done')) return; clearTimeout(timer); hold.classList.remove('holding'); ht.textContent = '按住 2 秒暂停'; };
+  hold.addEventListener('mousedown', start); hold.addEventListener('touchstart', start);
+  ['mouseup', 'mouseleave', 'touchend'].forEach((e) => hold.addEventListener(e, cancel));
+  hold.addEventListener('click', () => { if (hold.classList.contains('done')) { hold.classList.remove('done'); ht.textContent = '按住 2 秒暂停'; UI.toast('比赛已恢复', 'ok'); } });
+</script>
+</body>
+</html>

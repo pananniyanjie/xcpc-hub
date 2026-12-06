@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>考试端策略 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px; min-height: 40px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: #fff; align-items: center; }
+  .chips:focus-within { border-color: var(--brand-500); box-shadow: 0 0 0 3px var(--brand-100); }
+  .chip { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 6px 0 10px; border-radius: 6px; background: var(--gray-100); font-family: var(--font-mono); font-size: 12.5px; }
+  .chip .x { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 4px; cursor: pointer; color: var(--text-3); }
+  .chip .x:hover { background: var(--gray-200); color: var(--text-1); }
+  .chip.bad { background: var(--danger-bg); color: #b42318; box-shadow: 0 0 0 1px var(--danger-border) inset; }
+  .chip.ok .icon { color: var(--ok); }
+  .chips input { border: 0; outline: none; flex: 1; min-width: 160px; font: inherit; font-size: 13px; height: 26px; }
+  .save-bar { position: sticky; bottom: 0; margin: 24px -24px -48px; padding: 12px 24px; background: rgba(255,255,255,.96); border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; backdrop-filter: blur(4px); }
+  .pane { margin-top: 16px; }
+  .seg-sm button { height: 24px; padding: 0 10px; font-size: 12px; }
+  .seg-sm button.active.ignore { color: var(--text-2); }
+  .seg-sm button.active.watch { color: #b54708; }
+  .seg-sm button.active.block { color: #b42318; }
+  .ui-preview { border-radius: 10px; border: 1px solid var(--border); overflow: hidden; background: #f4f6f9; }
+  .ui-preview .bar { height: 40px; background: #fff; border-bottom: 1px solid var(--border); display: flex; align-items: center; padding: 0 14px; gap: 10px; font-size: 13px; }
+  .ui-preview .bar .seatno { font-family: var(--font-num); font-weight: 600; font-size: 16px; }
+  .ui-preview .content { height: 200px; display: grid; place-items: center; color: var(--text-4); font-size: 13px; }
+  .learn-hero { display: flex; gap: 24px; align-items: center; }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+
+  <div class="page-header">
+    <div>
+      <div class="crumbs">赛前准备 <i data-icon="chevronRight" class="icon-sm"></i> 考试端策略</div>
+      <h1>考试端策略</h1>
+    </div>
+    <div class="actions">
+      <span class="muted" style="font-size:13px">当前版本 <span class="num">v7</span> · 12 月 5 日 16:20 由 林知远 推送</span>
+      <button class="btn"><i data-icon="history"></i>版本记录</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="tabs" data-group="pol">
+      <div class="tab active" data-pane="p-net">网络访问</div>
+      <div class="tab" data-pane="p-mon">行为监控 <span class="count">9</span></div>
+      <div class="tab" data-pane="p-ui">考试端界面</div>
+      <div class="tab" data-pane="p-learn">环境学习 <span class="count">23</span></div>
+    </div>
+
+    <!-- 网络访问 -->
+    <div id="p-net" data-pane-group="pol" class="card-body">
+      <div class="form-row"><div class="label">执行方式</div>
+        <div class="grid grid-3" data-option-group="mode" style="gap:10px">
+          <div class="option-card active"><span class="radio"></span><div><div class="title">严格白名单</div><div class="desc">只允许访问下方列出的网站</div></div></div>
+          <div class="option-card"><span class="radio"></span><div><div class="title">仅记录</div><div class="desc">不拦截，记录所有访问供事后核查</div></div></div>
+          <div class="option-card"><span class="radio"></span><div><div class="title">不限制</div><div class="desc">适合装机调试，正式比赛请勿使用</div></div></div>
+        </div>
+      </div>
+      <div class="form-row"><div class="label">允许访问的网站<small>支持 *.example.com</small></div>
+        <div class="field">
+          <div class="chips" id="chips">
+            <span class="chip ok"><i data-icon="check" class="icon-sm"></i>oj.zjcpc.edu.cn<span class="x"><i data-icon="x" class="icon-sm"></i></span></span>
+            <span class="chip ok"><i data-icon="check" class="icon-sm"></i>*.cdn.zjcpc.edu.cn<span class="x"><i data-icon="x" class="icon-sm"></i></span></span>
+            <span class="chip ok"><i data-icon="check" class="icon-sm"></i>zh.cppreference.com<span class="x"><i data-icon="x" class="icon-sm"></i></span></span>
+            <span class="chip ok"><i data-icon="check" class="icon-sm"></i>docs.oracle.com<span class="x"><i data-icon="x" class="icon-sm"></i></span></span>
+            <span class="chip bad" title="不是有效的网址">https//docs.python<span class="x"><i data-icon="x" class="icon-sm"></i></span></span>
+            <input id="chip-in" placeholder="输入网址后回车，或粘贴多行">
+          </div>
+          <span class="error">1 项格式不正确：https//docs.python</span>
+        </div>
+      </div>
+      <div class="form-row"><div class="label">只允许特定路径<small>可选</small></div>
+        <div class="field">
+          <div class="chips">
+            <span class="chip">docs.oracle.com/en/java/javase/17/<span class="x"><i data-icon="x" class="icon-sm"></i></span></span>
+            <input placeholder="如 docs.python.org/3/">
+          </div>
+          <span class="hint">填写后，该网站只能访问这些路径之下的页面。</span>
+        </div>
+      </div>
+      <div class="form-row"><div class="label">允许的内网地址<small>可选</small></div>
+        <div class="chips">
+          <span class="chip">10.30.2.0/24<span class="x"><i data-icon="x" class="icon-sm"></i></span></span>
+          <input placeholder="如 10.30.2.10 或 10.30.2.0/24">
+        </div>
+      </div>
+      <div class="form-row"><div class="label">生效范围</div>
+        <div class="col">
+          <div class="segmented"><button class="active">全部机房</button><button>指定机房</button></div>
+          <span class="hint">考试端与平台自身的通信始终放行，无需添加。</span>
+        </div>
+      </div>
+      <div class="form-row"><div class="label">上次推送结果</div>
+        <div>
+          <div class="row"><span class="status ok">已生效 <b class="num">184</b> / 186 台</span><a href="console-devices.html?policy=failed" style="margin-left:8px">查看 2 台未生效</a></div>
+          <div class="progress ok mt-8" style="max-width:360px"><i style="width:98.9%"></i></div>
+          <div class="muted mt-8" style="font-size:12px">303-021、305-008 离线，上线后会自动更新。</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 行为监控 -->
+    <div id="p-mon" data-pane-group="pol" class="hidden">
+      <div class="toolbar">
+        <div class="input-icon" style="width:240px"><i data-icon="search"></i><input class="input" placeholder="搜索规则"></div>
+        <span class="filter-chip">类型 <i data-icon="chevronDown" class="icon-sm"></i></span>
+        <span class="filter-chip">处理方式 <i data-icon="chevronDown" class="icon-sm"></i></span>
+        <div class="grow"></div>
+        <button class="btn btn-primary btn-sm"><i data-icon="plus" class="icon-sm"></i>新建规则</button>
+      </div>
+      <table class="table">
+        <thead><tr><th>规则</th><th>类型</th><th>处理方式</th><th>告警级别</th><th>命中</th><th class="cell-actions"></th></tr></thead>
+        <tbody id="rules"></tbody>
+      </table>
+    </div>
+
+    <!-- 界面 -->
+    <div id="p-ui" data-pane-group="pol" class="card-body hidden">
+      <div class="grid" style="grid-template-columns:minmax(0,1fr) 420px;gap:32px">
+        <div>
+          <div class="form-row"><div class="label">顶栏显示</div><div class="col" style="gap:10px;padding-top:6px">
+            <label class="check"><input type="checkbox" checked>机位号（大字）</label>
+            <label class="check"><input type="checkbox" checked>队名与学校</label>
+            <label class="check"><input type="checkbox">队员照片</label>
+            <label class="check"><input type="checkbox" checked>剩余时间</label>
+          </div></div>
+          <div class="form-row"><div class="label">选手可用功能</div><div class="col" style="gap:10px;padding-top:6px">
+            <label class="check"><input type="checkbox" checked>呼叫工作人员</label>
+            <label class="check"><input type="checkbox" checked>代码打印</label>
+            <label class="check"><input type="checkbox">电子题面</label>
+            <label class="check"><input type="checkbox">本机房概览</label>
+          </div></div>
+          <div class="form-row"><div class="label">锁屏画面</div><div class="col">
+            <div class="segmented"><button class="active">赛事横幅 + 机位号</button><button>仅机位号</button></div>
+            <span class="hint">横幅图片在“赛事设置”中上传。</span>
+          </div></div>
+          <div class="form-row"><div class="label">主题</div><div class="segmented"><button class="active">浅色</button><button>深色</button></div></div>
+        </div>
+        <div>
+          <div class="field-label mb-8">预览</div>
+          <div class="ui-preview">
+            <div class="bar"><span class="seatno">302-017</span><span>星辰大海 · 浙江大学</span><span class="grow"></span><span class="num">02:41:16</span><span class="tag">呼叫</span><span class="tag">打印</span></div>
+            <div class="content">评测系统页面</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 环境学习 -->
+    <div id="p-learn" data-pane-group="pol" class="hidden">
+      <div class="card-body" style="border-bottom:1px solid var(--border)">
+        <div class="learn-hero">
+          <div class="grow">
+            <div style="font-weight:600">环境学习</div>
+            <div class="muted" style="font-size:13px;margin-top:2px">比赛前在干净机器上运行一段时间，自动收集正常出现的程序、网站和文件，再决定哪些需要监控。</div>
+          </div>
+          <span class="status info pulse">302 机房学习中 · 剩余 12 分钟</span>
+          <button class="btn" onclick="UI.openModal('learn')"><i data-icon="play"></i>开始学习</button>
+        </div>
+      </div>
+      <div class="toolbar">
+        <div class="segmented"><button class="active">待处理 <span class="num">23</span></button><button>已处理 <span class="num">61</span></button></div>
+        <span class="filter-chip">类型 <i data-icon="chevronDown" class="icon-sm"></i></span>
+        <div class="grow"></div>
+        <button class="btn btn-sm">全部按建议处理</button>
+      </div>
+      <table class="table">
+        <thead><tr><th class="cell-check"><input type="checkbox" id="all"></th><th>名称</th><th>类型</th><th>出现在</th><th>建议</th><th class="cell-actions">处理方式</th></tr></thead>
+        <tbody>
+          <tr><td class="cell-check"><input type="checkbox" class="rc"></td><td><div class="primary-text">Visual Studio Code</div><div class="secondary-text mono">code.exe · Microsoft Corporation</div></td><td>程序</td><td class="num">186 台</td><td><span class="tag tag-ok">忽略</span></td><td class="cell-actions"><div class="segmented seg-sm"><button class="active">忽略</button><button>关注</button><button>阻止</button></div></td></tr>
+          <tr><td class="cell-check"><input type="checkbox" class="rc"></td><td><div class="primary-text">搜狗输入法云联想</div><div class="secondary-text mono">sogoucloud.exe · Sogou Inc.</div></td><td>程序</td><td class="num">142 台</td><td><span class="tag tag-warn">关注</span></td><td class="cell-actions"><div class="segmented seg-sm"><button>忽略</button><button class="active">关注</button><button>阻止</button></div></td></tr>
+          <tr><td class="cell-check"><input type="checkbox" class="rc"></td><td><div class="primary-text">chatgpt.com</div><div class="secondary-text">由 chrome.exe 访问</div></td><td>网站</td><td class="num">3 台</td><td><span class="tag tag-danger">阻止</span></td><td class="cell-actions"><div class="segmented seg-sm"><button>忽略</button><button>关注</button><button class="active">阻止</button></div></td></tr>
+          <tr><td class="cell-check"><input type="checkbox" class="rc"></td><td><div class="primary-text">fft_template.cpp</div><div class="secondary-text mono">E:\usb_templates\ · U 盘</div></td><td>文件</td><td class="num">1 台</td><td><span class="tag tag-danger">阻止</span></td><td class="cell-actions"><div class="segmented seg-sm"><button>忽略</button><button>关注</button><button class="active">阻止</button></div></td></tr>
+          <tr><td class="cell-check"><input type="checkbox" class="rc"></td><td><div class="primary-text">向日葵远程控制</div><div class="secondary-text mono">SunloginClient.exe</div></td><td>程序</td><td class="num">8 台</td><td><span class="tag tag-danger">阻止</span></td><td class="cell-actions"><div class="segmented seg-sm"><button>忽略</button><button>关注</button><button class="active">阻止</button></div></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="save-bar">
+    <span class="row"><span class="status warn">有 2 项未推送的修改</span></span>
+    <div class="row"><button class="btn">放弃修改</button><button class="btn btn-primary" onclick="UI.toast('策略 v8 已推送，正在等待 186 台设备确认')"><i data-icon="send"></i>保存并推送</button></div>
+  </div>
+
+</div></main>
+
+<div class="bulk-bar" id="bulk">
+  <span>已选 <b class="num" id="bn">0</b> 项</span><span class="sep"></span>
+  <button class="btn btn-sm">设为忽略</button><button class="btn btn-sm">设为关注</button><button class="btn btn-sm">设为阻止</button>
+  <button class="btn btn-sm" onclick="document.querySelectorAll('.rc').forEach(c=>c.checked=false);sync()"><i data-icon="x" class="icon-sm"></i></button>
+</div>
+
+<div class="mask" id="learn" onclick="if(event.target===this)UI.closeModal('learn')">
+  <div class="modal">
+    <div class="modal-head"><div><h3>开始环境学习</h3><p>学习期间不拦截任何访问，请确保机器处于比赛前的干净状态。</p></div></div>
+    <div class="modal-body form">
+      <div class="field"><label>机房</label>
+        <div class="row wrap" style="gap:12px"><label class="check"><input type="checkbox" checked>302 机房（40 台）</label><label class="check"><input type="checkbox" checked>303 机房（48 台）</label><label class="check"><input type="checkbox">305 机房（50 台）</label><label class="check"><input type="checkbox">306 机房（48 台）</label></div>
+      </div>
+      <div class="field"><label>时长</label><div class="segmented"><button>15 分钟</button><button class="active">30 分钟</button><button>60 分钟</button></div></div>
+      <div class="field"><label>管理员口令</label><input class="input" type="password" placeholder="考试端需要验证口令后才会进入学习"><span class="hint">口令只用于本次学习，会记录在操作日志中。</span></div>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('learn')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('learn');UI.toast('88 台设备开始学习')">开始学习</button></div></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>原型说明 · 考试端策略</b>白名单用标签输入，逐项校验；推送后显示逐台生效结果；“环境学习”替代原“自学习三态标注台”。双击收起。</div>
+
+<script src="assets/app.js"></script>
+<script>
+const RULES = [
+  ['远程控制软件', '程序', 'block', '高危', 0],
+  ['AI 问答网站', '网站', 'block', '高危', 3],
+  ['U 盘中的源代码文件', '文件', 'block', '高危', 1],
+  ['即时通讯软件', '程序', 'block', '高危', 0],
+  ['虚拟机', '程序', 'block', '高危', 0],
+  ['USB 存储设备接入', '外设', 'watch', '中', 4],
+  ['第二块显示器', '外设', 'watch', '中', 0],
+  ['输入法云联想', '程序', 'watch', '低', 142],
+  ['系统更新进程', '程序', 'ignore', '—', 186],
+];
+const lvl = { '高危': 'tag-danger', '中': 'tag-warn', '低': 'tag-info', '—': 'tag-idle' };
+document.getElementById('rules').innerHTML = RULES.map(([n, t, a, l, h]) => `
+  <tr><td class="primary-text">${n}</td><td>${t}</td>
+  <td><div class="segmented seg-sm"><button class="ignore ${a === 'ignore' ? 'active' : ''}">忽略</button><button class="watch ${a === 'watch' ? 'active' : ''}">关注</button><button class="block ${a === 'block' ? 'active' : ''}">阻止</button></div></td>
+  <td><span class="tag ${lvl[l]}">${l}</span></td><td class="num">${h} 台</td>
+  <td class="cell-actions"><button class="btn btn-text btn-sm">编辑</button></td></tr>`).join('');
+Shell.mount({ active: 'policy' }); UI.init();
+function sync() { const n = document.querySelectorAll('.rc:checked').length; document.getElementById('bn').textContent = n; document.getElementById('bulk').classList.toggle('show', n > 0); }
+document.querySelectorAll('.rc').forEach(c => c.onchange = sync);
+document.getElementById('all').onchange = (e) => { document.querySelectorAll('.rc').forEach(c => c.checked = e.target.checked); sync(); };
+document.getElementById('chip-in').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || !e.target.value.trim()) return;
+  const v = e.target.value.trim(); const ok = /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(v);
+  const s = document.createElement('span'); s.className = 'chip ' + (ok ? 'ok' : 'bad');
+  s.innerHTML = (ok ? icon('check', 'icon-sm') : '') + v + '<span class="x">' + icon('x', 'icon-sm') + '</span>';
+  e.target.before(s); e.target.value = '';
+});
+document.getElementById('chips').addEventListener('click', (e) => { const x = e.target.closest('.x'); if (x) x.parentElement.remove(); });
+</script>
+</body>
+</html>

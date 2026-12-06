@@ -322,3 +322,66 @@ func (m *Manager) signManifest(pm *PackageManifest) string {
 	}
 	return hex.EncodeToString(mac.Sum(nil))
 }
+
+// GetManifest 读取指定版本的清单。
+func (m *Manager) GetManifest(appID, version string) (*PackageManifest, error) {
+	var raw string
+	if err := m.store.DB.QueryRow(`SELECT manifest_json FROM cas_manifests WHERE app_id = ? AND version = ?`, appID, version).Scan(&raw); err != nil {
+		return nil, err
+	}
+	var out PackageManifest
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+type servedSample struct {
+	at time.Time
+	n  int64
+}
+
+var (
+	servedMu  sync.Mutex
+	servedLog []servedSample
+)
+
+// RecordServed 记录服务器直接发出的分片字节数，用于统计下载速率。
+func (m *Manager) RecordServed(n int64) {
+	servedMu.Lock()
+	defer servedMu.Unlock()
+	now := time.Now()
+	servedLog = append(servedLog, servedSample{now, n})
+	cut := 0
+	for cut < len(servedLog) && now.Sub(servedLog[cut].at) > time.Minute {
+		cut++
+	}
+	servedLog = servedLog[cut:]
+}
+
+// RecentRate 返回最近 30 秒服务器发出的平均字节速率（B/s）。
+func (m *Manager) RecentRate() float64 {
+	servedMu.Lock()
+	defer servedMu.Unlock()
+	var sum int64
+	for _, s := range servedLog {
+		if time.Since(s.at) <= 30*time.Second {
+			sum += s.n
+		}
+	}
+	return float64(sum) / 30
+}
+
+// PeersByRoom 返回最近 2 分钟内活跃、可供同机房下载的缓存节点数（按机房）。
+func (m *Manager) PeersByRoom() map[string]int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	cutoff := time.Now().Add(-2 * time.Minute)
+	out := map[string]int{}
+	for _, p := range m.peers {
+		if p.UpdatedAt.After(cutoff) && p.PeerURL != "" && len(p.Chunks) > 0 {
+			out[p.RoomID]++
+		}
+	}
+	return out
+}

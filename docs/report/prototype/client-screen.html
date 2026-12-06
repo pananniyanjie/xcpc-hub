@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>大屏客户端 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .st { position: absolute; inset: 0; display: none; }
+  .st.on { display: block; animation: fade-in .4s var(--ease); }
+  .center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .brand-mark { width: 88px; height: 88px; border-radius: 22px; display: grid; place-items: center; font-size: 44px; font-weight: 700; color: #fff; background: linear-gradient(135deg, #1e90ff, #00d2ff); box-shadow: 0 0 40px rgba(0,210,255,.45); }
+  /* 自检 */
+  .boot { width: 720px; margin-top: 48px; }
+  .boot .it { display: flex; align-items: center; gap: 16px; height: 64px; padding: 0 24px; border-bottom: 1px solid rgba(64,158,255,.14); font-size: 22px; }
+  .boot .it:last-child { border-bottom: 0; }
+  .boot .ck { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; border: 2px solid #4d6a99; flex: none; }
+  .boot .it.done .ck { border-color: #22e39a; background: rgba(34,227,154,.15); color: #22e39a; }
+  .boot .it.run .ck { border-color: #00d2ff; border-right-color: transparent; animation: spin .8s linear infinite; }
+  .boot .it .v { margin-left: auto; font-size: 18px; color: #8fa8d0; font-family: var(--font-num); }
+  .boot .it.done .v { color: #cfe0ff; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .bar { width: 720px; height: 4px; border-radius: 2px; background: rgba(64,158,255,.15); margin-top: 28px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #1e90ff, #00d2ff); box-shadow: 0 0 12px #00d2ff; transition: width .5s; }
+  /* 配对码 */
+  .code { display: flex; gap: 18px; margin: 36px 0 28px; }
+  .code b { width: 150px; height: 200px; display: grid; place-items: center; font-size: 140px; font-weight: 600; border-radius: 12px; background: rgba(8,25,56,.8); border: 1px solid rgba(64,158,255,.35); box-shadow: inset 0 0 40px rgba(30,144,255,.12), 0 0 30px rgba(0,210,255,.12); }
+  .code .gap { width: 30px; }
+  .meta { display: grid; grid-template-columns: auto auto; gap: 12px 40px; font-size: 22px; }
+  .meta dt { color: #8fa8d0; } .meta dd { margin: 0; font-family: var(--font-num); color: #e6f1ff; }
+  .hint { margin-top: 44px; padding: 14px 28px; border-radius: 40px; font-size: 22px; color: #cfe0ff; background: rgba(30,144,255,.12); border: 1px solid rgba(64,158,255,.3); }
+  .expire { margin-top: 16px; font-size: 18px; }
+  /* 待机 */
+  .idle-name { font-size: 64px; font-weight: 600; letter-spacing: .06em; margin-top: 40px; }
+  .idle-sub { font-size: 26px; margin-top: 14px; }
+  .idle-clock { font-size: 180px; margin-top: 50px; line-height: 1; }
+  .dot-st { position: absolute; right: 28px; bottom: 24px; display: flex; align-items: center; gap: 8px; font-size: 14px; color: #4d6a99; }
+  .dot-st i { width: 8px; height: 8px; border-radius: 50%; background: #22e39a; box-shadow: 0 0 8px #22e39a; }
+  .dot-st.grey i { background: #4d6a99; box-shadow: none; animation: pulse-dot 1.2s infinite; }
+  /* 断线：保持最后画面（模拟榜单） */
+  .lastframe { position: absolute; inset: 60px; }
+  .lf-row { display: grid; grid-template-columns: 80px 1fr 120px 120px; align-items: center; height: 64px; padding: 0 24px; font-size: 24px; border-bottom: 1px solid rgba(64,158,255,.1); }
+  .lf-row.h { color: #8fa8d0; font-size: 18px; height: 48px; }
+  /* 设置面板 */
+  .settings { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); width: 760px; padding: 0 0 8px; }
+  .settings .body { padding: 20px 28px; }
+  .s-row { display: grid; grid-template-columns: 160px 1fr; align-items: center; gap: 16px; min-height: 56px; font-size: 18px; }
+  .s-row label { color: #8fa8d0; }
+  .s-in { height: 42px; border-radius: 6px; background: rgba(2,7,19,.6); border: 1px solid rgba(64,158,255,.35); color: #e6f1ff; padding: 0 14px; font-size: 17px; font-family: var(--font-num); display: flex; align-items: center; }
+  .s-seg { display: inline-flex; padding: 3px; border-radius: 8px; background: rgba(2,7,19,.6); border: 1px solid rgba(64,158,255,.25); }
+  .s-seg button { border: 0; background: transparent; color: #8fa8d0; height: 34px; padding: 0 16px; border-radius: 6px; font-size: 16px; cursor: pointer; }
+  .s-seg button.active { background: #1e90ff; color: #fff; }
+  .s-sw { width: 46px; height: 26px; border-radius: 13px; background: #1e90ff; position: relative; cursor: pointer; }
+  .s-sw::after { content: ""; position: absolute; top: 3px; left: 23px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: left .2s; }
+  .s-sw.off { background: #2a3b5c; } .s-sw.off::after { left: 3px; }
+  .s-foot { display: flex; justify-content: space-between; align-items: center; padding: 16px 28px; border-top: 1px solid rgba(64,158,255,.18); }
+  .s-btn { height: 42px; padding: 0 22px; border-radius: 6px; border: 1px solid rgba(64,158,255,.35); background: rgba(30,144,255,.12); color: #e6f1ff; font-size: 16px; cursor: pointer; }
+  .s-btn.pri { background: #1e90ff; border-color: #1e90ff; }
+  .s-btn.dng { color: #ff4d5e; border-color: rgba(255,77,94,.5); background: transparent; }
+  .lockpad { text-align: center; padding: 30px 28px 24px; }
+  .pin { display: flex; gap: 12px; justify-content: center; margin: 20px 0 10px; }
+  .pin i { width: 46px; height: 56px; border-radius: 8px; border: 1px solid rgba(64,158,255,.35); background: rgba(2,7,19,.6); display: grid; place-items: center; font-style: normal; font-size: 28px; }
+  .dim { position: absolute; inset: 0; background: rgba(2,7,19,.6); backdrop-filter: blur(3px); }
+</style>
+</head>
+<body class="scr-body">
+<div class="scr-viewport">
+<div class="scr" id="scr">
+  <div class="scr-grid"></div>
+  <canvas class="scr-particles" id="pt"></canvas>
+
+  <div class="scr-demo" id="demo">
+    <span>仅原型演示</span>
+    <button data-s="boot" class="active">启动自检</button>
+    <button data-s="pair">配对码</button>
+    <button data-s="idle">已配对待机</button>
+    <button data-s="lost">断线重连</button>
+    <button data-s="set">本机设置</button>
+  </div>
+
+  <!-- ① 启动自检 -->
+  <section class="st on" id="s-boot"><div class="center">
+    <div class="brand-mark">X</div>
+    <div style="font-size:34px;font-weight:600;margin-top:24px;letter-spacing:.08em">XCPC Hub 大屏</div>
+    <div class="scr-muted" style="font-size:18px;margin-top:8px">正在启动 · 版本 2.4.1</div>
+    <div class="scr-panel boot" id="boot">
+      <div class="it" data-v="偏差 3 毫秒"><span class="ck"></span>与服务器校准时间<span class="v">—</span></div>
+      <div class="it" data-v="10.30.0.10 · 延迟 2 毫秒"><span class="ck"></span>连接服务器<span class="v">—</span></div>
+      <div class="it" data-v="Intel UHD 630 · 硬件加速"><span class="ck"></span>检查显卡<span class="v">—</span></div>
+      <div class="it" data-v="1920 × 1080 · 60 Hz"><span class="ck"></span>检查显示器与分辨率<span class="v">—</span></div>
+      <div class="it" data-v="字体与素材 128 项"><span class="ck"></span>加载本地素材<span class="v">—</span></div>
+    </div>
+    <div class="bar"><i id="boot-bar"></i></div>
+  </div></section>
+
+  <!-- ② 配对码 -->
+  <section class="st" id="s-pair"><div class="center">
+    <div class="scr-muted" style="font-size:26px;letter-spacing:.1em">大屏配对码</div>
+    <div class="code scr-num scr-glow"><b>4</b><b>8</b><b>2</b><span class="gap"></span><b>9</b><b>1</b><b>3</b></div>
+    <dl class="meta">
+      <dt>服务器</dt><dd>10.30.0.10:8080</dd>
+      <dt>本机名称</dt><dd>SCREEN-A101-L</dd>
+      <dt>本机地址</dt><dd>10.40.1.21</dd>
+    </dl>
+    <div class="hint">在控制台 · 滚榜与颁奖 · 配对新大屏中输入此配对码</div>
+    <div class="expire scr-weak">配对码 <span class="scr-num" id="exp">09:42</span> 后自动更换</div>
+  </div></section>
+
+  <!-- ③ 已配对待机 -->
+  <section class="st" id="s-idle"><div class="center">
+    <div class="brand-mark" style="width:120px;height:120px;font-size:60px;border-radius:30px">浙</div>
+    <div class="idle-name">2026 浙江省大学生程序设计竞赛</div>
+    <div class="idle-sub scr-muted">12 月 6 日 · 浙江工业大学屏峰校区</div>
+    <div class="idle-clock scr-num scr-glow" id="clock">08:41:16</div>
+    <div class="scr-muted" style="font-size:22px;margin-top:24px">等待播控指令</div>
+    <div class="dot-st"><i></i><span>主会场左屏</span></div>
+  </div></section>
+
+  <!-- ④ 断线重连：保持最后画面 -->
+  <section class="st" id="s-lost">
+    <div class="scr-panel lastframe">
+      <div class="scr-ptitle">实时榜单<small>2026 浙江省大学生程序设计竞赛</small></div>
+      <div class="lf-row h"><span>排名</span><span>队伍</span><span>通过</span><span>罚时</span></div>
+      <div class="lf-row"><span class="scr-num">1</span><span>星辰大海 · 浙江工业大学</span><span class="scr-num">7</span><span class="scr-num">712</span></div>
+      <div class="lf-row"><span class="scr-num">2</span><span>AC 自动机 · 杭州电子科技大学</span><span class="scr-num">6</span><span class="scr-num">633</span></div>
+      <div class="lf-row"><span class="scr-num">3</span><span>贪心不贪 · 浙江大学</span><span class="scr-num">6</span><span class="scr-num">701</span></div>
+      <div class="lf-row"><span class="scr-num">4</span><span>二分查找人生 · 浙江理工大学</span><span class="scr-num">5</span><span class="scr-num">520</span></div>
+      <div class="lf-row"><span class="scr-num">5</span><span>动态规划大师 · 浙江工业大学</span><span class="scr-num">5</span><span class="scr-num">588</span></div>
+    </div>
+    <div class="dot-st grey"><i></i><span>重连中</span></div>
+  </section>
+
+  <!-- ⑤ 本机设置 -->
+  <section class="st" id="s-set">
+    <div class="center" style="opacity:.35"><div class="idle-name">2026 浙江省大学生程序设计竞赛</div></div>
+    <div class="dim"></div>
+    <div class="scr-panel settings" id="lock">
+      <div class="scr-ptitle">本机设置<small>Ctrl + Alt + S</small></div>
+      <div class="lockpad">
+        <div style="font-size:20px">请输入管理口令</div>
+        <div class="scr-muted" style="font-size:15px;margin-top:6px">口令在控制台 · 滚榜与颁奖 · 大屏详情中查看</div>
+        <div class="pin scr-num" id="pin"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="scr-muted" style="font-size:14px">演示：点击此处自动输入</div>
+      </div>
+    </div>
+    <div class="scr-panel settings hidden" id="panel">
+      <div class="scr-ptitle">本机设置<small>SCREEN-A101-L · 已配对“主会场左屏”</small></div>
+      <div class="body">
+        <div class="s-row"><label>服务器地址</label><div class="s-in">10.30.0.10:8080</div></div>
+        <div class="s-row"><label>显示器</label><div class="s-seg"><button class="active">显示器 1 · 1920×1080</button><button>显示器 2 · 3840×2160</button></div></div>
+        <div class="s-row"><label>画面缩放</label><div class="s-seg"><button class="active">自动适配</button><button>100%</button><button>150%</button><button>200%</button></div></div>
+        <div class="s-row"><label>背景粒子</label><span class="s-sw"></span></div>
+        <div class="s-row"><label>特效降级</label><div class="row" style="gap:12px"><span class="s-sw off"></span><span class="scr-muted" style="font-size:15px">关闭粒子与光效，适合性能较弱的电脑</span></div></div>
+        <div class="s-row"><label>当前帧率</label><div class="scr-num scr-ok" style="font-size:18px">59 fps</div></div>
+      </div>
+      <div class="s-foot">
+        <button class="s-btn dng" id="unpair">解除配对</button>
+        <div class="row" style="gap:10px"><button class="s-btn" id="close-set">关闭</button><button class="s-btn pri" id="save-set">保存</button></div>
+      </div>
+    </div>
+  </section>
+</div>
+</div>
+
+<div class="proto-note" style="background:#0b1a3a;border-color:#1e3a6a;color:#cfe0ff"><b>设计要点</b>大屏客户端只做“外壳”：自检、配对、待机、断线保持画面。场景内容由控制台推送。本机设置需管理口令，默认隐藏。双击收起。</div>
+
+<script src="assets/app.js"></script>
+<script>
+hydrateIcons();
+const scr = document.getElementById('scr');
+function fit() { const s = Math.min(innerWidth / 1920, innerHeight / 1080); scr.style.transform = `scale(${s})`; }
+addEventListener('resize', fit); fit();
+
+/* 背景粒子 */
+const cv = document.getElementById('pt'), cx = cv.getContext('2d'); cv.width = 1920; cv.height = 1080;
+const P = Array.from({ length: 50 }, () => ({ x: Math.random() * 1920, y: Math.random() * 1080, vx: (Math.random() - .5) * .3, vy: (Math.random() - .5) * .3 }));
+(function loop() {
+  cx.clearRect(0, 0, 1920, 1080);
+  P.forEach((p) => { p.x = (p.x + p.vx + 1920) % 1920; p.y = (p.y + p.vy + 1080) % 1080; cx.fillStyle = 'rgba(0,210,255,.5)'; cx.fillRect(p.x, p.y, 2, 2); });
+  for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) {
+    const d = Math.hypot(P[i].x - P[j].x, P[i].y - P[j].y);
+    if (d < 140) { cx.strokeStyle = `rgba(30,144,255,${.12 * (1 - d / 140)})`; cx.beginPath(); cx.moveTo(P[i].x, P[i].y); cx.lineTo(P[j].x, P[j].y); cx.stroke(); }
+  }
+  requestAnimationFrame(loop);
+})();
+
+/* 场景切换 */
+let bootTimer = null;
+function show(s) {
+  document.querySelectorAll('.st').forEach((x) => x.classList.toggle('on', x.id === 's-' + s));
+  document.querySelectorAll('#demo button').forEach((b) => b.classList.toggle('active', b.dataset.s === s));
+  if (s === 'boot') runBoot();
+  if (s === 'set') { document.getElementById('lock').classList.remove('hidden'); document.getElementById('panel').classList.add('hidden'); document.querySelectorAll('#pin i').forEach((i) => (i.textContent = '')); }
+}
+document.querySelectorAll('#demo button').forEach((b) => b.addEventListener('click', () => show(b.dataset.s)));
+
+function runBoot() {
+  clearInterval(bootTimer);
+  const items = [...document.querySelectorAll('#boot .it')];
+  items.forEach((it) => { it.className = 'it'; it.querySelector('.v').textContent = '—'; it.querySelector('.ck').innerHTML = ''; });
+  let i = 0; document.getElementById('boot-bar').style.width = '0';
+  items[0].classList.add('run');
+  bootTimer = setInterval(() => {
+    const it = items[i]; it.classList.remove('run'); it.classList.add('done');
+    it.querySelector('.ck').innerHTML = icon('check', 'icon-sm'); it.querySelector('.v').textContent = it.dataset.v;
+    i++; document.getElementById('boot-bar').style.width = (i / items.length) * 100 + '%';
+    if (i < items.length) items[i].classList.add('run');
+    else { clearInterval(bootTimer); setTimeout(() => { if (document.getElementById('s-boot').classList.contains('on')) show('pair'); }, 1200); }
+  }, 700);
+}
+runBoot();
+
+/* 配对码倒计时 */
+let exp = 582;
+setInterval(() => { exp = exp > 0 ? exp - 1 : 600; document.getElementById('exp').textContent = `${String(Math.floor(exp / 60)).padStart(2, '0')}:${String(exp % 60).padStart(2, '0')}`; }, 1000);
+
+/* 时钟 */
+const t0 = Date.now(), base = 8 * 3600 + 41 * 60 + 16;
+setInterval(() => { const s = base + Math.floor((Date.now() - t0) / 1000); document.getElementById('clock').textContent = [s / 3600, (s / 60) % 60, s % 60].map((x) => String(Math.floor(x)).padStart(2, '0')).join(':'); }, 1000);
+
+/* 设置面板：口令 → 面板 */
+document.getElementById('lock').addEventListener('click', () => {
+  const cells = [...document.querySelectorAll('#pin i')]; let k = 0;
+  const t = setInterval(() => { cells[k].textContent = '•'; k++; if (k === cells.length) { clearInterval(t); setTimeout(() => { document.getElementById('lock').classList.add('hidden'); document.getElementById('panel').classList.remove('hidden'); }, 300); } }, 120);
+});
+document.querySelectorAll('#panel .s-seg').forEach((seg) => seg.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { seg.querySelectorAll('button').forEach((x) => x.classList.remove('active')); b.classList.add('active'); })));
+document.querySelectorAll('#panel .s-sw').forEach((s) => s.addEventListener('click', () => s.classList.toggle('off')));
+document.getElementById('close-set').onclick = () => show('idle');
+document.getElementById('save-set').onclick = () => { UI.toast('设置已保存'); show('idle'); };
+document.getElementById('unpair').onclick = () => { if (confirm('解除配对后，本机将显示新的配对码，控制台需要重新配对。继续？')) show('pair'); };
+document.addEventListener('keydown', (e) => { if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); show('set'); } if (e.key === 'Escape' && document.getElementById('s-set').classList.contains('on')) show('idle'); });
+</script>
+</body>
+</html>

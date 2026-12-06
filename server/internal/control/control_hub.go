@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -20,7 +22,17 @@ type Scope struct {
 	Target string `json:"target"` // client_id | room_id | client_type | contest_id ("*" = all)
 }
 
+type CommandTarget struct {
+	ClientID, ClientType, ContestID, RoomID, SeatID, SeatCode string
+}
+
+func (t CommandTarget) matches(info HelloPayload) bool {
+	return t.ClientType == info.ClientType && t.ContestID == info.ContestID && t.RoomID == info.RoomID && t.SeatID == info.SeatID
+}
+
 type Frame struct {
+	target *CommandTarget // Server-side routing snapshot for a batch command.
+
 	Ver     int             `json:"ver"`
 	MsgID   string          `json:"msg_id"`
 	Kind    string          `json:"kind"` // HELLO | TELEMETRY | CMD | ACK | EVENT | LEARNING_BATCH
@@ -53,15 +65,18 @@ type ClientConn struct {
 }
 
 type OnEventFunc func(client HelloPayload, frame Frame)
+type OnPresenceFunc func(client HelloPayload, online bool, observedAt time.Time)
 
 type Hub struct {
-	mu       sync.RWMutex
-	store    *storage.Store
-	bus      *bus.EventBus
-	clients  map[string]*ClientConn
-	pending  map[string][]Frame // offline command mailbox keyed by client_id
-	upgrader websocket.Upgrader
-	onEvent  OnEventFunc
+	mu         sync.RWMutex
+	presenceMu sync.Mutex
+	store      *storage.Store
+	bus        *bus.EventBus
+	clients    map[string]*ClientConn
+	pending    map[string][]Frame // offline command mailbox keyed by client_id
+	upgrader   websocket.Upgrader
+	onEvent    OnEventFunc
+	onPresence OnPresenceFunc
 }
 
 func NewHub(store *storage.Store, evBus *bus.EventBus) *Hub {
@@ -82,9 +97,17 @@ func (h *Hub) SetEventHandler(fn OnEventFunc) {
 	h.mu.Unlock()
 }
 
+func (h *Hub) SetPresenceHandler(fn OnPresenceFunc) {
+	h.mu.Lock()
+	h.onPresence = fn
+	h.mu.Unlock()
+}
+
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
+	peer := clientIP(r)
 	ws, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
+		log.Printf("[控制通道] %s 握手失败：%v（client_id=%s）", peer, err, r.URL.Query().Get("client_id"))
 		return
 	}
 
@@ -101,16 +124,23 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	hello.ClientType = r.URL.Query().Get("client_type")
 	hello.RoomID = r.URL.Query().Get("room_id")
 	hello.ContestID = r.URL.Query().Get("contest_id")
-	hello.IPAddr = r.RemoteAddr
+	hello.IPAddr = hostOnly(r.RemoteAddr)
 
+	_ = ws.SetReadDeadline(time.Now().Add(20 * time.Second))
 	_, raw, err := ws.ReadMessage()
 	if err != nil {
+		log.Printf("[控制通道] %s 连上后未发送 HELLO 即断开：%v（client_id=%s）", peer, err, hello.ClientID)
 		_ = ws.Close()
 		return
 	}
+	_ = ws.SetReadDeadline(time.Now().Add(90 * time.Second))
 	var first Frame
 	if err := json.Unmarshal(raw, &first); err == nil && first.Kind == "HELLO" {
 		_ = json.Unmarshal(first.Payload, &hello)
+	}
+	// 客户端上报的本机地址为空或不是合法地址时，退回连接来源地址
+	if hello.IPAddr = strings.TrimSpace(hello.IPAddr); net.ParseIP(hello.IPAddr) == nil {
+		hello.IPAddr = hostOnly(r.RemoteAddr)
 	}
 	if hello.ClientID == "" {
 		hello.ClientID = newID("dev")
@@ -123,6 +153,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.authenticateAndBindDevice(r, &hello); err != nil {
+		log.Printf("[控制通道] 拒绝 %s 连接：%v（client_id=%s type=%s fp=%s）", peer, err, hello.ClientID, hello.ClientType, shortFP(hello.MachineFP))
 		_ = ws.WriteControl(websocket.CloseMessage,
 			websocket.FormatCloseMessage(4403, err.Error()),
 			time.Now().Add(time.Second))
@@ -138,8 +169,26 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.register(cc)
+	log.Printf("[控制通道] 上线 %s（%s，room=%s seat=%s contest=%s v%s）来自 %s", hello.ClientID, hello.ClientType, hello.RoomID, hello.SeatID, hello.ContestID, hello.Version, peer)
 	go h.writePump(cc)
 	h.readPump(cc)
+}
+
+func clientIP(r *http.Request) string {
+	if f := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); f != "" {
+		return f
+	}
+	return r.RemoteAddr
+}
+
+func shortFP(fp string) string {
+	if len(fp) > 10 {
+		return fp[:10] + "…"
+	}
+	if fp == "" {
+		return "（空）"
+	}
+	return fp
 }
 
 func (h *Hub) isAuthorizedStaffToken(r *http.Request) bool {
@@ -207,6 +256,9 @@ func (h *Hub) authenticateAndBindDevice(r *http.Request, hello *HelloPayload) er
 		}
 		if dbSeat != "" {
 			hello.SeatID = dbSeat
+		} else if hello.ClientType == "exam" {
+			// 已登记的考试机：机位只能由服务器分配（登记、扫码绑定、换座）。服务器已解绑时不接受客户端带来的旧机位
+			hello.SeatID = ""
 		}
 		if dbContest != "" {
 			hello.ContestID = dbContest
@@ -216,30 +268,67 @@ func (h *Hub) authenticateAndBindDevice(r *http.Request, hello *HelloPayload) er
 }
 
 func (h *Hub) register(cc *ClientConn) {
+	observedAt := time.Now()
+	h.presenceMu.Lock()
 	h.mu.Lock()
-	if old, ok := h.clients[cc.Info.ClientID]; ok {
+	old, replacing := h.clients[cc.Info.ClientID]
+	if replacing {
 		_ = old.Conn.Close()
 	}
 	h.clients[cc.Info.ClientID] = cc
 	offlineQueue := h.pending[cc.Info.ClientID]
 	delete(h.pending, cc.Info.ClientID)
+	info, onPresence := cc.Info, h.onPresence
 	h.mu.Unlock()
 
-	h.upsertDeviceDB(cc.Info, "online")
+	h.upsertDeviceDB(info, "online")
+	if !replacing && onPresence != nil {
+		onPresence(info, true, observedAt)
+	}
+	h.bus.PublishSystem(bus.SystemEvent{
+		ContestID: info.ContestID,
+		Topic:     "device",
+		Payload:   map[string]interface{}{"event": "online", "client": info},
+	})
+	h.presenceMu.Unlock()
 	for _, f := range offlineQueue {
+		if f.target != nil {
+			h.mu.Lock()
+			if h.clients[cc.Info.ClientID] == cc {
+				h.deliverBatchFrame(cc, f)
+			} else {
+				h.setBatchReceipt(f, "FAILED", "设备连接已更换")
+			}
+			h.mu.Unlock()
+			continue
+		}
 		select {
 		case cc.SendCh <- f:
+			nowISO := time.Now().Format(time.RFC3339)
+			_, _ = h.store.DB.Exec(`
+				UPDATE command_receipts SET status = 'SENT', message = '设备上线已补发', updated_at = ?
+				WHERE command_id = ? AND client_id = ?
+			`, nowISO, f.MsgID, cc.Info.ClientID)
+			h.bus.PublishSystem(bus.SystemEvent{
+				ContestID: cc.Info.ContestID,
+				Topic:     "command-receipt",
+				Payload: map[string]interface{}{
+					"command_id": f.MsgID,
+					"client_id":  cc.Info.ClientID,
+					"status":     "SENT",
+					"message":    "设备上线已补发",
+					"updated_at": nowISO,
+				},
+			})
 		default:
 		}
 	}
-	h.bus.PublishSystem(bus.SystemEvent{
-		ContestID: cc.Info.ContestID,
-		Topic:     "device",
-		Payload:   map[string]interface{}{"event": "online", "client": cc.Info},
-	})
 }
 
 func (h *Hub) unregister(cc *ClientConn) {
+	observedAt := time.Now()
+	h.presenceMu.Lock()
+	defer h.presenceMu.Unlock()
 	removed := false
 	h.mu.Lock()
 	if cur, ok := h.clients[cc.Info.ClientID]; ok && cur == cc {
@@ -247,16 +336,54 @@ func (h *Hub) unregister(cc *ClientConn) {
 		close(cc.SendCh)
 		removed = true
 	}
+	info, onPresence := cc.Info, h.onPresence
 	h.mu.Unlock()
 	if removed {
 		_, _ = h.store.DB.Exec(`UPDATE devices SET status='offline', last_seen_at=? WHERE client_id=?`,
-			time.Now().Format(time.RFC3339), cc.Info.ClientID)
+			observedAt.Format(time.RFC3339), info.ClientID)
+		if onPresence != nil {
+			onPresence(info, false, observedAt)
+		}
 		h.bus.PublishSystem(bus.SystemEvent{
-			ContestID: cc.Info.ContestID,
+			ContestID: info.ContestID,
 			Topic:     "device",
-			Payload:   map[string]interface{}{"event": "offline", "client": cc.Info},
+			Payload:   map[string]interface{}{"event": "offline", "client": info},
 		})
 	}
+}
+
+func commandResult(payload json.RawMessage) (string, string) {
+	var ack struct {
+		OK      *bool  `json:"ok"`
+		Success *bool  `json:"success"`
+		Status  string `json:"status"`
+		Ignored bool   `json:"ignored"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(payload, &ack) != nil {
+		return "SENT", "已收到回执，等待有效执行结果"
+	}
+	if ack.Ignored {
+		return "FAILED", "客户端不支持此指令"
+	}
+	// 客户端收到指令、尚未执行完毕（“已送达”）；执行结果随后以 EXECUTED / FAILED 上报
+	if strings.EqualFold(ack.Status, "DELIVERED") {
+		if ack.Message == "" {
+			ack.Message = "客户端已收到，正在执行"
+		}
+		return "DELIVERED", ack.Message
+	}
+	if (ack.OK != nil && !*ack.OK) || (ack.Success != nil && !*ack.Success) || strings.EqualFold(ack.Status, "FAILED") || ack.Error != "" {
+		if ack.Error != "" {
+			return "FAILED", ack.Error
+		}
+		return "FAILED", ack.Message
+	}
+	if strings.EqualFold(ack.Status, "EXECUTED") || (ack.Status == "" && (ack.OK != nil || ack.Success != nil)) {
+		return "EXECUTED", ack.Message
+	}
+	return "SENT", ack.Message
 }
 
 func (h *Hub) readPump(cc *ClientConn) {
@@ -267,6 +394,11 @@ func (h *Hub) readPump(cc *ClientConn) {
 	for {
 		_, raw, err := cc.Conn.ReadMessage()
 		if err != nil {
+			if websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+				log.Printf("[控制通道] 断开 %s：%v（上次心跳 %s 前）", cc.Info.ClientID, err, time.Since(cc.LastSeen).Round(time.Second))
+			} else {
+				log.Printf("[控制通道] 下线 %s", cc.Info.ClientID)
+			}
 			return
 		}
 		_ = cc.Conn.SetReadDeadline(time.Now().Add(90 * time.Second))
@@ -277,37 +409,90 @@ func (h *Hub) readPump(cc *ClientConn) {
 			continue
 		}
 		switch f.Kind {
-		case "TELEMETRY":
+		case "TELEMETRY", "HELLO":
+			// 心跳（以及会话中途补发的 HELLO）只更新遥测、推流标记和版本。
+			// 机房 / 机位 / 赛事的绑定以服务器数据库为准：解绑、热替换、挤占后，客户端内存里的旧绑定不能写回去，
+			// 也不能借心跳把自己改到别的机位上（绕过 HELLO 时的绑定校验）。
 			var patch HelloPayload
 			if err := json.Unmarshal(f.Payload, &patch); err == nil {
+				tele := patch.Telemetry
+				if len(tele) == 0 {
+					tele = f.Payload
+				}
 				h.mu.Lock()
-				if patch.RoomID != "" {
-					cc.Info.RoomID = patch.RoomID
-				}
-				if patch.SeatID != "" {
-					cc.Info.SeatID = patch.SeatID
-				}
-				if patch.ContestID != "" {
-					cc.Info.ContestID = patch.ContestID
-				}
 				if patch.HLSURL != "" {
 					cc.Info.HLSURL = patch.HLSURL
 				}
-				if len(patch.Telemetry) > 0 {
-					cc.Info.Telemetry = patch.Telemetry
-				} else {
-					cc.Info.Telemetry = f.Payload
+				if patch.Version != "" {
+					cc.Info.Version = patch.Version
 				}
-				infoCopy := cc.Info
+				cc.Info.Telemetry = tele
+				clientID, hls, ver := cc.Info.ClientID, cc.Info.HLSURL, cc.Info.Version
 				h.mu.Unlock()
-				h.upsertDeviceDB(infoCopy, "online")
+				_, _ = h.store.DB.Exec(`UPDATE devices SET
+					hls_stream_url = CASE WHEN ? != '' THEN ? ELSE hls_stream_url END,
+					version = CASE WHEN ? != '' THEN ? ELSE version END,
+					telemetry_json = ?, status = 'online', last_seen_at = ?
+					WHERE client_id = ?`, hls, hls, ver, ver, string(tele), time.Now().Format(time.RFC3339), clientID)
+				h.refreshBinding(cc)
 			}
-		case "ACK":
-			_, _ = h.store.DB.Exec(`
-				UPDATE remote_commands
-				SET ack_count = ack_count + 1, last_ack_json = ?
-				WHERE id = ?
-			`, string(f.Payload), f.MsgID)
+		case "ACK", "COMMAND_ACK", "COMMAND_RESULT":
+			rcStatus, msg := commandResult(f.Payload)
+			nowISO := time.Now().Format(time.RFC3339)
+			if f.Action == "PRINT_CODE_PDF" {
+				// 打印站回执：已经打出纸张的代码打印任务标记为“已打印”
+				var ack struct {
+					JobID   string `json:"job_id"`
+					Outcome string `json:"outcome"`
+				}
+				if json.Unmarshal(f.Payload, &ack) == nil && ack.JobID != "" && ack.Outcome == "PRINTED" {
+					if res, err := h.store.DB.Exec(`UPDATE print_jobs SET status='PRINTED', printed_at=? WHERE id=? AND status='QUEUED'`, nowISO, ack.JobID); err == nil {
+						if n, _ := res.RowsAffected(); n > 0 {
+							h.bus.PublishSystem(bus.SystemEvent{ContestID: cc.Info.ContestID, Topic: "print", Payload: map[string]interface{}{"id": ack.JobID, "status": "PRINTED"}})
+						}
+					}
+				}
+			}
+			// 已发出 → 已送达 → 已执行/失败；“已送达”不能覆盖已有的最终结果
+			fromStates := `status IN ('SENT','DELIVERED')`
+			if rcStatus == "DELIVERED" {
+				fromStates = `status='SENT'`
+			}
+			result, err := h.store.DB.Exec(`UPDATE command_receipts SET status=?,message=?,updated_at=?
+                WHERE command_id=? AND client_id=? AND `+fromStates, rcStatus, msg, nowISO, f.MsgID, cc.Info.ClientID)
+			if err != nil {
+				continue
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				continue
+			}
+			if n == 0 && rcStatus == "DELIVERED" {
+				continue
+			}
+			if n == 0 {
+				// Older single-scope commands have no per-device receipt rows.
+				res, err := h.store.DB.Exec(`UPDATE remote_commands SET ack_count=ack_count+1,last_ack_json=? WHERE id=? AND scope_type<>'BATCH'`, string(f.Payload), f.MsgID)
+				if err != nil {
+					continue
+				}
+				if changed, _ := res.RowsAffected(); changed == 0 {
+					continue
+				}
+			} else {
+				_, _ = h.store.DB.Exec(`UPDATE remote_commands SET ack_count=(SELECT COUNT(*) FROM command_receipts WHERE command_id=? AND status IN ('EXECUTED','FAILED')),last_ack_json=? WHERE id=?`, f.MsgID, string(f.Payload), f.MsgID)
+			}
+			h.bus.PublishSystem(bus.SystemEvent{
+				ContestID: cc.Info.ContestID,
+				Topic:     "command-receipt",
+				Payload: map[string]interface{}{
+					"command_id": f.MsgID,
+					"client_id":  cc.Info.ClientID,
+					"status":     rcStatus,
+					"message":    msg,
+					"updated_at": nowISO,
+				},
+			})
 		default:
 			h.mu.RLock()
 			fn := h.onEvent
@@ -375,18 +560,171 @@ func (h *Hub) DispatchCommand(contestID string, scope Scope, action string, payl
 			h.pending[scope.Target] = append(h.pending[scope.Target], frame)
 		}
 	} else {
-		for _, cc := range h.clients {
-			if matchScope(cc.Info, contestID, scope) {
-				select {
-				case cc.SendCh <- frame:
-					delivered++
-				default:
-				}
+		for _, cc := range h.routeTargets(contestID, scope, action) {
+			select {
+			case cc.SendCh <- frame:
+				delivered++
+			default:
 			}
 		}
 	}
 	h.mu.Unlock()
 	return cmdID, delivered
+}
+
+// printerActionType 打印类指令只发给对应类型的打印端；其他按范围广播的指令不发给打印端（打印端不处理，回执会虚增送达数）。
+var printerActionType = map[string]string{
+	"PRINT_BALLOON_TICKET":    "balloon_printer",
+	"UPDATE_RECEIPT_TEMPLATE": "balloon_printer",
+	"SET_PAUSE":               "balloon_printer",
+	"PAUSE_BALLOON_PRINT":     "balloon_printer",
+	"SET_AUDIO_MUTE":          "balloon_printer",
+	"PRINT_CODE_PDF":          "code_printer",
+	"CANCEL_PRINT":            "code_printer",
+}
+
+func isPrinterType(t string) bool { return t == "balloon_printer" || t == "code_printer" }
+
+// routeTargets 按范围和指令类型选出接收端（调用方持有 h.mu）。
+// 打印类指令按机房下发时，本机房没有该类型的在线打印端，则交给“全场”（未设机房）的同类打印端，避免任务无人打印。
+func (h *Hub) routeTargets(contestID string, scope Scope, action string) []*ClientConn {
+	var out []*ClientConn
+	want, isPrint := printerActionType[action]
+	for _, cc := range h.clients {
+		if !matchScope(cc.Info, contestID, scope) {
+			continue
+		}
+		if isPrint {
+			if cc.Info.ClientType != want {
+				continue
+			}
+		} else if scope.Type != "TYPE" && isPrinterType(cc.Info.ClientType) {
+			continue
+		}
+		out = append(out, cc)
+	}
+	if isPrint && scope.Type == "ROOM" && len(out) == 0 {
+		for _, cc := range h.clients {
+			if cc.Info.ClientType == want && cc.Info.RoomID == "" && (cc.Info.ContestID == "" || cc.Info.ContestID == contestID) {
+				out = append(out, cc)
+			}
+		}
+	}
+	return out
+}
+
+// DispatchBatchCommand dispatches a typed command to an explicit list of client_ids,
+// recording per-device receipt rows and optionally queuing for offline clients (S2-10, F-DV-05~08).
+func (h *Hub) DispatchBatchCommand(contestID string, targets []CommandTarget, action string, payload interface{}, queueOffline bool, issuedBy string) (string, int, int, error) {
+	cmdID := newID("cmd")
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	now := time.Now()
+	ids := make([]string, 0, len(targets))
+	for _, target := range targets {
+		ids = append(ids, target.ClientID)
+	}
+	summary, _ := json.Marshal(ids)
+	tx, err := h.store.DB.Begin()
+	if err != nil {
+		return "", 0, 0, err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`INSERT INTO remote_commands (id,contest_id,scope_type,scope_target,action,payload_json,issued_by,ack_count,last_ack_json,expires_at,created_at)
+        VALUES (?,?,'BATCH',?,?,?,?,0,'{}',?,?)`, cmdID, contestID, string(summary), action, string(raw), issuedBy, now.Add(30*time.Minute).Format(time.RFC3339), now.Format(time.RFC3339))
+	if err != nil {
+		return "", 0, 0, err
+	}
+	for _, target := range targets {
+		_, err = tx.Exec(`INSERT INTO command_receipts(command_id,client_id,seat_code,room_id,status,message,updated_at) VALUES (?,?,?,?,'PENDING','等待发送',?)`, cmdID, target.ClientID, target.SeatCode, target.RoomID, now.Format(time.RFC3339))
+		if err != nil {
+			return "", 0, 0, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return "", 0, 0, err
+	}
+	sent, queued := h.sendBatchFrames(cmdID, action, raw, targets, queueOffline)
+	return cmdID, sent, queued, nil
+}
+
+// Reserve failed receipts before sending so concurrent retries cannot enqueue the same attempt twice.
+func (h *Hub) RetryBatchCommand(cmdID, action string, payload json.RawMessage, targets []CommandTarget) (int, int, error) {
+	tx, err := h.store.DB.Begin()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+	var reserved []CommandTarget
+	for _, t := range targets {
+		res, err := tx.Exec(`UPDATE command_receipts SET status='PENDING',message='等待重发',updated_at=? WHERE command_id=? AND client_id=? AND status='FAILED'`, time.Now().Format(time.RFC3339), cmdID, t.ClientID)
+		if err != nil {
+			return 0, 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, 0, err
+		}
+		if n == 1 {
+			reserved = append(reserved, t)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	sent, _ := h.sendBatchFrames(cmdID, action, payload, reserved, true)
+	return len(reserved), sent, nil
+}
+
+func (h *Hub) setBatchReceipt(f Frame, status, message string) bool {
+	_, err := h.store.DB.Exec(`UPDATE command_receipts SET status=?,message=?,updated_at=? WHERE command_id=? AND client_id=?`, status, message, time.Now().Format(time.RFC3339), f.MsgID, f.target.ClientID)
+	return err == nil
+}
+
+// Caller holds h.mu. Record delivery before exposing the frame to the client's ACK handler.
+func (h *Hub) deliverBatchFrame(cc *ClientConn, f Frame) bool {
+	if time.Since(time.UnixMilli(f.TS)) > 30*time.Minute {
+		h.setBatchReceipt(f, "FAILED", "指令已过期")
+		return false
+	}
+	if !f.target.matches(cc.Info) {
+		h.setBatchReceipt(f, "FAILED", "设备绑定已变更，请重新选择目标")
+		return false
+	}
+	if !h.setBatchReceipt(f, "SENT", "已发送至客户端连接") {
+		return false
+	}
+	select {
+	case cc.SendCh <- f:
+		return true
+	default:
+		h.setBatchReceipt(f, "FAILED", "发送队列满")
+		return false
+	}
+}
+
+func (h *Hub) sendBatchFrames(cmdID, action string, payload json.RawMessage, targets []CommandTarget, queueOffline bool) (sent, queued int) {
+	for i := range targets {
+		target := &targets[i]
+		f := Frame{Ver: 1, MsgID: cmdID, Kind: "CMD", Action: action, Scope: &Scope{Type: "CLIENT", Target: target.ClientID}, Payload: payload, TS: time.Now().UnixMilli(), target: target}
+		h.mu.Lock()
+		if cc := h.clients[target.ClientID]; cc != nil {
+			if h.deliverBatchFrame(cc, f) {
+				sent++
+			}
+		} else if queueOffline {
+			if h.setBatchReceipt(f, "WAITING_ONLINE", "设备离线，等待上线后执行") {
+				h.pending[target.ClientID] = append(h.pending[target.ClientID], f)
+				queued++
+			}
+		} else {
+			h.setBatchReceipt(f, "SKIPPED", "设备离线，未勾选离线补发")
+		}
+		h.mu.Unlock()
+	}
+	return sent, queued
 }
 
 func (h *Hub) OnlineSnapshot() []HelloPayload {
@@ -453,4 +791,29 @@ func newID(prefix string) string {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
 	return prefix + "_" + hex.EncodeToString(b)
+}
+
+// hostOnly 从 RemoteAddr（"1.2.3.4:5678" 或 "[fe80::1]:5678"）取出地址部分；IPv6 不能按冒号切分。
+func hostOnly(addr string) string {
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return strings.Trim(addr, "[]")
+}
+
+// refreshBinding 用数据库里的绑定刷新连接信息（按机房下发指令、在线快照都用它），服务器改绑后最迟一个心跳周期生效。
+func (h *Hub) refreshBinding(cc *ClientConn) {
+	h.mu.RLock()
+	clientID := cc.Info.ClientID
+	h.mu.RUnlock()
+	var roomID, seatID, contestID string
+	if err := h.store.DB.QueryRow(`SELECT COALESCE(room_id,''), COALESCE(seat_id,''), COALESCE(contest_id,'') FROM devices WHERE client_id = ?`, clientID).Scan(&roomID, &seatID, &contestID); err != nil {
+		return
+	}
+	h.mu.Lock()
+	cc.Info.RoomID, cc.Info.SeatID = roomID, seatID
+	if contestID != "" {
+		cc.Info.ContestID = contestID
+	}
+	h.mu.Unlock()
 }

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onMounted, watch } from 'vue'
+import { watch } from 'vue'
 import { useRoute } from 'vue-router'
-import AppNavbar from '@/shared/components/AppNavbar.vue'
-import { initGlobalRuntime } from '@/shared/store'
+import { NConfigProvider, NMessageProvider, NDialogProvider, NNotificationProvider, zhCN, dateZhCN } from 'naive-ui'
+import { xcpcNaiveThemeOverrides } from '@/app/theme/naive-theme'
 
 const route = useRoute()
 
@@ -17,13 +17,16 @@ watch(
   },
   { immediate: true }
 )
-
-onMounted(() => {
-  initGlobalRuntime()
-})
 </script>
 
 <template>
-  <AppNavbar />
-  <router-view />
+  <NConfigProvider :locale="zhCN" :date-locale="dateZhCN" :theme-overrides="xcpcNaiveThemeOverrides">
+    <NNotificationProvider>
+      <NMessageProvider>
+        <NDialogProvider>
+          <RouterView />
+        </NDialogProvider>
+      </NMessageProvider>
+    </NNotificationProvider>
+  </NConfigProvider>
 </template>

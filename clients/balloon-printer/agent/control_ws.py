@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import platform
@@ -30,6 +31,10 @@ WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 class WebSocketClosedError(ConnectionError):
     """Raised when the RFC 6455 WebSocket connection closes or fails handshake."""
+
+
+class MaintenancePinUnavailableError(RuntimeError):
+    """The current contest's maintenance PIN could not be checked."""
 
 
 class StdlibWebSocketClient:
@@ -220,7 +225,7 @@ class ControlPlaneAgent:
         room_id: str = "",
         client_id: str = "",
         mode: str = "balloon_printer",
-        staff_token: str = "tok_admin_default_2026",
+        staff_token: str = "",
         on_status_change: Optional[Callable[[], None]] = None,
     ) -> None:
         self.coordinator = coordinator
@@ -248,6 +253,88 @@ class ControlPlaneAgent:
 
         # Hook balloon print completion callback so every printed ticket triggers POST /printed
         self.coordinator.on_balloon_printed = self._on_local_balloon_printed
+        # 小票改为服务器渲染的位图（与控制台位图模板一致）；离线时退回本地文本排版
+        self.coordinator.receipt_fetcher = self.fetch_receipt_raster
+
+    def fetch_receipt_raster(self, task: Dict[str, Any], is_reprint: bool = False) -> Optional[bytes]:
+        """GET /api/v1/balloons/{id}/receipt?format=escpos —— 返回 ESC/POS 光栅字节；失败返回 None。"""
+        task_id = str(task.get("id") or "")
+        if not task_id or not self.server_url:
+            return None
+        q = "format=escpos"
+        if is_reprint:
+            q += "&reprint=1"
+        url = f"{self.server_url}/api/v1/balloons/{urllib.parse.quote(task_id, safe='')}/receipt?{q}"
+        headers = {"User-Agent": f"xcpc-{self.mode}/2.0"}
+        if self.staff_token:
+            headers["Authorization"] = f"Bearer {self.staff_token}"
+        try:
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                ctype = resp.headers.get("Content-Type", "")
+                raw = resp.read()
+            # 只接受以 ESC @ 开头的光栅数据，防止把错误页当作打印数据
+            if "octet-stream" not in ctype or not raw.startswith(b"\x1b@"):
+                return None
+            return raw
+        except Exception as exc:
+            self.last_error = f"位图小票获取失败，改用文本排版: {exc}"
+            return None
+
+    def fetch_receipt_png(self, task_id: str) -> Optional[bytes]:
+        """GET /api/v1/balloons/{id}/receipt?format=png —— 与实际出纸相同模板的位图预览；失败返回 None。"""
+        if not task_id or not self.server_url:
+            return None
+        url = f"{self.server_url}/api/v1/balloons/{urllib.parse.quote(task_id, safe='')}/receipt?format=png"
+        headers = {"User-Agent": f"xcpc-{self.mode}/2.0"}
+        if self.staff_token:
+            headers["Authorization"] = f"Bearer {self.staff_token}"
+        try:
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                ctype = resp.headers.get("Content-Type", "")
+                raw = resp.read()
+            if "image/png" not in ctype or not raw.startswith(b"\x89PNG"):
+                return None
+            return raw
+        except Exception:
+            return None
+
+    def verify_admin_pin(self, entered_pin: str) -> bool:
+        """验证赛事维护口令。服务器不可用时仅使用同一服务器、同一赛事的缓存。"""
+        if not self.server_url or not self.contest_id:
+            raise MaintenancePinUnavailableError("请先使用对应赛事的打印站启动包连接服务器。")
+
+        cache_key = "admin_pin:" + json.dumps([self.server_url, self.contest_id])
+        try:
+            data = self._http_json(
+                "GET",
+                f"/api/v1/contests/{urllib.parse.quote(self.contest_id, safe='')}/client-admin-pin",
+                timeout=2.0,
+            )
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code in (401, 403):
+                raise MaintenancePinUnavailableError("打印站凭据缺失、失效或无权访问本赛事，请通过对应赛事的启动包重新启动。") from exc
+            if exc.code == 404:
+                raise MaintenancePinUnavailableError("服务器未找到当前赛事的维护口令，请核对打印站的服务器和赛事。") from exc
+            if exc.code < 500:
+                raise MaintenancePinUnavailableError("服务器暂时无法验证维护口令，请稍后重试。") from exc
+            pin = self.coordinator.store.get_config(cache_key, "")
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            pin = self.coordinator.store.get_config(cache_key, "")
+        except (ValueError, OSError) as exc:
+            raise MaintenancePinUnavailableError("读取维护口令失败，请检查打印站与服务器的连接。") from exc
+        else:
+            pin = data.get("client_admin_pin", "") if isinstance(data, dict) else ""
+            pin = pin.strip() if isinstance(pin, str) else ""
+            self.coordinator.store.set_config(cache_key, pin)
+            if not pin:
+                raise MaintenancePinUnavailableError("当前赛事尚未提供维护口令，请核对后台赛事设置。")
+
+        if not isinstance(pin, str) or not pin:
+            raise MaintenancePinUnavailableError("服务器暂时不可用，本机还没有当前赛事的维护口令缓存。")
+        return hmac.compare_digest(entered_pin.strip().encode("utf-8"), pin.encode("utf-8"))
 
     def calibrated_now_ms(self) -> int:
         return int(time.time() * 1000 + self.ntp_offset_ms)
@@ -512,6 +599,11 @@ class ControlPlaneAgent:
             elif action == "UPDATE_RECEIPT_TEMPLATE":
                 tpl = self.coordinator.update_template(payload)
                 ack_payload["paper_width_mm"] = tpl.paper_width_mm
+            elif action == "SET_AUDIO_MUTE":
+                muted = bool(payload.get("muted", False))
+                if getattr(self.coordinator, "audio_announcer", None) is not None:
+                    self.coordinator.audio_announcer.set_muted(muted)
+                ack_payload["muted"] = muted
             elif action in ("SET_PAUSE", "PAUSE_BALLOON_PRINT"):
                 paused_val = bool(payload.get("paused", True))
                 flushed = self.coordinator.set_paused(paused_val)
@@ -550,6 +642,18 @@ class ControlPlaneAgent:
         self._stop_event.set()
         if self._ws is not None:
             self._ws.close()
+
+    def apply_connection(self, server_url: str, contest_id: str, room_id: str) -> None:
+        """设置页修改服务器 / 赛事 / 机房后调用：更新参数并断开当前连接，由重连循环用新地址重连。"""
+        self.server_url = (server_url or self.server_url).rstrip("/")
+        self.contest_id = contest_id or self.contest_id
+        self.room_id = room_id
+        ws = self._ws
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
 
     def _ws_loop(self) -> None:
         self.bootstrap_from_server()

@@ -1,0 +1,45 @@
+/* =========================================================================
+   临时桥接层（迁移完成后删除）
+   早期页面使用了一套从未定义的变量名（--line / --fg-* / --brand …）和 .xh-* 类，
+   导致边框、文字色、卡片底色、按钮样式全部失效。此处把它们映射到原型令牌。
+   新代码禁止使用这里的任何名称；每迁移完一个页面，就删除它对这些名称的依赖。
+   ========================================================================= */
+:root {
+  --bg-canvas: var(--bg-app);
+  --line: var(--border);
+  --line-strong: var(--border-strong);
+  --fg-1: var(--text-1);
+  --fg-2: var(--text-2);
+  --fg-3: var(--text-3);
+  --brand: var(--brand-500);
+  --brand-soft: var(--brand-50);
+  --ok-soft: var(--ok-bg);
+  --warn-soft: var(--warn-bg);
+  --danger-soft: var(--danger-bg);
+  --info-soft: var(--info-bg);
+  --frozen-soft: var(--frozen-bg);
+  --purple-soft: var(--purple-bg);
+}
+
+@layer components {
+  /* 旧页面根节点；外壳不再提供内边距，这里补上与原型 .page 相同的边距 */
+  .xh-page { padding: 20px 24px 48px; max-width: 1600px; margin: 0 auto; }
+  .xh-card { background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+  .xh-tabular { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+
+  .xh-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 14px;
+    border-radius: var(--radius-md); border: 1px solid var(--border-strong); background: var(--bg-surface);
+    color: var(--text-1); font-size: 14px; font-weight: 500; cursor: pointer; white-space: nowrap;
+    transition: background .15s var(--ease), border-color .15s var(--ease), box-shadow .15s;
+  }
+  .xh-btn:hover:not(:disabled) { background: var(--bg-hover); }
+  .xh-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--brand-100); }
+  .xh-btn:disabled { opacity: .45; cursor: not-allowed; }
+  .xh-btn-primary { background: var(--brand-500); border-color: var(--brand-500); color: #fff; }
+  .xh-btn-primary:hover:not(:disabled) { background: var(--brand-600); border-color: var(--brand-600); }
+  .xh-btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+  .xh-btn-danger:hover:not(:disabled) { background: #d92d20; border-color: #d92d20; }
+  .xh-btn-ghost { background: transparent; border-color: transparent; color: inherit; }
+  .xh-btn-sm { height: 28px; padding: 0 10px; font-size: 13px; border-radius: var(--radius-sm); }
+}

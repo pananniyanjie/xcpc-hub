@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>机房与座位 - XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .page { padding-bottom: 0; height: 100%; display: flex; flex-direction: column; }
+  .editor { flex: 1; min-height: 0; display: grid; grid-template-columns: 240px minmax(0, 1fr) 300px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: #fff; overflow: hidden; margin-bottom: 72px; }
+  .room-list { border-right: 1px solid var(--border); display: flex; flex-direction: column; }
+  .room-list .head { padding: 14px 16px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); font-weight: 600; }
+  .room-item { padding: 12px 16px; cursor: pointer; border-bottom: 1px solid var(--gray-100); }
+  .room-item:hover { background: var(--bg-hover); }
+  .room-item.active { background: var(--bg-selected); box-shadow: inset 3px 0 0 var(--brand-500); }
+  .room-item .n { font-weight: 500; }
+  .room-item .m { font-size: 12px; color: var(--text-3); margin-top: 2px; display: flex; gap: 10px; }
+  .canvas-col { display: flex; flex-direction: column; min-width: 0; }
+  .tool-bar { display: flex; align-items: center; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .tool-bar .divider { width: 1px; height: 20px; background: var(--border); margin: 0 6px; }
+  .tool { height: 30px; min-width: 30px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+  .tool:hover { background: var(--bg-hover); color: var(--text-1); }
+  .tool.active { background: var(--brand-50); color: var(--brand-600); }
+  .canvas { flex: 1; position: relative; overflow: auto; background-color: #fafbfc; background-image: linear-gradient(var(--gray-100) 1px, transparent 1px), linear-gradient(90deg, var(--gray-100) 1px, transparent 1px); background-size: 20px 20px; }
+  .stage { position: relative; width: 980px; height: 620px; margin: 24px; }
+  .el { position: absolute; border-radius: 6px; display: grid; place-items: center; font-size: 12px; color: var(--text-3); }
+  .el.podium { background: var(--gray-200); }
+  .el.door { background: #fff; border: 1.5px solid var(--gray-400); border-left: 4px solid var(--gray-500); }
+  .el.pillar { background: var(--gray-300); border-radius: 4px; }
+  .el.aisle { background: repeating-linear-gradient(45deg, transparent 0 6px, var(--gray-100) 6px 12px); border: 1px dashed var(--gray-300); }
+  .s { position: absolute; width: 84px; height: 52px; border-radius: 8px; background: #fff; border: 1.5px solid var(--gray-300); cursor: pointer; padding: 6px 8px; font-size: 12px; transition: box-shadow .12s; }
+  .s:hover { border-color: var(--brand-200); }
+  .s .c { font-family: var(--font-num); font-weight: 600; font-size: 13px; }
+  .s .ip { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-4); }
+  .s.spare { border-style: dashed; border-color: var(--brand-200); background: var(--brand-50); }
+  .s.off { background: var(--gray-100); color: var(--text-4); border-style: dashed; }
+  .s.sel { border-color: var(--brand-500); box-shadow: 0 0 0 3px var(--brand-100); }
+  .marquee { position: absolute; border: 1px solid var(--brand-500); background: rgba(51,112,255,.08); left: 108px; top: 104px; width: 0; height: 0; }
+  .zoom { position: absolute; right: 16px; bottom: 16px; display: flex; align-items: center; gap: 2px; background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 2px; box-shadow: var(--shadow-sm); }
+  .props { border-left: 1px solid var(--border); overflow-y: auto; }
+  .props .ph { padding: 14px 16px; border-bottom: 1px solid var(--border); font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+  .props .pb { padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+  .tag-input { display: flex; flex-wrap: wrap; gap: 6px; padding: 5px 6px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); min-height: 34px; align-items: center; }
+  .tag-input input { border: 0; outline: none; flex: 1; min-width: 60px; font: inherit; font-size: 13px; }
+  .save-bar { position: fixed; left: calc(var(--sidebar-w) + 24px); right: 24px; bottom: 16px; display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 18px; border-radius: 12px; background: #fff; border: 1px solid var(--border); box-shadow: var(--shadow-lg); z-index: 30; }
+  .save-bar .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+  .mini-grid { display: grid; gap: 4px; padding: 14px; background: var(--bg-subtle); border-radius: var(--radius-md); border: 1px solid var(--border); }
+  .mini-grid span { height: 24px; border-radius: 4px; background: #fff; border: 1px solid var(--gray-300); font-size: 10px; font-family: var(--font-num); display: grid; place-items: center; color: var(--text-2); }
+  .mini-podium { height: 14px; background: var(--gray-200); border-radius: 3px; margin: 0 auto 10px; width: 50%; }
+  .stepper { display: inline-flex; align-items: center; }
+  .stepper .btn { width: 30px; padding: 0; height: 30px; }
+  .stepper .v { width: 44px; text-align: center; font-family: var(--font-num); }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+  <div class="page-header">
+    <div><div class="crumbs">赛前准备</div><h1>机房与座位</h1></div>
+    <div class="actions"><button class="btn"><i data-icon="download"></i>导出平面图</button><button class="btn"><i data-icon="eye"></i>预览选手寻座效果</button></div>
+  </div>
+
+  <div class="editor">
+    <div class="room-list">
+      <div class="head">机房 <button class="btn btn-sm" onclick="UI.openModal('new-room')"><i data-icon="plus"></i>新建</button></div>
+      <div class="room-item active"><div class="n">实训楼 302 机房</div><div class="m"><span>40 个机位</span><span>在线 38</span></div></div>
+      <div class="room-item"><div class="n">实训楼 303 机房</div><div class="m"><span>48 个机位</span><span>在线 47</span></div></div>
+      <div class="room-item"><div class="n">实训楼 304 机房</div><div class="m"><span>48 个机位</span><span>在线 48</span></div></div>
+      <div class="room-item"><div class="n">实训楼 305 机房</div><div class="m"><span>56 个机位</span><span>在线 0</span><span style="color:var(--warn)">未排座</span></div></div>
+    </div>
+
+    <div class="canvas-col">
+      <div class="tool-bar">
+        <button class="tool active" title="选择 (V)"><i data-icon="mouse"></i></button>
+        <button class="tool" title="平移 (空格拖动)"><i data-icon="move"></i></button>
+        <span class="divider"></span>
+        <button class="tool"><i data-icon="plus"></i>机位</button>
+        <button class="tool" data-dropdown="add-el-menu"><i data-icon="layers"></i>场景元素<i data-icon="chevronDown" class="icon-sm"></i></button>
+        <span class="divider"></span>
+        <button class="tool" title="左对齐">左对齐</button>
+        <button class="tool" title="顶对齐">顶对齐</button>
+        <button class="tool" title="横向等距">横向等距</button>
+        <button class="tool" title="纵向等距">纵向等距</button>
+        <span class="divider"></span>
+        <button class="tool"><i data-icon="list"></i>编号</button>
+        <button class="tool" style="color:var(--danger)"><i data-icon="trash"></i>删除</button>
+        <span class="grow"></span>
+        <button class="tool" title="撤销 Ctrl+Z"><i data-icon="arrowLeft"></i></button>
+        <button class="tool" title="重做 Ctrl+Shift+Z"><i data-icon="arrowRight"></i></button>
+      </div>
+      <div class="canvas">
+        <div class="stage" id="stage"></div>
+        <div class="zoom"><button class="tool"><i data-icon="minus"></i></button><span class="num" style="font-size:12px;width:40px;text-align:center">100%</span><button class="tool"><i data-icon="plus"></i></button><button class="tool" title="适应窗口"><i data-icon="maximize"></i></button></div>
+      </div>
+    </div>
+
+    <div class="props" id="props"></div>
+  </div>
+</div></main>
+
+<div class="dropdown hidden" id="add-el-menu" style="top:206px;left:600px">
+  <div class="item"><i data-icon="layout"></i>讲台 / 监考席</div>
+  <div class="item"><i data-icon="arrowRight"></i>门</div>
+  <div class="item"><i data-icon="minus"></i>过道</div>
+  <div class="item"><i data-icon="dot"></i>柱子</div>
+</div>
+
+<div class="save-bar">
+  <span class="dot"></span><span>有 <b class="num">6</b> 处未保存的修改</span>
+  <span class="muted" style="font-size:13px">移动 4 个机位，修改 2 个机位号</span>
+  <span class="grow"></span>
+  <button class="btn">放弃修改</button>
+  <button class="btn btn-primary" onclick="UI.toast('已保存 302 机房平面图')">保存</button>
+</div>
+
+<!-- 新建机房 -->
+<div class="mask" id="new-room">
+  <div class="modal modal-lg">
+    <div class="modal-head"><div><h3>新建机房</h3><p>按排列生成机位，生成后可在画布中拖动和调整</p></div><button class="icon-btn" onclick="UI.closeModal('new-room')"><i data-icon="x"></i></button></div>
+    <div class="modal-body">
+      <div class="grid" style="grid-template-columns:minmax(0,1fr) 280px;gap:24px">
+        <div class="form">
+          <div class="form-grid">
+            <div class="field"><label>机房名称<span class="req">*</span></label><input class="input" value="实训楼 306 机房"></div>
+            <div class="field"><label>楼层</label><select class="select"><option>3 层</option><option>4 层</option></select></div>
+          </div>
+          <div class="field"><label>排列</label>
+            <div class="row gap-12">
+              <div class="stepper"><button class="btn" onclick="adj('r',-1)"><i data-icon="minus"></i></button><span class="v" id="vr">5</span><button class="btn" onclick="adj('r',1)"><i data-icon="plus"></i></button></div><span class="muted">排</span>
+              <span class="muted">×</span>
+              <div class="stepper"><button class="btn" onclick="adj('c',-1)"><i data-icon="minus"></i></button><span class="v" id="vc">8</span><button class="btn" onclick="adj('c',1)"><i data-icon="plus"></i></button></div><span class="muted">列</span>
+              <span class="muted" style="margin-left:auto">共 <b class="num" id="vt">40</b> 个机位</span>
+            </div></div>
+          <div class="field"><label>编号顺序</label>
+            <div class="segmented" id="dir-seg"><button class="active" onclick="dir='h';draw()">按行</button><button onclick="dir='v';draw()">按列</button></div>
+            <label class="check mt-8" style="font-size:13px"><input type="checkbox" checked id="snake" onchange="draw()">蛇形编号<span class="muted">（奇数行反向，便于巡视）</span></label>
+          </div>
+          <div class="form-grid">
+            <div class="field"><label>机位号前缀</label><input class="input mono" id="pre" value="306-" oninput="draw()"></div>
+            <div class="field"><label>起始编号</label><div class="input-group"><input class="input num" id="start" value="1" oninput="draw()"><span class="addon">补零到 3 位</span></div></div>
+          </div>
+          <div class="field"><label>IP 地址规则</label>
+            <div class="row"><input class="input mono" value="192.168.36." style="width:160px"><input class="input num" value="101" style="width:80px"><span class="muted" style="font-size:13px">按编号顺序递增，可留空在开赛前自动登记</span></div></div>
+        </div>
+        <div>
+          <div class="field-label" style="margin-bottom:8px">预览</div>
+          <div class="mini-grid" id="mini"></div>
+          <div class="muted mt-8" style="font-size:12px">上方为讲台方向</div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('new-room')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('new-room');UI.toast('已创建 306 机房，共 40 个机位')">创建机房</button></div></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>原型说明 · 机房与座位</b>点击机位查看单个属性；按住 Shift 点击或在画布拖框可多选，右侧切换为批量编号与对齐。所有修改先暂存，底部保存栏统一提交，离开页面会提醒。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'rooms', wide: true });
+
+const stage = document.getElementById('stage');
+let html = `<div class="el podium" style="left:340px;top:10px;width:300px;height:36px">讲台 · 监考席</div>
+<div class="el door" style="left:0;top:520px;width:28px;height:70px"></div>
+<div class="el door" style="left:952px;top:60px;width:28px;height:70px"></div>
+<div class="el aisle" style="left:470px;top:70px;width:40px;height:540px"></div>
+<div class="el pillar" style="left:470px;top:300px;width:40px;height:40px"></div>`;
+const seats = [];
+let n = 1;
+for (let r = 0; r < 5; r++) {
+  const cols = [...Array(8).keys()];
+  if (r % 2 === 1) cols.reverse();
+  cols.forEach(c => {
+    const x = 40 + c * 104 + (c >= 4 ? 56 : 0), y = 80 + r * 104;
+    const code = `302-${String(n).padStart(3, '0')}`;
+    const st = (n === 39 || n === 40) ? 'spare' : n === 21 ? 'off' : '';
+    seats.push({ code, ip: `192.168.32.${100 + n}`, st, x, y });
+    n++;
+  });
+}
+html += seats.map((s, i) => `<div class="s ${s.st}" data-i="${i}" style="left:${s.x}px;top:${s.y}px"><div class="c">${s.code}</div><div class="ip">${s.st === 'off' ? '停用' : s.st === 'spare' ? '备用机' : s.ip}</div></div>`).join('');
+stage.innerHTML = html;
+
+const sel = new Set([16, 17, 18, 19, 20, 22, 23]);
+function renderSel() {
+  document.querySelectorAll('.s').forEach(el => el.classList.toggle('sel', sel.has(+el.dataset.i)));
+  const p = document.getElementById('props');
+  if (sel.size === 0) {
+    p.innerHTML = `<div class="ph">机房属性</div><div class="pb">
+      <div class="field"><label>名称</label><input class="input" value="实训楼 302 机房"></div>
+      <div class="field"><label>楼层</label><select class="select"><option>3 层</option></select></div>
+      <dl class="desc-list"><dt>机位</dt><dd>40 个（备用 2，停用 1）</dd><dt>打印站</dt><dd>printer-302 · 在线</dd></dl>
+      <div class="alert alert-info"><i data-icon="info"></i><div>点击机位编辑，Shift 点击或拖框可多选</div></div></div>`;
+  } else if (sel.size === 1) {
+    const s = seats[[...sel][0]];
+    p.innerHTML = `<div class="ph">机位 ${s.code}<button class="icon-btn" onclick="sel.clear();renderSel()"><i data-icon="x"></i></button></div><div class="pb">
+      <div class="field"><label>机位号</label><input class="input mono" value="${s.code}"></div>
+      <div class="field"><label>状态</label><div class="segmented"><button class="${s.st === '' ? 'active' : ''}">正常</button><button class="${s.st === 'spare' ? 'active' : ''}">备用</button><button class="${s.st === 'off' ? 'active' : ''}">停用</button></div><span class="hint">备用机位用于赛中换座</span></div>
+      <div class="field"><label>绑定 IP</label><input class="input mono" value="${s.ip}"><span class="hint">留空则由考试端开机登记时自动绑定</span></div>
+      <div class="field"><label>当前队伍</label><div><a href="console-team.html">星辰大海</a> · 浙江工业大学</div></div>
+      <button class="btn btn-danger-ghost"><i data-icon="trash"></i>删除机位</button></div>`;
+  } else {
+    p.innerHTML = `<div class="ph">已选 ${sel.size} 个机位<button class="btn btn-text btn-sm" onclick="sel.clear();renderSel()">取消选择</button></div><div class="pb">
+      <div class="field"><label>对齐与分布</label><div class="grid grid-2" style="gap:6px"><button class="btn btn-sm">左对齐</button><button class="btn btn-sm">顶对齐</button><button class="btn btn-sm">横向等距</button><button class="btn btn-sm">纵向等距</button></div></div>
+      <div class="field"><label>状态</label><div class="segmented"><button>正常</button><button>备用</button><button>停用</button></div></div>
+      <div style="border-top:1px solid var(--border);padding-top:16px" class="col gap-16">
+        <div class="section-title" style="margin:0">重新编号</div>
+        <div class="field"><label>顺序</label><div class="segmented"><button class="active">按行</button><button>按列</button></div>
+          <label class="check mt-8" style="font-size:13px"><input type="checkbox" checked>蛇形编号</label></div>
+        <div class="form-grid" style="gap:12px"><div class="field"><label>前缀</label><input class="input mono" value="302-"></div><div class="field"><label>起始号</label><input class="input num" value="17"></div></div>
+        <div class="field"><label>跳过的号码</label><div class="tag-input"><span class="tag">4 ×</span><span class="tag">14 ×</span><input placeholder="输入后回车"></div><span class="hint">例如避开 4、14 等号码</span></div>
+        <div class="alert alert-info" style="font-size:12px"><i data-icon="info"></i><div>将生成 302-017 至 302-023，跳过 1 个号码</div></div>
+        <button class="btn btn-primary">应用编号</button>
+      </div></div>`;
+  }
+  hydrateIcons(p);
+  UI.bindSegmented(p);
+}
+document.querySelectorAll('.s').forEach(el => el.addEventListener('click', e => {
+  const i = +el.dataset.i;
+  if (e.shiftKey) { sel.has(i) ? sel.delete(i) : sel.add(i); }
+  else { sel.clear(); sel.add(i); }
+  renderSel();
+}));
+document.querySelector('.canvas').addEventListener('click', e => { if (e.target.classList.contains('canvas') || e.target.id === 'stage') { sel.clear(); renderSel(); } });
+renderSel();
+
+// 新建机房预览
+let R = 5, C = 8, dir = 'h';
+function adj(k, d) { if (k === 'r') R = Math.max(1, Math.min(12, R + d)); else C = Math.max(1, Math.min(12, C + d)); draw(); }
+function draw() {
+  document.getElementById('vr').textContent = R; document.getElementById('vc').textContent = C; document.getElementById('vt').textContent = R * C;
+  const pre = document.getElementById('pre').value, start = +document.getElementById('start').value || 1, snake = document.getElementById('snake').checked;
+  const grid = Array.from({ length: R }, () => Array(C));
+  let k = start;
+  if (dir === 'h') for (let r = 0; r < R; r++) for (let j = 0; j < C; j++) { const c = snake && r % 2 ? C - 1 - j : j; grid[r][c] = k++; }
+  else for (let c = 0; c < C; c++) for (let j = 0; j < R; j++) { const r = snake && c % 2 ? R - 1 - j : j; grid[r][c] = k++; }
+  const m = document.getElementById('mini');
+  m.style.gridTemplateColumns = `repeat(${C}, 1fr)`;
+  m.innerHTML = `<div class="mini-podium" style="grid-column:1/-1"></div>` + grid.flat().map(v => `<span title="${pre}${String(v).padStart(3,'0')}">${v}</span>`).join('');
+}
+document.querySelectorAll('#dir-seg button').forEach(b => b.addEventListener('click', () => { document.querySelectorAll('#dir-seg button').forEach(x => x.classList.remove('active')); b.classList.add('active'); }));
+draw();
+UI.init();
+</script>
+</body>
+</html>

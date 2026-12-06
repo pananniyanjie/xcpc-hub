@@ -1,14 +1,10 @@
 package media
 
 import (
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"html"
-	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +19,8 @@ type Gateway struct {
 	CDS       *cds.Engine
 	AssetsDir string
 	Client    *http.Client
+	// LiveBuffer 由 API 层注入：从服务器推流缓冲返回画面（S-01：服务器不再从考试机拉流）。
+	LiveBuffer func(w http.ResponseWriter, r *http.Request, cid, teamID, rest, viewer string) bool
 }
 
 func NewGateway(store *storage.Store, cdsEng *cds.Engine, dataDir string) (*Gateway, error) {
@@ -74,51 +72,30 @@ func (g *Gateway) handleOrgBadgeSVG(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(svg))
 }
 
-func normalizeHost(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if h, _, err := net.SplitHostPort(raw); err == nil {
-		return strings.ToLower(h)
-	}
-	return strings.ToLower(strings.Trim(raw, "[]"))
-}
-
-func validateEdgeHLSURL(rawURL, registeredIP string) error {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return errors.New("invalid edge HLS URL")
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return errors.New("edge HLS scheme must be http or https")
-	}
-	targetHost := strings.ToLower(u.Hostname())
-	allowedHost := normalizeHost(registeredIP)
-	if targetHost == "" || allowedHost == "" || targetHost != allowedHost {
-		return errors.New("edge HLS host does not match registered device IP")
-	}
-	return nil
-}
-
-// handleTeamDesktopHLSProxy bridges edge exam-client HLS segments (/stream/:cid/teams/:tid/desktop/live.m3u8) for Web Proctor, CoachView, and ICPC Live v3.
+// handleTeamDesktopHLSProxy 为监考、档案和 ICPC Live 提供 /stream/:cid/teams/:tid/desktop/live.m3u8。
+// 画面来自考试机出站推送到服务器的分片，服务器不再连接考试机（S-01）。
 func (g *Gateway) handleTeamDesktopHLSProxy(w http.ResponseWriter, r *http.Request) {
 	cid := r.PathValue("cid")
 	tid := r.PathValue("tid")
 	rest := r.PathValue("rest")
 
 	user, role := g.CDS.ResolveCaller(r)
-	if !cds.IsPrivilegedRole(role) && role != "coach" {
+	if user == "anonymous" {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-
-	// Bind coach viewing strictly to their own organization's teams
-	if role == "coach" {
-		var coachOrg, teamOrg string
-		_ = g.Store.DB.QueryRow(`SELECT COALESCE(org_id,'') FROM portal_users WHERE username = ?`, user).Scan(&coachOrg)
-		_ = g.Store.DB.QueryRow(`SELECT COALESCE(org_id,'') FROM teams WHERE contest_id = ? AND id = ?`, cid, tid).Scan(&teamOrg)
-		if coachOrg == "" || teamOrg == "" || coachOrg != teamOrg {
-			http.Error(w, "coach forbidden from viewing other organization desktop stream", http.StatusForbidden)
+	if subject := g.Store.ResolveSubject(user, cid); subject != nil {
+		var room, org string
+		err := g.Store.DB.QueryRow(`SELECT COALESCE(st.room_id,''), COALESCE(t.org_id,'') FROM teams t
+            LEFT JOIN seat_assignments sa ON sa.contest_id=t.contest_id AND sa.team_id=t.id
+            LEFT JOIN seats st ON st.id=sa.seat_id WHERE t.contest_id=? AND t.id=?`, cid, tid).Scan(&room, &org)
+		if err != nil || !(subject.AllowsTarget("proctor.live", cid, room, org, tid) || subject.AllowsTarget("dossier.video", cid, room, org, tid)) {
+			http.Error(w, "没有查看机位实时画面的权限", http.StatusForbidden)
 			return
 		}
+	} else if role != "presAdmin" && role != "analyst" {
+		w.WriteHeader(http.StatusForbidden)
+		return
 	}
 
 	if strings.Contains(rest, "..") || strings.Contains(rest, "\\") {
@@ -126,57 +103,8 @@ func (g *Gateway) handleTeamDesktopHLSProxy(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	var baseHLS, registeredIP string
-	err := g.Store.DB.QueryRow(`
-		SELECT COALESCE(d.hls_stream_url, ''), COALESCE(d.ip_addr, '')
-		FROM seat_assignments sa
-		JOIN devices d ON d.seat_id = sa.seat_id
-		WHERE sa.contest_id = ? AND sa.team_id = ?
-		LIMIT 1
-	`, cid, tid).Scan(&baseHLS, &registeredIP)
-	if err != nil || baseHLS == "" {
-		http.Error(w, "edge HLS stream not active for team", http.StatusNotFound)
+	if g.LiveBuffer != nil && g.LiveBuffer(w, r, cid, tid, rest, user) {
 		return
 	}
-
-	// Replace trailing playlist filename with requested segment/playlist
-	slashIdx := strings.LastIndex(baseHLS, "/")
-	targetURL := baseHLS
-	if slashIdx > 7 {
-		targetURL = baseHLS[:slashIdx+1] + rest
-	}
-
-	if err := validateEdgeHLSURL(targetURL, registeredIP); err != nil {
-		http.Error(w, "edge HLS origin rejected: "+err.Error(), http.StatusForbidden)
-		return
-	}
-
-	// Pin redirect hops strictly to the same registered edge device IP (prevents redirect SSRF)
-	pinnedClient := &http.Client{
-		Timeout: g.Client.Timeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return errors.New("too many redirects")
-			}
-			return validateEdgeHLSURL(req.URL.String(), registeredIP)
-		},
-	}
-
-	resp, err := pinnedClient.Get(targetURL)
-	if err != nil {
-		http.Error(w, "edge HLS unreachable: "+err.Error(), http.StatusBadGateway)
-		return
-	}
-	defer resp.Body.Close()
-
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if strings.HasSuffix(rest, ".m3u8") {
-		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-	} else if strings.HasSuffix(rest, ".ts") {
-		w.Header().Set("Content-Type", "video/mp2t")
-	} else if ct := resp.Header.Get("Content-Type"); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	}
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	http.Error(w, "实时画面尚未就绪，请稍后重试", http.StatusNotFound)
 }

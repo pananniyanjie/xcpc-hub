@@ -72,3 +72,9 @@ func LoadedFontPath() string {
 	_, p := loadCJKFontBytes()
 	return p
 }
+
+// CJKFontBytes 返回已找到的中文 TrueType 字体数据（供位图渲染使用），找不到时返回 nil
+func CJKFontBytes() []byte {
+	b, _ := loadCJKFontBytes()
+	return b
+}

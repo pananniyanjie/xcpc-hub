@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>转播与外部工具 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .svc { display: flex; align-items: center; gap: 16px; padding: 16px 20px; }
+  .svc .ic { width: 40px; height: 40px; border-radius: 10px; background: var(--brand-50); color: var(--brand-500); display: grid; place-items: center; }
+  .svc .t { font-weight: 600; }
+  .svc .s { font-size: 13px; color: var(--text-3); }
+  .tools { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .tool { background: #fff; border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+  .tool .h { display: flex; align-items: center; gap: 10px; }
+  .tool .logo { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 12px; flex: none; }
+  .tool .n { font-weight: 500; line-height: 1.3; }
+  .tool .d { font-size: 12px; color: var(--text-3); min-height: 36px; }
+  .tool .f { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .addr { display: grid; grid-template-columns: 140px 1fr auto; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--gray-100); }
+  .addr:last-child { border-bottom: 0; }
+  .addr code { font-family: var(--font-mono); font-size: 13px; background: var(--gray-50); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+  pre.cfg { margin: 0; background: #0f172a; color: #e2e8f0; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; padding: 14px 16px; border-radius: 10px; overflow: auto; }
+  pre.cfg .c { color: #64748b; }
+  .pw { font-family: var(--font-mono); font-size: 18px; letter-spacing: .04em; background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 8px; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; }
+  .clients { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .client { border: 1.5px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; cursor: pointer; background: #fff; position: relative; }
+  .client.sel { border-color: var(--brand-500); box-shadow: 0 0 0 1px var(--brand-500); }
+  .client .scr { aspect-ratio: 16/9; background: radial-gradient(circle at 30% 20%, #0b2a5a, #030a1a 70%); position: relative; color: #8fa8d0; font-size: 12px; display: grid; place-items: center; }
+  .client .scr .rows { position: absolute; left: 10%; right: 10%; top: 24%; display: flex; flex-direction: column; gap: 6px; }
+  .client .scr .rows i { height: 6px; border-radius: 3px; background: rgba(64,158,255,.35); display: block; }
+  .client .scr .lab { position: absolute; left: 8px; bottom: 6px; color: #e6f1ff; font-size: 12px; }
+  .client .meta { padding: 10px 12px; font-size: 13px; }
+  .client .ck { position: absolute; right: 8px; top: 8px; width: 20px; height: 20px; border-radius: 50%; background: rgba(255,255,255,.85); display: grid; place-items: center; color: transparent; }
+  .client.sel .ck { background: var(--brand-500); color: #fff; }
+  .presents { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+  .present { border: 1px solid var(--border); border-radius: 10px; padding: 12px; text-align: center; cursor: pointer; background: #fff; font-size: 13px; }
+  .present:hover { border-color: var(--brand-200); background: var(--gray-25); }
+  .present .icon { width: 22px; height: 22px; color: var(--brand-500); margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+  <div class="page-header">
+    <div>
+      <div class="crumbs">赛前准备 <i data-icon="chevronRight" class="icon-sm"></i> 转播与外部工具</div>
+      <h1>转播与外部工具</h1>
+    </div>
+    <div class="actions">
+      <button class="btn" onclick="copy('http://10.30.0.10:8080/api/contests/zjcpc-2026')"><i data-icon="copy"></i>复制接口地址</button>
+      <button class="btn btn-primary" onclick="UI.openModal('m-acc')"><i data-icon="plus"></i>新建工具账号</button>
+    </div>
+  </div>
+
+  <div class="grid grid-2">
+    <div class="card svc"><span class="ic"><i data-icon="server"></i></span><div class="grow"><div class="t">赛事数据服务 <span class="muted" style="font-weight:400">CLICS 2023-06</span></div><div class="s">订阅 5 · 事件 <span class="num">18,402</span> · 最近事件 2 秒前</div></div><span class="status ok">运行中</span></div>
+    <div class="card svc"><span class="ic"><i data-icon="tv"></i></span><div class="grow"><div class="t">播控服务 <span class="muted" style="font-weight:400">Presentation</span></div><div class="s">3 个展示客户端在线 · 1 个管理连接</div></div><span class="status ok">运行中</span></div>
+  </div>
+
+  <h3 class="section-title mt-24">工具</h3>
+  <div class="tools" id="tools"></div>
+
+  <div class="card mt-24">
+    <div class="tabs" data-group="it">
+      <div class="tab active" data-pane="p-acc">连接与账号</div>
+      <div class="tab" data-pane="p-pres">播控</div>
+      <div class="tab" data-pane="p-res">滚榜数据 <span class="count">2</span></div>
+      <div class="tab" data-pane="p-live">直播素材</div>
+      <div class="tab" data-pane="p-log">连接日志</div>
+    </div>
+
+    <!-- 连接与账号 -->
+    <div id="p-acc" data-pane-group="it" class="card-body">
+      <div class="section-title">接口地址</div>
+      <div class="addr"><span class="muted">赛事数据接口</span><code>http://10.30.0.10:8080/api/contests/zjcpc-2026</code><button class="btn btn-sm" onclick="copy(this.previousElementSibling.textContent)"><i data-icon="copy" class="icon-sm"></i>复制</button></div>
+      <div class="addr"><span class="muted">事件流</span><code>http://10.30.0.10:8080/api/contests/zjcpc-2026/event-feed</code><button class="btn btn-sm" onclick="copy(this.previousElementSibling.textContent)"><i data-icon="copy" class="icon-sm"></i>复制</button></div>
+      <div class="addr"><span class="muted">播控通道</span><code>ws://10.30.0.10:8080/presentation/ws</code><button class="btn btn-sm" onclick="copy(this.previousElementSibling.textContent)"><i data-icon="copy" class="icon-sm"></i>复制</button></div>
+      <div class="row-between mt-24 mb-8"><div class="section-title" style="margin:0">工具账号</div><button class="btn btn-sm" onclick="UI.openModal('m-acc')"><i data-icon="plus" class="icon-sm"></i>新建</button></div>
+      <table class="table">
+        <thead><tr><th>名称</th><th>工具</th><th>角色</th><th>允许来源</th><th>有效期</th><th>最后连接</th><th>状态</th><th class="cell-actions"></th></tr></thead>
+        <tbody>
+          <tr><td class="primary-text">直播导播机</td><td>ICPC Live v3</td><td><span class="tag tag-info">分析</span></td><td class="mono">10.30.9.0/24</td><td>至 12月7日</td><td class="muted">2 秒前</td><td><span class="status ok">已连接</span></td><td class="cell-actions"><button class="btn btn-text btn-sm"><i data-icon="more"></i></button></td></tr>
+          <tr><td class="primary-text">主会场展示</td><td>Presentation Client</td><td><span class="tag tag-info">展示</span></td><td class="mono">10.30.8.0/24</td><td>至 12月7日</td><td class="muted">1 秒前</td><td><span class="status ok">已连接</span></td><td class="cell-actions"><button class="btn btn-text btn-sm"><i data-icon="more"></i></button></td></tr>
+          <tr><td class="primary-text">闭幕式滚榜</td><td>ICPC Resolver</td><td><span class="tag tag-warn">管理</span></td><td class="mono">10.30.8.21</td><td>至 12月6日</td><td class="muted">从未</td><td><span class="status">未连接</span></td><td class="cell-actions"><button class="btn btn-text btn-sm"><i data-icon="more"></i></button></td></tr>
+          <tr><td class="primary-text">公开榜单镜像</td><td>其他 CLICS 客户端</td><td><span class="tag">公开</span></td><td class="mono">不限</td><td>长期</td><td class="muted">12 秒前</td><td><span class="status ok">已连接</span></td><td class="cell-actions"><button class="btn btn-text btn-sm"><i data-icon="more"></i></button></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 播控 -->
+    <div id="p-pres" data-pane-group="it" class="card-body hidden">
+      <div class="row-between mb-16"><div><b>展示客户端</b><span class="muted" style="margin-left:8px;font-size:13px">点击选择，可多选</span></div><span class="muted" style="font-size:13px" id="sel-n">已选 0 个</span></div>
+      <div class="clients" id="clients"></div>
+      <div class="section-title mt-24">推送到已选客户端</div>
+      <div class="presents" id="presents"></div>
+      <div class="section-title mt-24">属性</div>
+      <div class="grid grid-3">
+        <div class="field"><label>榜单行数</label><div class="segmented"><button>10</button><button class="active">15</button><button>20</button></div></div>
+        <div class="field"><label>显示语言</label><div class="segmented"><button class="active">中文</button><button>英文</button><button>双语</button></div></div>
+        <div class="field"><label>显示打星队</label><div class="row"><span class="switch on"></span><span class="muted" style="font-size:13px">与公开榜单一致</span></div></div>
+      </div>
+      <div class="alert alert-info mt-16"><i data-icon="info"></i><div>本系统的网页大屏在“滚榜与颁奖”中管理；这里只管理通过播控通道连接的 ICPC 展示客户端。<a href="console-ceremony.html">前往滚榜与颁奖</a></div></div>
+    </div>
+
+    <!-- 滚榜数据 -->
+    <div id="p-res" data-pane-group="it" class="card-body hidden">
+      <div class="grid grid-main-side">
+        <div class="card"><div class="card-header"><h3>完备性检查</h3><span class="tag tag-warn">2 项待完善</span></div>
+          <div class="card-body checklist">
+            <div class="ci"><span class="ci-icon done"><i data-icon="check" class="icon-sm"></i></span><div class="t">终榜已确认<small>收卷后所有提交均已评测 · 14:02 确认</small></div></div>
+            <div class="ci"><span class="ci-icon done"><i data-icon="check" class="icon-sm"></i></span><div class="t">奖项已发布<small>2 个奖项池 · 98 个奖项 · 已写入事件流</small></div></div>
+            <div class="ci"><span class="ci-icon warn"><i data-icon="alert" class="icon-sm"></i></span><div class="t">获奖照片 38 / 40<small>2 队缺少主图</small></div><a class="btn btn-sm" href="console-media.html">去处理</a></div>
+            <div class="ci"><span class="ci-icon warn"><i data-icon="alert" class="icon-sm"></i></span><div class="t">校徽 58 / 62<small>4 所学校缺少校徽</small></div><a class="btn btn-sm" href="console-orgs.html">去处理</a></div>
+            <div class="ci"><span class="ci-icon done"><i data-icon="check" class="icon-sm"></i></span><div class="t">学校英文名 60 / 62<small>英文显示时缺失的学校将使用中文名</small></div></div>
+          </div>
+        </div>
+        <div class="card"><div class="card-header"><h3>交给 ICPC Resolver</h3></div>
+          <div class="card-body col gap-12">
+            <button class="btn btn-block" onclick="UI.toast('事件包已生成')"><i data-icon="download"></i>导出滚榜事件包</button>
+            <button class="btn btn-block" onclick="copy('http://10.30.0.10:8080/api/contests/zjcpc-2026/event-feed')"><i data-icon="copy"></i>复制事件流地址</button>
+            <div class="muted" style="font-size:13px">也可以不使用 Resolver，直接用本系统的网页滚榜。<a href="console-ceremony.html">滚榜与颁奖</a></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 直播素材 -->
+    <div id="p-live" data-pane-group="it" class="card-body hidden">
+      <div class="alert alert-info mb-16"><i data-icon="info"></i><div>考试机网段与直播网段隔离，所有画面流都由服务器中转，ICPC Live 不直接连接考试机。</div></div>
+      <div class="form-row"><div class="label">桌面画面</div><div class="row"><span class="status ok">已接入 186 / 186</span><span class="muted" style="font-size:12px">地址随队伍输出到 CLICS teams.desktop</span></div></div>
+      <div class="form-row"><div class="label">摄像头画面<small>可选</small></div><div class="col">
+        <div class="row"><span class="status">未接入</span></div>
+        <div class="field"><label>地址规则</label><input class="input mono" value="rtsp://10.30.{room}.{seat}/live"><span class="hint">可用变量：{room} 机房号、{seat} 机位序号、{team} 队伍编号。服务器拉取后统一转发</span></div>
+        <div><button class="btn btn-sm" onclick="UI.toast('已测试 3 个机位，2 个可用','warn')">测试前 3 个机位</button></div>
+      </div></div>
+      <div class="form-row"><div class="label">对外直播延迟</div><div><div class="segmented"><button>不延迟</button><button class="active">30 秒</button><button>60 秒</button></div><div class="muted mt-8" style="font-size:12px">只影响给直播工具的画面与榜单，监考画面不受影响</div></div></div>
+      <div class="form-row"><div class="label">解说资料包</div><div class="row"><button class="btn btn-sm" onclick="UI.toast('资料包已生成')"><i data-icon="download" class="icon-sm"></i>下载</button><span class="muted" style="font-size:12px">队伍、学校、队员、往届成绩（Excel）</span></div></div>
+    </div>
+
+    <!-- 连接日志 -->
+    <div id="p-log" data-pane-group="it" class="hidden">
+      <table class="table table-compact">
+        <thead><tr><th>时间</th><th>工具</th><th>账号</th><th>事件</th><th>来源</th></tr></thead>
+        <tbody>
+          <tr><td class="num">10:41:12</td><td>Presentation Client</td><td>主会场展示</td><td><span class="status ok">连接</span></td><td class="mono">10.30.8.12</td></tr>
+          <tr><td class="num">10:39:50</td><td>Presentation Client</td><td>主会场展示</td><td><span class="status">断开</span><span class="muted"> · 网络超时</span></td><td class="mono">10.30.8.12</td></tr>
+          <tr><td class="num">10:12:04</td><td>其他 CLICS 客户端</td><td>未知</td><td><span class="status danger">认证失败</span></td><td class="mono">10.30.5.77</td></tr>
+          <tr><td class="num">09:58:31</td><td>ICPC Live v3</td><td>直播导播机</td><td><span class="status ok">连接</span></td><td class="mono">10.30.9.3</td></tr>
+          <tr><td class="num">08:30:00</td><td>其他 CLICS 客户端</td><td>公开榜单镜像</td><td><span class="status ok">连接</span></td><td class="mono">10.30.1.5</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div></main>
+
+<!-- 新建工具账号 -->
+<div class="mask" id="m-acc" onclick="if(event.target===this)UI.closeModal('m-acc')">
+  <div class="modal modal-lg">
+    <div class="modal-head"><div><h3 id="acc-title">新建工具账号</h3><p>每个工具使用独立账号，便于限制权限和排查问题</p></div><button class="icon-btn" onclick="UI.closeModal('m-acc')"><i data-icon="x"></i></button></div>
+    <div class="modal-body">
+      <div id="acc-form" class="form-grid">
+        <div class="field span-2"><label>工具 <span class="req">*</span></label>
+          <select class="select" id="acc-tool">
+            <option value="live">ICPC Live v3 · 角色：分析（只读，含画面）</option>
+            <option value="pres">Presentation Client · 角色：展示</option>
+            <option value="resolver">ICPC Resolver · 角色：管理（只读事件流与奖项）</option>
+            <option value="balloon">Balloon Utility · 角色：气球（只读）</option>
+            <option value="coach">Coach View · 角色：分析（画面受教练权限约束）</option>
+            <option value="other">其他 CLICS 客户端 · 角色：公开（只读）</option>
+          </select><span class="hint">角色由工具自动决定，权限为最小必要</span></div>
+        <div class="field"><label>名称 <span class="req">*</span></label><input class="input" value="直播导播机 2"></div>
+        <div class="field"><label>有效期</label><div class="segmented"><button class="active">本场比赛</button><button>7 天</button><button>长期</button></div></div>
+        <div class="field span-2"><label>允许来源</label><input class="input mono" value="10.30.9.0/24"><span class="hint">留空表示不限制；建议填写工具所在网段</span></div>
+      </div>
+      <div id="acc-done" class="hidden col gap-16">
+        <div class="alert alert-warn"><i data-icon="alert"></i><div>密码只显示这一次，关闭后无法再次查看。如遗失，请重置密码。</div></div>
+        <div class="desc-list"><dt>账号</dt><dd class="mono">tool-live-02</dd></div>
+        <div class="pw"><span id="pw">K7m2-qX9v-T4pR-8wLc</span><button class="btn btn-sm" onclick="copy(document.getElementById('pw').textContent)"><i data-icon="copy" class="icon-sm"></i>复制</button></div>
+        <div><div class="row-between mb-8"><b>配置片段</b><div class="row"><button class="btn btn-sm" onclick="copy(document.getElementById('cfg').innerText)"><i data-icon="copy" class="icon-sm"></i>复制</button><button class="btn btn-sm" onclick="UI.toast('已下载配置文件')"><i data-icon="download" class="icon-sm"></i>下载</button></div></div>
+          <pre class="cfg" id="cfg"></pre></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span class="muted" style="font-size:12px" id="acc-hint">创建后将显示一次性密码</span>
+      <div class="right" id="acc-btns"><button class="btn" onclick="UI.closeModal('m-acc')">取消</button><button class="btn btn-primary" onclick="createAcc()">创建</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="proto-note"><b>设计要点</b>外部工具集中在一页：看接口和连接状态、为每个工具签发独立的最小权限账号、在网页上直接播控。每个工具标注是否已完成实机联调。双击收起。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'integrations' });
+function copy(t) { navigator.clipboard?.writeText(t); UI.toast('已复制'); }
+
+const TOOLS = [
+  ['L', '#e5484d', 'ICPC Live v3', '直播包装：叠加层、队伍画面、榜单动画', '已连接 1', 'ok', true],
+  ['P', '#3370ff', 'Presentation Client', '现场展示客户端，由播控推送内容', '已连接 3', 'ok', false],
+  ['A', '#245bdb', 'Presentation Admin', '展示管理，本页“播控”已内置同等能力', '内置', 'info', false],
+  ['R', '#f5b400', 'ICPC Resolver', '闭幕式滚榜，读取事件流与奖项', '未连接', '', false],
+  ['B', '#12b76a', 'Balloon Utility', '气球打印，与本系统气球派送二选一', '未启用', '', false],
+  ['C', '#9e77ed', 'Coach View', '教练查看，画面受教练权限开关约束', '未连接', '', false],
+  ['X', '#475467', 'xcpc-tools', '打印、气球、监控等现场工具', '—', '', 'pending'],
+  ['S', '#667085', '其他 CLICS 客户端', '第三方榜单、数据分析', '已连接 1', 'ok', true],
+];
+document.getElementById('tools').innerHTML = TOOLS.map(([l, c, n, d, st, tone, v]) => `
+  <div class="tool"><div class="h"><span class="logo" style="background:${c}">${l}</span><div class="n">${n}</div></div>
+  <div class="d">${d}</div>
+  <div class="f"><span class="status ${tone}">${st}</span>
+  ${v === 'pending' ? '<span class="tag tag-warn">接口待核对</span>' : v ? '<span class="tag tag-ok">已验证</span>' : '<span class="tag tag-idle">未验证</span>'}</div>
+  <button class="btn btn-sm btn-block" onclick="${v === 'pending' ? "UI.toast('接入协议调研中，见 14 §D.2','info')" : "UI.openModal('m-acc')"}">${v === 'pending' ? '说明' : '配置'}</button></div>`).join('');
+
+const CL = [['主会场左屏', '1920×1080', '10.30.8.12', '榜单'], ['主会场右屏', '1920×1080', '10.30.8.13', '时钟'], ['休息区电视', '3840×2160', '10.30.8.40', '照片墙']];
+document.getElementById('clients').innerHTML = CL.map(([n, r, ip, now], i) => `
+  <div class="client" data-i="${i}"><div class="scr"><div class="rows"><i></i><i style="width:80%"></i><i></i><i style="width:60%"></i></div><span class="lab">当前：<b id="now-${i}">${now}</b></span></div>
+  <span class="ck"><i data-icon="check" class="icon-sm"></i></span>
+  <div class="meta"><div class="row-between"><b>${n}</b><span class="status ok">在线</span></div><div class="muted mono" style="font-size:12px">${r} · ${ip}</div></div></div>`).join('');
+document.querySelectorAll('.client').forEach((c) => c.addEventListener('click', () => {
+  c.classList.toggle('sel'); document.getElementById('sel-n').textContent = `已选 ${document.querySelectorAll('.client.sel').length} 个`;
+}));
+const PR = [['list', '榜单'], ['clock', '时钟'], ['video', '队伍画面'], ['trophy', '滚榜'], ['image', '照片墙'], ['star', 'Logo']];
+document.getElementById('presents').innerHTML = PR.map(([ic, n]) => `<div class="present" data-n="${n}">${icon(ic)}<div>${n}</div></div>`).join('');
+document.querySelectorAll('.present').forEach((p) => p.addEventListener('click', () => {
+  const sel = document.querySelectorAll('.client.sel');
+  if (!sel.length) return UI.toast('请先选择展示客户端', 'warn');
+  sel.forEach((c) => document.getElementById('now-' + c.dataset.i).textContent = p.dataset.n);
+  UI.toast(`已向 ${sel.length} 个客户端推送“${p.dataset.n}”`);
+}));
+
+const CFG = {
+  live: '<span class="c"># ICPC Live v3 · config/contest.properties</span>\nurl=http://10.30.0.10:8080/api/contests/zjcpc-2026\nlogin=tool-live-02\npassword=K7m2-qX9v-T4pR-8wLc\nwebcam.enabled=false\ndesktop.enabled=true',
+  pres: '<span class="c"># Presentation Client 启动参数</span>\npresentations.bat --url ws://10.30.0.10:8080/presentation/ws \\\n  --user tool-pres-02 --password K7m2-qX9v-T4pR-8wLc --name "主会场展示 2"',
+  resolver: '<span class="c"># ICPC Resolver 启动参数</span>\nresolver.bat http://10.30.0.10:8080/api/contests/zjcpc-2026 \\\n  tool-resolver-02 K7m2-qX9v-T4pR-8wLc --fast 0.5 --singleStep 200',
+  balloon: '<span class="c"># Balloon Utility</span>\nballoonUtil.bat http://10.30.0.10:8080/api/contests/zjcpc-2026 tool-balloon-02 K7m2-qX9v-T4pR-8wLc',
+  coach: '<span class="c"># Coach View</span>\ncoachview.bat http://10.30.0.10:8080/api/contests/zjcpc-2026 tool-coach-02 K7m2-qX9v-T4pR-8wLc',
+  other: '<span class="c"># 标准 CLICS 接口</span>\nGET http://10.30.0.10:8080/api/contests/zjcpc-2026/scoreboard\nAuthorization: Basic tool-other-02:K7m2-qX9v-T4pR-8wLc',
+};
+function createAcc() {
+  document.getElementById('cfg').innerHTML = CFG[document.getElementById('acc-tool').value];
+  document.getElementById('acc-form').classList.add('hidden');
+  document.getElementById('acc-done').classList.remove('hidden');
+  document.getElementById('acc-title').textContent = '工具账号已创建';
+  document.getElementById('acc-hint').textContent = '已记入操作日志';
+  document.getElementById('acc-btns').innerHTML = '<button class="btn btn-primary" onclick="resetAcc()">我已保存密码</button>';
+}
+function resetAcc() {
+  UI.closeModal('m-acc');
+  document.getElementById('acc-form').classList.remove('hidden');
+  document.getElementById('acc-done').classList.add('hidden');
+  document.getElementById('acc-title').textContent = '新建工具账号';
+  document.getElementById('acc-hint').textContent = '创建后将显示一次性密码';
+  document.getElementById('acc-btns').innerHTML = '<button class="btn" onclick="UI.closeModal(\'m-acc\')">取消</button><button class="btn btn-primary" onclick="createAcc()">创建</button>';
+}
+UI.init();
+</script>
+</body>
+</html>

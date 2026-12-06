@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>赛事设置 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .settings { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; align-items: start; }
+  .anchor-nav { position: sticky; top: 20px; display: flex; flex-direction: column; gap: 2px; }
+  .anchor-nav a { display: block; padding: 7px 12px; border-left: 2px solid var(--border); color: var(--text-2); font-size: 14px; }
+  .anchor-nav a:hover { color: var(--text-1); }
+  .anchor-nav a.active { border-left-color: var(--brand-500); color: var(--brand-600); font-weight: 500; background: linear-gradient(90deg, var(--brand-50), transparent); }
+  .anchor-nav a .dirty { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); margin-left: 6px; vertical-align: 2px; }
+  .sec { scroll-margin-top: 20px; margin-bottom: 16px; }
+  .sec .card-body { padding: 4px 24px; }
+  .ctl { max-width: 560px; }
+  .stepper { display: inline-flex; align-items: center; }
+  .stepper .btn { width: 34px; padding: 0; }
+  .stepper .btn:first-child { border-radius: 8px 0 0 8px; }
+  .stepper .btn:last-child { border-radius: 0 8px 8px 0; }
+  .stepper .v { height: 34px; width: 96px; border-top: 1px solid var(--border-strong); border-bottom: 1px solid var(--border-strong); display: grid; place-items: center; font-family: var(--font-num); }
+  .prob td { padding-top: 8px; padding-bottom: 8px; }
+  .drag { cursor: grab; color: var(--text-4); }
+  .prob tr.dragging td { background: var(--brand-50); opacity: .7; }
+  .color-sel { display: flex; align-items: center; gap: 8px; }
+  .color-sel .select { width: 140px; }
+  .rte { border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
+  .rte-bar { display: flex; gap: 2px; padding: 6px; border-bottom: 1px solid var(--border); background: var(--bg-subtle); }
+  .rte-bar button { width: 30px; height: 28px; border: 0; background: transparent; border-radius: 6px; cursor: pointer; color: var(--text-2); font-weight: 600; }
+  .rte-bar button:hover { background: var(--bg-hover); }
+  .rte-bar .sep { width: 1px; background: var(--border); margin: 4px 4px; }
+  .rte-body { padding: 14px 16px; min-height: 150px; line-height: 1.8; outline: none; }
+  .rte-body ol { margin: 0; padding-left: 20px; }
+  .save-bar { position: sticky; bottom: 16px; margin-top: 16px; display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 20px; border-radius: 12px; background: var(--gray-900); color: #fff; box-shadow: var(--shadow-xl); }
+  .save-bar .btn { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.16); color: #fff; }
+  .save-bar .btn-primary { background: var(--brand-500); border-color: var(--brand-500); }
+  .switch-row { display: flex; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px dashed var(--gray-100); }
+  .switch-row:last-child { border-bottom: 0; }
+  .switch-row small { display: block; color: var(--text-3); font-size: 12px; }
+  .wiz-step { display: none; }
+  .wiz-step.on { display: block; }
+  .summary { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+
+  <div class="page-header">
+    <div>
+      <div class="crumbs">赛前准备</div>
+      <h1>赛事设置</h1>
+    </div>
+    <div class="actions">
+      <button class="btn"><i data-icon="copy"></i>复制为新赛事</button>
+      <button class="btn btn-primary" onclick="openWizard()"><i data-icon="plus"></i>新建赛事</button>
+    </div>
+  </div>
+
+  <div class="settings">
+    <nav class="anchor-nav" id="anchors">
+      <a href="#s-basic" class="active">基本信息</a>
+      <a href="#s-time">时间安排<span class="dirty"></span></a>
+      <a href="#s-rule">赛制规则</a>
+      <a href="#s-prob">题目与气球色<span class="dirty"></span></a>
+      <a href="#s-client">考试端界面</a>
+      <a href="#s-notice">选手须知</a>
+      <a href="#s-reg">报名设置</a>
+    </nav>
+
+    <div>
+      <section class="card sec" id="s-basic">
+        <div class="card-header"><h2>基本信息</h2></div>
+        <div class="card-body">
+          <div class="form-row"><div class="label">赛事名称</div><div class="ctl"><input class="input" value="2026 浙江省大学生程序设计竞赛"></div></div>
+          <div class="form-row"><div class="label">简称<small>用于大屏与证书编号</small></div><div class="ctl"><input class="input" value="ZJCPC 2026" style="width:220px"></div></div>
+          <div class="form-row"><div class="label">举办地点</div><div class="ctl"><input class="input" value="浙江工业大学 屏峰校区 实训楼"></div></div>
+          <div class="form-row"><div class="label">主办单位</div><div class="ctl"><input class="input" value="浙江省大学生科技竞赛委员会"></div></div>
+          <div class="form-row"><div class="label">赛事横幅<small>考试端锁屏与大屏背景</small></div>
+            <div class="ctl row gap-12">
+              <div style="width:180px;height:60px;border-radius:8px;background:linear-gradient(120deg,#1c48b0,#3370ff 60%,#5b8cff);color:#fff;display:grid;place-items:center;font-size:12px">ZJCPC 2026</div>
+              <button class="btn btn-sm"><i data-icon="upload" class="icon-sm"></i>更换图片</button>
+              <span class="muted" style="font-size:12px">建议 1920 × 640，PNG 或 JPG</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card sec" id="s-time">
+        <div class="card-header"><h2>时间安排</h2><span class="tag tag-warn">有修改</span></div>
+        <div class="card-body">
+          <div class="form-row"><div class="label">开赛时间</div><div class="ctl"><div class="picker" data-datetime="2026-12-06 09:00" style="width:300px"></div></div></div>
+          <div class="form-row"><div class="label">比赛时长</div><div class="ctl"><div data-duration="300" data-step="15"></div><div class="muted mt-8" style="font-size:12px">预计 14:00 结束</div></div></div>
+          <div class="form-row"><div class="label">封榜</div><div class="ctl">
+            <div class="segmented" id="freeze"><button class="active">最后 60 分钟</button><button>最后 30 分钟</button><button>不封榜</button><button>自定义</button></div>
+            <div class="muted mt-8" style="font-size:12px">13:00 封榜。封榜后公开榜单停止更新，赛后由播控导演滚榜揭晓。</div>
+          </div></div>
+          <div class="form-row"><div class="label">检录开始</div><div class="ctl"><div class="segmented"><button>开赛前 60 分钟</button><button class="active">开赛前 40 分钟</button><button>开赛前 30 分钟</button></div></div></div>
+          <div class="form-row"><div class="label">机位登记</div><div class="ctl"><div class="picker" data-datetime="2026-12-05 15:00" style="width:300px"></div><div class="muted mt-8" style="font-size:12px">热身赛前进行，考试机全屏显示登记界面</div></div></div>
+        </div>
+      </section>
+
+      <section class="card sec" id="s-rule">
+        <div class="card-header"><h2>赛制规则</h2></div>
+        <div class="card-body">
+          <div class="form-row"><div class="label">参赛形式<small>已有参赛数据，不可修改</small></div><div class="ctl" style="max-width:none">
+            <div class="grid grid-2" style="opacity:.6;pointer-events:none">
+              <div class="option-card active"><span class="radio"></span><div><div class="title">团队赛</div><div class="desc">每队 1–3 人，以队伍为单位排名</div></div></div>
+              <div class="option-card"><span class="radio"></span><div><div class="title">个人赛</div><div class="desc">每人独立参赛，以个人为单位排名</div></div></div>
+            </div>
+            <div class="alert alert-info mt-12"><i data-icon="info"></i><div>已有 186 支队伍。如需改为个人赛，请先在“队伍与报名”中清空参赛数据。<a href="#" onclick="UI.toast('影响说明见 13 §2.2','info');return false">了解影响</a></div></div>
+          </div></div>
+          <div class="form-row"><div class="label">队伍人数</div><div class="ctl"><div class="row"><span class="input" style="width:64px;display:flex;align-items:center;justify-content:center">1</span><span class="muted">至</span><span class="input" style="width:64px;display:flex;align-items:center;justify-content:center">3</span><span class="muted">人</span></div></div></div>
+          <div class="form-row"><div class="label">赛制</div><div class="ctl" style="max-width:none">
+            <div class="grid grid-3" data-option-group>
+              <div class="option-card active"><span class="radio"></span><div><div class="title">ICPC</div><div class="desc">按通过数和罚时排名</div></div></div>
+              <div class="option-card"><span class="radio"></span><div><div class="title">CCPC</div><div class="desc">与 ICPC 相同，奖项按 CCPC 规则</div></div></div>
+              <div class="option-card"><span class="radio"></span><div><div class="title">校赛</div><div class="desc">一二三等奖，显示院系与班级</div></div></div>
+            </div>
+          </div></div>
+          <div class="form-row"><div class="label">错误提交罚时</div><div class="ctl">
+            <div class="stepper"><button class="btn" data-pen="-1"><i data-icon="minus"></i></button><div class="v"><span id="pen">20</span>&nbsp;分钟</div><button class="btn" data-pen="1"><i data-icon="plus"></i></button></div>
+            <div class="muted mt-8" style="font-size:12px">每道通过题目之前的每次错误提交计入罚时，编译错误不计</div>
+          </div></div>
+          <div class="form-row"><div class="label">打星队伍</div><div class="ctl"><label class="check"><input type="checkbox" checked>参与排名显示，但不参与评奖</label></div></div>
+        </div>
+      </section>
+
+      <section class="card sec" id="s-prob">
+        <div class="card-header"><h2>题目与气球色</h2><div class="extra"><span class="muted" style="font-size:12px">从评测系统同步 11 道题 · 2 分钟前</span><button class="btn btn-sm"><i data-icon="refresh" class="icon-sm"></i>重新同步</button></div></div>
+        <div class="card-body" style="padding:0">
+          <table class="table prob">
+            <thead><tr><th style="width:36px"></th><th style="width:60px">题号</th><th>名称</th><th>气球颜色</th><th>时限</th></tr></thead>
+            <tbody id="prob-body"></tbody>
+          </table>
+          <div class="muted" style="font-size:12px;padding:10px 20px">拖动左侧手柄调整题目顺序。颜色相近的题目会给出提示。</div>
+        </div>
+      </section>
+
+      <section class="card sec" id="s-client">
+        <div class="card-header"><h2>考试端界面</h2><a class="btn btn-text btn-sm" href="console-policy.html">网络与行为监控 → 考试端策略</a></div>
+        <div class="card-body" style="padding:8px 24px">
+          <div class="grid grid-2" style="gap:0 40px">
+            <div>
+              <div class="switch-row"><div>显示队员头像<small>顶部信息栏显示三名队员照片</small></div><span class="switch on"></span></div>
+              <div class="switch-row"><div>显示机位二维码<small>便于工作人员扫码定位</small></div><span class="switch on"></span></div>
+              <div class="switch-row"><div>顶部显示队伍信息<small>队名、学校、机位号</small></div><span class="switch on"></span></div>
+            </div>
+            <div>
+              <div class="switch-row"><div>电子题面<small>开赛后可在考试端查看题目 PDF</small></div><span class="switch"></span></div>
+              <div class="switch-row"><div>考场概览<small>选手可查看本机房平面图与公告</small></div><span class="switch"></span></div>
+              <div class="switch-row"><div>界面主题</div><div class="segmented"><button class="active">浅色</button><button>深色</button></div></div>
+            </div>
+          </div>
+          <div style="border-top:1px solid var(--gray-100);margin-top:8px;padding-top:8px">
+            <div style="font-weight:500;padding:8px 0 4px">教练权限</div>
+            <div class="switch-row"><div>教练可查看本校全部队伍<small>关闭时只显示本人指导的队伍</small></div><span class="switch"></span></div>
+            <div class="switch-row"><div>教练查看画面<small>教练只能查看本人指导的队伍；画面带水印，每次查看记入操作日志</small></div><span class="switch on" id="coach-live"></span></div>
+            <div id="coach-live-opts" style="padding:4px 0 12px 16px;border-left:2px solid var(--brand-100)">
+              <div class="row" style="padding:6px 0"><span class="muted" style="width:72px">开放时段</span><div class="segmented"><button>全程</button><button class="active">仅比赛进行中</button><button>仅封榜前</button></div></div>
+              <div class="row" style="padding:6px 0"><span class="muted" style="width:72px">画面延迟</span><div class="segmented"><button>实时</button><button class="active">1 分钟</button><button>5 分钟</button></div></div>
+              <div class="muted" style="font-size:12px;padding-top:4px">已关联指导教练 172 / 186 支队伍，14 支未关联 <a href="console-teams.html">去关联</a></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <script>
+        document.getElementById('coach-live').addEventListener('click', (e) => {
+          setTimeout(() => document.getElementById('coach-live-opts').classList.toggle('hidden', !e.target.classList.contains('on')));
+        });
+      </script>
+
+      <section class="card sec" id="s-notice">
+        <div class="card-header"><h2>选手须知</h2><span class="muted" style="font-size:12px">检录时在考试端全屏展示，选手阅读后确认</span></div>
+        <div class="card-body" style="padding:16px 24px">
+          <div class="rte">
+            <div class="rte-bar">
+              <button title="加粗">B</button><button title="斜体" style="font-style:italic">I</button><button title="下划线" style="text-decoration:underline">U</button><span class="sep"></span>
+              <button title="编号列表"><i data-icon="list" class="icon-sm"></i></button><button title="链接"><i data-icon="link" class="icon-sm"></i></button><button title="图片"><i data-icon="image" class="icon-sm"></i></button>
+            </div>
+            <div class="rte-body" contenteditable="true">
+              <b>考场纪律</b>
+              <ol>
+                <li>比赛期间禁止使用手机、智能手表等电子通信设备，请在检录时交由工作人员保管。</li>
+                <li>禁止访问除比赛系统和允许的参考资料以外的任何网站。</li>
+                <li>如遇设备故障，请点击考试端右上角“求助”，工作人员会尽快到场。</li>
+                <li>比赛结束信号发出后，请立即停止操作，离开座位前不要关闭计算机。</li>
+              </ol>
+            </div>
+          </div>
+          <div class="row mt-12"><label class="check"><input type="checkbox" checked>选手须勾选“我已阅读并遵守”后才能继续</label><span class="spacer grow"></span><button class="btn btn-sm"><i data-icon="eye" class="icon-sm"></i>在考试端预览</button></div>
+        </div>
+      </section>
+
+      <section class="card sec" id="s-reg">
+        <div class="card-header"><h2>报名设置</h2></div>
+        <div class="card-body">
+          <div class="form-row"><div class="label">公开报名</div><div class="ctl row gap-12"><span class="switch"></span><span class="muted" style="font-size:13px">关闭后门户不显示报名入口。本场队伍由各校统一提交</span></div></div>
+          <div class="form-row"><div class="label">报名时间</div><div class="ctl row"><div class="picker" data-datetime="2026-11-10 09:00" style="width:260px"></div><span class="muted">至</span><div class="picker" data-datetime="2026-11-25 18:00" style="width:260px"></div></div></div>
+          <div class="form-row"><div class="label">每队人数</div><div class="ctl"><div class="segmented"><button>1 人</button><button>2 人</button><button class="active">3 人</button></div></div></div>
+          <div class="form-row"><div class="label">需要审核</div><div class="ctl row gap-12"><span class="switch on"></span><span class="muted" style="font-size:13px">报名提交后由赛务专员审核通过才生效</span></div></div>
+        </div>
+      </section>
+
+      <div class="save-bar" id="save-bar">
+        <i data-icon="info"></i><span>有 3 项未保存的修改</span>
+        <span class="grow"></span>
+        <button class="btn" onclick="document.getElementById('save-bar').classList.add('hidden');UI.toast('已放弃修改','info')">放弃</button>
+        <button class="btn btn-primary" onclick="document.getElementById('save-bar').classList.add('hidden');document.querySelectorAll('.dirty').forEach(d=>d.remove());UI.toast('赛事设置已保存')">保存</button>
+      </div>
+    </div>
+  </div>
+
+</div></main>
+
+<!-- 新建赛事向导 -->
+<div class="mask" id="m-wizard" onclick="if(event.target===this)UI.closeModal('m-wizard')">
+  <div class="modal modal-lg">
+    <div class="modal-head"><div><h3>新建赛事</h3><p>完成以下 4 步即可创建，其他设置可稍后在“赛事设置”中修改。</p></div><button class="icon-btn" onclick="UI.closeModal('m-wizard')"><i data-icon="x"></i></button></div>
+    <div style="padding:20px 24px 0">
+      <div class="steps" id="wiz-steps">
+        <div class="step active"><span class="no">1</span>基本信息</div><div class="step-line"></div>
+        <div class="step"><span class="no">2</span>时间</div><div class="step-line"></div>
+        <div class="step"><span class="no">3</span>赛制</div><div class="step-line"></div>
+        <div class="step"><span class="no">4</span>确认</div>
+      </div>
+    </div>
+    <div class="modal-body" style="min-height:300px">
+      <div class="wiz-step on">
+        <div class="form-grid">
+          <div class="field span-2"><label>赛事名称 <span class="req">*</span></label><input class="input" placeholder="例如：2027 浙江省大学生程序设计竞赛"></div>
+          <div class="field"><label>简称 <span class="req">*</span></label><input class="input" placeholder="例如：ZJCPC 2027"><span class="hint">用于大屏与证书编号</span></div>
+          <div class="field"><label>赛事类型</label><div class="segmented"><button class="active">正式赛</button><button>热身赛</button><button>校内赛</button></div></div>
+          <div class="field span-2"><label>参赛形式 <span class="req">*</span></label>
+            <div class="grid grid-2" data-option-group>
+              <div class="option-card active"><span class="radio"></span><div><div class="title">团队赛</div><div class="desc">每队 1–3 人，以队伍为单位排名。适用于区域赛、省赛、邀请赛</div></div></div>
+              <div class="option-card"><span class="radio"></span><div><div class="title">个人赛</div><div class="desc">每人独立参赛，以个人为单位排名。适用于校赛、新生赛、选拔赛</div></div></div>
+            </div>
+            <span class="hint">创建后、导入参赛数据前可以修改</span>
+          </div>
+          <div class="field span-2"><label>举办地点</label><input class="input" placeholder="学校与楼宇"></div>
+          <div class="field span-2"><label>从已有赛事复制</label><select class="select"><option>不复制，从空白开始</option><option>2026 浙江省大学生程序设计竞赛（机房、题目颜色、考试端策略）</option><option>2026 省赛热身赛</option></select><span class="hint">复制机房、考试端策略与小票模板，不复制队伍</span></div>
+        </div>
+      </div>
+      <div class="wiz-step">
+        <div class="form-grid">
+          <div class="field span-2"><label>开赛时间 <span class="req">*</span></label><div class="picker" data-datetime="2027-05-16 09:00" style="width:320px"></div></div>
+          <div class="field"><label>比赛时长</label><div class="segmented"><button class="active">5 小时</button><button>4 小时</button><button>3 小时</button><button>自定义</button></div></div>
+          <div class="field"><label>封榜</label><div class="segmented"><button class="active">最后 60 分钟</button><button>30 分钟</button><button>不封榜</button></div></div>
+        </div>
+      </div>
+      <div class="wiz-step">
+        <div class="grid grid-3" data-option-group>
+          <div class="option-card active"><span class="radio"></span><div><div class="title">ICPC</div><div class="desc">罚时 20 分钟，金银铜奖</div></div></div>
+          <div class="option-card"><span class="radio"></span><div><div class="title">CCPC</div><div class="desc">罚时 20 分钟，金银铜奖</div></div></div>
+          <div class="option-card"><span class="radio"></span><div><div class="title">校赛</div><div class="desc">一二三等奖，显示班级</div></div></div>
+        </div>
+        <div class="field mt-16"><label>评测系统</label><select class="select" style="width:320px"><option>ZJYYCOJ</option><option>DOMjudge</option><option>稍后设置</option></select></div>
+      </div>
+      <div class="wiz-step">
+        <div class="summary">
+          <dl class="desc-list">
+            <dt>赛事名称</dt><dd>2027 浙江省大学生程序设计竞赛</dd>
+            <dt>开赛时间</dt><dd>2027 年 5 月 16 日（周日）09:00</dd>
+            <dt>时长</dt><dd>5 小时 · 最后 60 分钟封榜</dd>
+            <dt>赛制</dt><dd>ICPC · 评测系统 ZJYYCOJ</dd>
+            <dt>复制自</dt><dd>2026 浙江省大学生程序设计竞赛</dd>
+          </dl>
+        </div>
+        <div class="alert alert-info mt-16"><i data-icon="info"></i><div>创建后将进入赛前就绪清单，按清单依次完成队伍导入、排座等准备工作。</div></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="wiz-prev" onclick="wiz(-1)" style="visibility:hidden"><i data-icon="chevronLeft"></i>上一步</button>
+      <div class="right"><button class="btn" onclick="UI.closeModal('m-wizard')">取消</button><button class="btn btn-primary" id="wiz-next" onclick="wiz(1)">下一步</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="proto-note"><b>设计要点</b>开赛时间用日期时间选择器，时长用步进器，封榜与赛制用分段和选项卡，不再手填秒数和 ISO 时间。修改后底部浮现保存栏，左侧导航标记未保存的分区。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'contest' });
+UI.init();
+
+// 题目表
+const palette = [['红色', '#f04438'], ['橙色', '#f79009'], ['黄色', '#fac515'], ['绿色', '#12b76a'], ['蓝色', '#2e90fa'], ['紫色', '#7a5af8'], ['粉色', '#ee46bc'], ['白色', '#ffffff'], ['黑色', '#101828'], ['青色', '#06aed4'], ['棕色', '#a15c07'], ['银色', '#c0c7d1']];
+const probs = ['回文子串计数', '最小生成森林', '校园快递柜', '序列重排', '树上路径异或', '机器人搬箱', '区间众数', '括号匹配游戏', '网格染色', '字符串哈希挑战', '最优分组'];
+const tb = document.getElementById('prob-body');
+tb.innerHTML = probs.map((n, i) => {
+  const [cn, hex] = palette[i];
+  const fg = ['白色', '黄色'].includes(cn) ? '#101828' : '#fff';
+  return `<tr draggable="true"><td class="drag">${icon('moreV', 'icon-sm')}</td>
+    <td><span class="balloon" style="background:${hex};color:${fg}">${String.fromCharCode(65 + i)}</span></td>
+    <td>${n}</td>
+    <td><div class="color-sel"><select class="select">${palette.map(([c]) => `<option ${c === cn ? 'selected' : ''}>${c}</option>`).join('')}</select>${i === 9 ? '<span class="tag tag-warn">与 E 相近</span>' : ''}</div></td>
+    <td class="num muted">${[1, 2, 1, 2, 3, 1, 2, 1, 2, 2, 3][i]} 秒</td></tr>`;
+}).join('');
+tb.querySelectorAll('select').forEach(s => s.addEventListener('change', e => {
+  const hex = palette.find(([c]) => c === e.target.value)[1];
+  const b = e.target.closest('tr').querySelector('.balloon');
+  b.style.background = hex; b.style.color = ['白色', '黄色'].includes(e.target.value) ? '#101828' : '#fff';
+}));
+let dragRow = null;
+tb.addEventListener('dragstart', e => { dragRow = e.target.closest('tr'); dragRow.classList.add('dragging'); });
+tb.addEventListener('dragend', () => { dragRow?.classList.remove('dragging'); [...tb.children].forEach((r, i) => r.querySelector('.balloon').textContent = String.fromCharCode(65 + i)); });
+tb.addEventListener('dragover', e => {
+  e.preventDefault();
+  const over = e.target.closest('tr');
+  if (!over || over === dragRow) return;
+  const r = over.getBoundingClientRect();
+  tb.insertBefore(dragRow, e.clientY > r.top + r.height / 2 ? over.nextSibling : over);
+});
+
+// 罚时步进
+let pen = 20;
+document.querySelectorAll('[data-pen]').forEach(b => b.addEventListener('click', () => { pen = Math.max(0, pen + 5 * +b.dataset.pen); document.getElementById('pen').textContent = pen; }));
+
+// 锚点高亮
+const secs = [...document.querySelectorAll('.sec')];
+const main = document.getElementById('main');
+main.addEventListener('scroll', () => {
+  let cur = secs[0].id;
+  secs.forEach(s => { if (s.getBoundingClientRect().top < 160) cur = s.id; });
+  document.querySelectorAll('#anchors a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + cur));
+});
+
+// 向导
+let step = 0;
+function openWizard() { step = 0; renderWiz(); UI.openModal('m-wizard'); }
+function wiz(d) {
+  if (step === 3 && d > 0) { UI.closeModal('m-wizard'); UI.toast('赛事已创建，请按就绪清单完成准备'); return; }
+  step = Math.max(0, Math.min(3, step + d)); renderWiz();
+}
+function renderWiz() {
+  document.querySelectorAll('.wiz-step').forEach((s, i) => s.classList.toggle('on', i === step));
+  document.querySelectorAll('#wiz-steps .step').forEach((s, i) => { s.classList.toggle('active', i === step); s.classList.toggle('done', i < step); s.querySelector('.no').innerHTML = i < step ? icon('check', 'icon-sm') : i + 1; });
+  document.getElementById('wiz-prev').style.visibility = step ? 'visible' : 'hidden';
+  document.getElementById('wiz-next').textContent = step === 3 ? '创建赛事' : '下一步';
+}
+</script>
+</body>
+</html>
