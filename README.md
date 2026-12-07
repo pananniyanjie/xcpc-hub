@@ -52,6 +52,19 @@ flowchart TB
 
 服务端以单实例方式部署，默认使用 SQLite。 [架构决策](docs/architecture-decisions.md) · [接口与权限规范](docs/report/18-旧版兼容清理与接口规范.md)
 
+## Docker 一键部署
+
+在已安装 Docker Engine 和 Compose 插件的 Linux 服务器上下载安装脚本并执行。 [安装脚本](deploy/install.sh)
+
+```sh
+curl -fSLo xcpc-install.sh https://raw.githubusercontent.com/pananniyanjie/xcpc-hub/main/deploy/install.sh &&
+  sh xcpc-install.sh
+```
+
+默认安装到 `~/xcpc-hub`，也可以通过 `sh xcpc-install.sh /path/to/xcpc-hub` 指定目录。数据保存在安装目录的 `data/` 中。打开 `http://服务器IP:8080/login`，使用 `admin` 和 `.env` 中的 `XCPC_ADMIN_PASS` 登录。
+
+重复执行脚本会复用原配置、凭据和数据。已有的手动 Compose 部署继续使用原项目名和数据挂载。
+
 ## 快速开始
 
 在仓库根目录开始。构建需要 Go 1.22、Node.js 22 和 `pnpm@12.9.1`。如需安装指定的 pnpm 版本，运行 `npm install --global pnpm@12.9.1`。下列启动命令将 HTTP 与 NTP 绑定到本机回环地址。

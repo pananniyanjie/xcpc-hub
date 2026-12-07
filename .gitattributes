@@ -3,3 +3,4 @@ web/** text=auto eol=lf
 server/cmd/xcpc-hub/webdist/** text=auto eol=lf
 Makefile text eol=lf
 deploy/Dockerfile text eol=lf
+deploy/install.sh text eol=lf
