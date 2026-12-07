@@ -13,19 +13,21 @@ import (
 )
 
 const (
-	activityOnline      = "DEVICE_ONLINE"
-	activityOffline     = "ABNORMAL_OFFLINE"
-	activityCookieStart = "COOKIE_SESSION_ESTABLISHED"
-	activityCookieExit  = "COOKIE_SESSION_LOGGED_OUT"
-	activityCookieSwap  = "COOKIE_SESSION_SWAPPED"
+	activityOnline          = "DEVICE_ONLINE"
+	activityOffline         = "ABNORMAL_OFFLINE"
+	activityCookieStart     = "COOKIE_SESSION_ESTABLISHED"
+	activityCookieExit      = "COOKIE_SESSION_LOGGED_OUT"
+	activityCookieSwap      = "COOKIE_SESSION_SWAPPED"
+	activityAccountMismatch = "ACCOUNT_MISMATCH"
 )
 
 var examActivityKinds = map[string]struct{ title, severity string }{
-	activityOnline:      {"考试机上线", "WARN"},
-	activityOffline:     {"考试机下线", "HIGH"},
-	activityCookieStart: {"建立评测系统登录态基线", ""},
-	activityCookieExit:  {"评测系统登录态已退出", "WARN"},
-	activityCookieSwap:  {"评测系统登录态变化，疑似换号", "HIGH"},
+	activityOnline:          {"考试机上线", "WARN"},
+	activityOffline:         {"考试机下线", "HIGH"},
+	activityCookieStart:     {"建立评测系统登录态基线", ""},
+	activityCookieExit:      {"评测系统登录态已退出", "WARN"},
+	activityCookieSwap:      {"评测系统登录态变化，疑似换号", "HIGH"},
+	activityAccountMismatch: {"网页登录账号与机位绑定选手不符", "HIGH"},
 }
 
 type cookieObservation struct {
@@ -36,7 +38,7 @@ type cookieObservation struct {
 }
 
 func isCookieActivity(kind string) bool {
-	return kind == activityCookieStart || kind == activityCookieExit || kind == activityCookieSwap
+	return kind == activityCookieStart || kind == activityCookieExit || kind == activityCookieSwap || kind == activityAccountMismatch
 }
 
 func checkinComplete(stage string) bool {

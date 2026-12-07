@@ -108,12 +108,18 @@ func (s *Server) handleCommandScreen(w http.ResponseWriter, r *http.Request) {
 	}
 	stations := []station{}
 	stIdx := map[string]int{}
-	if rows, err := s.Store.DB.Query(`SELECT id, name, COALESCE(print_paused,0) FROM rooms ORDER BY name`); err == nil {
+	roomVec := map[string]string{}
+	if rows, err := s.Store.DB.Query(`SELECT id, name, COALESCE(print_paused,0), COALESCE(vector_elements,'[]') FROM rooms WHERE COALESCE(enabled,1) = 1 ORDER BY name`); err == nil {
 		for rows.Next() {
 			var st station
 			var p int
-			if rows.Scan(&st.RoomID, &st.RoomName, &p) == nil && allows(st.RoomID) {
+			var vec string
+			if rows.Scan(&st.RoomID, &st.RoomName, &p, &vec) == nil && allows(st.RoomID) {
 				st.Paused = p == 1
+				if !json.Valid([]byte(vec)) {
+					vec = "[]"
+				}
+				roomVec[st.RoomID] = vec
 				stIdx[st.RoomID] = len(stations)
 				stations = append(stations, st)
 			}
@@ -149,33 +155,54 @@ func (s *Server) handleCommandScreen(w http.ResponseWriter, r *http.Request) {
 	// ---- 场馆态势（机位墙） ----
 	seats, _, _ := s.computeSeatWall(cid, "all", nil)
 	type seatDot struct {
-		Code  string `json:"code"`
-		State string `json:"state"`
-		Row   int    `json:"row"`
-		Col   int    `json:"col"`
+		Code     string  `json:"code"`
+		State    string  `json:"state"`
+		Row      int     `json:"row"`
+		Col      int     `json:"col"`
+		PosX     float64 `json:"pos_x"`
+		PosY     float64 `json:"pos_y"`
+		TeamName string  `json:"team_name,omitempty"`
 	}
 	type roomView struct {
-		ID     string    `json:"id"`
-		Name   string    `json:"name"`
-		Seats  []seatDot `json:"seats"`
-		Danger int       `json:"danger"`
-		Warn   int       `json:"warn"`
+		ID       string          `json:"id"`
+		Name     string          `json:"name"`
+		Elements json.RawMessage `json:"vector_elements"`
+		Seats    []seatDot       `json:"seats"`
+		Danger   int             `json:"danger"`
+		Warn     int             `json:"warn"`
 	}
 	roomName := map[string]string{}
 	for _, st := range stations {
 		roomName[st.RoomID] = st.RoomName
+	}
+	floatVal := func(v interface{}) float64 {
+		switch f := v.(type) {
+		case float64:
+			return f
+		case float32:
+			return float64(f)
+		case int:
+			return float64(f)
+		case int64:
+			return float64(f)
+		}
+		return 0
 	}
 	roomMap := map[string]*roomView{}
 	order := []string{}
 	summary := map[string]int{"normal": 0, "warn": 0, "danger": 0, "offline": 0, "idle": 0}
 	for _, st := range seats {
 		rid, _ := st["room_id"].(string)
-		if !allows(rid) {
+		if _, ok := stIdx[rid]; !ok || !allows(rid) {
 			continue
 		}
 		rv := roomMap[rid]
 		if rv == nil {
-			rv = &roomView{ID: rid, Name: roomName[rid]}
+			vec := roomVec[rid]
+			if vec == "" {
+				vec = "[]"
+			}
+			rv = &roomView{ID: rid, Name: roomName[rid], Elements: json.RawMessage(vec)}
 			if rv.Name == "" {
 				rv.Name = rid
 			}
@@ -198,11 +225,39 @@ func (s *Server) handleCommandScreen(w http.ResponseWriter, r *http.Request) {
 			summary["idle"]++
 		}
 		code, _ := st["seat_code"].(string)
-		rv.Seats = append(rv.Seats, seatDot{Code: code, State: state, Row: intOf(st["row_idx"]), Col: intOf(st["col_idx"])})
+		tname, _ := st["team_name"].(string)
+		rv.Seats = append(rv.Seats, seatDot{
+			Code: code, State: state,
+			Row: intOf(st["row_idx"]), Col: intOf(st["col_idx"]),
+			PosX: floatVal(st["pos_x"]), PosY: floatVal(st["pos_y"]),
+			TeamName: tname,
+		})
 	}
 	rooms := []roomView{}
 	for _, rid := range order {
-		rooms = append(rooms, *roomMap[rid])
+		rv := roomMap[rid]
+		hasPos := false
+		hasRC := false
+		for _, sd := range rv.Seats {
+			if sd.PosX != 0 || sd.PosY != 0 {
+				hasPos = true
+			}
+			if sd.Row != 0 || sd.Col != 0 {
+				hasRC = true
+			}
+		}
+		if !hasPos {
+			for i := range rv.Seats {
+				r, c := rv.Seats[i].Row, rv.Seats[i].Col
+				if !hasRC {
+					r, c = i/10, i%10
+				}
+				rv.Seats[i].PosX = float64(c) * 112
+				rv.Seats[i].PosY = float64(r) * 80
+			}
+			rv.Elements = json.RawMessage("[]")
+		}
+		rooms = append(rooms, *rv)
 	}
 
 	// ---- 告警与求助 ----

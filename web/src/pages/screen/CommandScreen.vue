@@ -9,13 +9,14 @@ import { screenHeaders } from '@/app/api/screenAuth'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '@/app/api/client'
-import { useContestStore } from '@/app/stores/contest'
+import { useContestStore, type RoomMapElement } from '@/app/stores/contest'
 import { useRealtimeStore } from '@/app/stores/realtime'
 import { formatNumber } from '@/app/i18n/enums'
 import { useTerms } from '@/app/i18n/useTerms'
+import RoomMap from '@/components/RoomMap.vue'
 
-interface SeatDot { code: string; state: string; row: number; col: number }
-interface RoomView { id: string; name: string; seats: SeatDot[] | null; danger: number; warn: number }
+interface SeatDot { code: string; state: string; row: number; col: number; pos_x: number; pos_y: number; team_name?: string }
+interface RoomView { id: string; name: string; vector_elements?: RoomMapElement[] | null; seats: SeatDot[] | null; danger: number; warn: number }
 interface EventItem { kind: 'alert' | 'ticket'; level: string; title: string; seat_code: string; team_name: string; status: string; at: string; id: string }
 interface Station { room_id: string; room_name: string; paused: boolean; paper_out: boolean; online: number; total: number }
 interface CmdData {
@@ -124,17 +125,9 @@ const trendSvg = computed(() => {
   return { sub: path('sub'), ac: path('ac'), subArea: area('sub'), acArea: area('ac'), grid, xs, last, pl }
 })
 
-/* ---------------- 中栏：机房点阵 ---------------- */
+/* ---------------- 中栏：机房平面布局（支持缩放与平移） ---------------- */
 const rooms = computed(() => data.value?.venue.rooms || [])
 const focusRoom = ref('')
-function roomGrid(r: RoomView) {
-  const seats = r.seats || []
-  const maxCol = Math.max(0, ...seats.map((s) => s.col))
-  const hasLayout = seats.some((s) => s.row > 0 || s.col > 0)
-  const cols = hasLayout ? maxCol + 1 : Math.min(10, Math.max(4, Math.ceil(Math.sqrt(seats.length * 1.6))))
-  const ordered = hasLayout ? [...seats].sort((a, b) => a.row - b.row || a.col - b.col) : seats
-  return { cols, seats: ordered, hasLayout }
-}
 const dotCls = (st: string) => ({ warn: 'warn', danger: 'danger', offline: 'off', normal: '' } as Record<string, string>)[st] ?? 'spare'
 
 /* ---------------- 高危聚焦（08 §3） ----------------
@@ -201,7 +194,14 @@ watch(cid, () => {
 }, { immediate: true })
 onMounted(() => {
   pollTimer = setInterval(load, 5000)
-  offs.push(realtime.on('alert', () => load()), realtime.on('ticket', () => load()), realtime.on('device', () => load()))
+  offs.push(
+    realtime.on('alert', () => load()),
+    realtime.on('ticket', () => load()),
+    realtime.on('device', () => load()),
+    realtime.on('screen', (payload, event) => {
+      if (event?.contest_id === cid.value && payload?.event === 'contest_timing_updated') load()
+    }),
+  )
 })
 onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer)
@@ -346,15 +346,24 @@ const loginHref = computed(() => `/login?redirect=${encodeURIComponent(route.ful
                   <span v-else class="ok">正常</span>　{{ r.seats?.length || 0 }} 机位
                 </small>
               </div>
-              <div class="pod" />
-              <div class="dots" :style="{ gridTemplateColumns: `repeat(${roomGrid(r).cols}, 1fr)` }">
-                <div
-                  v-for="s in roomGrid(r).seats"
-                  :key="s.code"
-                  class="dot"
-                  :class="dotCls(s.state)"
-                  :style="roomGrid(r).hasLayout ? { gridRow: s.row + 1, gridColumn: s.col + 1 } : undefined"
-                >{{ s.code.split('-').pop() }}</div>
+              <div class="room-map-wrap">
+                <RoomMap
+                  :seats="r.seats || []"
+                  :elements="r.vector_elements || []"
+                  :key-of="(s: SeatDot) => s.code"
+                  :seat-w="96"
+                  :seat-h="60"
+                  :max-scale="1.8"
+                  fill
+                  dark
+                >
+                  <template #default="{ seat }">
+                    <div class="cmd-seat" :class="dotCls(seat.state)" :title="`${seat.code}${seat.team_name ? ' · ' + seat.team_name : ''}`">
+                      <span class="sc num">{{ seat.code }}</span>
+                      <span v-if="seat.team_name" class="st-nm">{{ seat.team_name }}</span>
+                    </div>
+                  </template>
+                </RoomMap>
               </div>
             </div>
             <div v-if="!rooms.length" class="empty">暂无机位数据</div>
@@ -499,15 +508,16 @@ const loginHref = computed(() => `/login?redirect=${encodeURIComponent(route.ful
 .rooms.zoom .room.hot { grid-row: 1 / span 3; border-color: #ff4d5e; box-shadow: 0 0 30px rgba(255, 77, 94, 0.35), inset 0 0 30px rgba(255, 77, 94, 0.1); }
 .rooms.zoom .room.hot .dot { color: rgba(255, 255, 255, 0.85); }
 .room { border: 1px solid rgba(64, 158, 255, 0.2); background: rgba(3, 10, 26, 0.5); padding: 12px 14px; display: flex; flex-direction: column; min-height: 0; transition: all 0.6s var(--ease); }
-.room .rh { display: flex; justify-content: space-between; font-size: 16px; margin-bottom: 10px; }
+.room .rh { display: flex; justify-content: space-between; font-size: 16px; margin-bottom: 8px; flex: none; }
 .room .rh small { color: #8fa8d0; font-size: 13px; }
-.room .pod { height: 8px; margin: 0 30% 10px; background: rgba(143, 168, 208, 0.25); border-radius: 2px; }
-.dots { flex: 1; min-height: 0; display: grid; gap: 6px; align-content: center; }
-.dot { aspect-ratio: 1.6; border-radius: 3px; background: rgba(34, 227, 154, 0.55); box-shadow: 0 0 6px rgba(34, 227, 154, 0.35); display: grid; place-items: center; font-size: 10px; color: transparent; font-family: var(--font-num); }
-.dot.warn { background: #ffb020; box-shadow: 0 0 10px rgba(255, 176, 32, 0.7); }
-.dot.danger { background: #ff4d5e; box-shadow: 0 0 14px rgba(255, 77, 94, 0.9); animation: blink 1s steps(2, start) infinite; }
-.dot.off { background: rgba(143, 168, 208, 0.25); box-shadow: none; }
-.dot.spare { background: transparent; border: 1px dashed rgba(64, 158, 255, 0.5); box-shadow: none; }
+.room-map-wrap { flex: 1; min-height: 0; position: relative; overflow: hidden; border-radius: 4px; }
+.cmd-seat { width: 100%; height: 100%; border-radius: 6px; padding: 4px 6px; background: rgba(34, 227, 154, 0.35); border: 1px solid rgba(34, 227, 154, 0.72); box-shadow: 0 0 8px rgba(34, 227, 154, 0.25); display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
+.cmd-seat .sc { font-size: 12px; font-weight: 700; color: #e6f1ff; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmd-seat .st-nm { font-size: 11px; color: rgba(230, 241, 255, 0.85); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.cmd-seat.warn { background: rgba(255, 176, 32, 0.42); border-color: #ffb020; box-shadow: 0 0 12px rgba(255, 176, 32, 0.65); }
+.cmd-seat.danger { background: rgba(255, 77, 94, 0.55); border-color: #ff4d5e; box-shadow: 0 0 16px rgba(255, 77, 94, 0.9); animation: blink 1s steps(2, start) infinite; }
+.cmd-seat.off { background: rgba(143, 168, 208, 0.16); border-color: rgba(143, 168, 208, 0.35); box-shadow: none; }
+.cmd-seat.spare { background: transparent; border: 1px dashed rgba(64, 158, 255, 0.55); box-shadow: none; }
 @keyframes blink { 50% { opacity: 0.25; } }
 .vlegend { display: flex; justify-content: center; gap: 22px; font-size: 13px; color: #8fa8d0; padding-bottom: 14px; }
 .vlegend i { display: inline-block; width: 14px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }

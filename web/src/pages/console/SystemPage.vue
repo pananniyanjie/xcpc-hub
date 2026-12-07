@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Activity, AlertTriangle, Clock, Database, HardDrive, Info, RefreshCw, Server, Wifi } from 'lucide-vue-next'
+import { Activity, AlertTriangle, Clock, Database, HardDrive, Info, KeyRound, RefreshCw, Server, Wifi } from 'lucide-vue-next'
 import { api } from '@/app/api/client'
+import { useSessionStore } from '@/app/stores/session'
 import { useToast } from '@/app/ui/toast'
 import { formatDateTimeCN, formatDurationHuman } from '@/app/i18n/enums'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -19,6 +20,35 @@ interface Overview {
 }
 
 const toast = useToast()
+const session = useSessionStore()
+const canEditPin = computed(() => session.hasPerm(['distribution.manage', 'policy.edit', 'contest.edit']))
+const maintPin = ref('')
+const maintDraft = ref('')
+const maintEditing = ref(false)
+const maintSaving = ref(false)
+async function loadMaint() {
+  try {
+    const r = await api.get<{ maintenance_pin: string }>('/api/v1/system/maintenance-pin')
+    maintPin.value = r.maintenance_pin || ''
+    maintDraft.value = maintPin.value
+  } catch { /* ignore */ }
+}
+async function saveMaint() {
+  const next = maintDraft.value.trim()
+  if (next.length < 4 || next.length > 64) return toast.warn('维护密码长度需在 4 到 64 位之间')
+  maintSaving.value = true
+  try {
+    const r = await api.put<{ maintenance_pin: string; delivered_devices: number }>('/api/v1/system/maintenance-pin', { maintenance_pin: next })
+    maintPin.value = r.maintenance_pin
+    maintEditing.value = false
+    toast.ok(`已同步全局维护密码至 ${r.delivered_devices ?? 0} 台在线设备`)
+  } catch (e: any) {
+    toast.error(e?.message || '修改失败')
+  } finally {
+    maintSaving.value = false
+  }
+}
+
 const sys = ref<Overview | null>(null)
 const loading = ref(false)
 const at = ref(0)
@@ -34,7 +64,7 @@ async function load() {
   }
 }
 let timer: number | undefined
-onMounted(() => { load(); timer = window.setInterval(load, 10000) })
+onMounted(() => { load(); loadMaint(); timer = window.setInterval(load, 10000) })
 onBeforeUnmount(() => window.clearInterval(timer))
 
 function size(n?: number) {
@@ -150,6 +180,21 @@ const recPct = computed(() => {
             <dt>运行环境</dt><dd class="mono text-xs">{{ sys.build.go }} · {{ sys.build.os }}</dd>
             <dt v-if="sys.build.revision">代码版本</dt><dd v-if="sys.build.revision" class="mono text-xs">{{ sys.build.revision.slice(0, 12) }}</dd>
           </dl>
+        </div>
+
+        <!-- 全局统一维护密码 (#2) -->
+        <div class="card s">
+          <div class="s-head"><KeyRound :size="16" /><span>全局统一维护密码</span><span class="status ok ml-auto">全设备同步</span></div>
+          <div class="text-xs text-ink-3">统一控制启动器解锁、考试端、气球端、代码打印端及赛场大屏本机设置。</div>
+          <div v-if="!maintEditing" class="mt-auto flex items-center gap-2 pt-2">
+            <code class="mono rounded bg-gray-100 px-2.5 py-1 text-sm">{{ maintPin ? '已设置（' + maintPin.length + ' 位）' : '默认密码' }}</code>
+            <button v-if="canEditPin" type="button" class="btn btn-sm ml-auto" @click="maintDraft = maintPin; maintEditing = true">修改密码</button>
+          </div>
+          <div v-else class="mt-auto flex items-center gap-2 pt-2">
+            <input v-model="maintDraft" class="input mono flex-1" placeholder="输入 4~64 位新密码" @keydown.enter="saveMaint" />
+            <button type="button" class="btn btn-sm" @click="maintEditing = false">取消</button>
+            <button type="button" class="btn btn-sm btn-primary" :disabled="maintSaving" @click="saveMaint">保存</button>
+          </div>
         </div>
       </div>
     </template>

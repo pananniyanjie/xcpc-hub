@@ -25,6 +25,8 @@ const {
   handleRegistrationKey
 } = require('../dist-electron/main/registration_nav.js')
 const { evaluateProcessAgainstRules } = require('../dist-electron/main/runtime_monitor.js')
+const { buildMihomoConfigYaml, evaluateHostAgainstPolicy } = require('../dist-electron/main/mihomo_manager.js')
+const { evaluateDomIdentityMatch } = require('../dist-electron/main/dom_identity.js')
 
 test('Offline-First Exam Continuity Invariant: local cache survives server outage and never locks active student', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcpc-exam-test-'))
@@ -195,17 +197,24 @@ test('Secure Browser: opens allowed new-window requests in the source page', asy
   }
   const loaded = []
   const blocked = []
+  const referrer = { url: 'https://oj.edu.cn/contest/2026', policy: 'strict-origin-when-cross-origin' }
+  let currentURL = referrer.url
   let handleOpen
   const contents = {
+    id: 1,
     setWindowOpenHandler: (handler) => { handleOpen = handler },
     on: () => {},
+    once: () => {},
     session: { webRequest: { onBeforeRequest: () => {} } },
+    getURL: () => currentURL,
     isDestroyed: () => false,
-    loadURL: async (url, options) => { loaded.push([url, options]) }
+    loadURL: async (url, options) => {
+      currentURL = url
+      loaded.push([url, options])
+    }
   }
   attachSecureBrowserGuards(contents, () => config, (url, reason) => blocked.push([url, reason]))
 
-  const referrer = { url: 'https://oj.edu.cn/contest/2026', policy: 'strict-origin-when-cross-origin' }
   const problem = `${referrer.url}/problem/A`
   const data = [{ type: 'rawData', bytes: Buffer.from('answer=42') }]
   const postBody = { contentType: 'application/x-www-form-urlencoded', data }
@@ -472,4 +481,59 @@ test('Cookie session fingerprint survives a client restart and a token refresh w
   const changeAccount = observeCookieSession([cookie('user_id', 'contestant-b'), renewed[1]], scope, relogin.state)
   assert.equal(changeAccount.event.alert_type, 'COOKIE_SESSION_SWAPPED')
   assert.equal(observeCookieSession([renewed[1]], scope, changeAccount.state).event.alert_type, 'COOKIE_SESSION_LOGGED_OUT')
+})
+
+test('Mihomo Dual-Backup Policy: generates strict MATCH,REJECT YAML and relaxes cleanly during learning', () => {
+  const policy = {
+    enforce_mode: 'MANDATORY',
+    enforce_backend: 'auto',
+    allowed_domains: ['acm.creative3605.com', '*.icpc.global'],
+    allowed_urls: ['https://oj.edu.cn/contest/*'],
+    allowed_cidrs: ['10.0.0.0/8'],
+    policy_version: 3
+  }
+  const yaml = buildMihomoConfigYaml({
+    listenPort: 19532,
+    hubHost: '192.168.1.10',
+    stage: 'PRE_LOCKED',
+    learning: false,
+    policy
+  })
+  assert.match(yaml, /mixed-port: 19532/)
+  assert.match(yaml, /DOMAIN,acm\.creative3605\.com,DIRECT/)
+  assert.match(yaml, /DOMAIN-SUFFIX,icpc\.global,DIRECT/)
+  assert.match(yaml, /DOMAIN,oj\.edu\.cn,DIRECT/)
+  assert.match(yaml, /MATCH,REJECT/)
+
+  assert.equal(evaluateHostAgainstPolicy('oj.edu.cn:443', { hubHost: '192.168.1.10', stage: 'RUNNING', learning: false, policy }).allowed, true)
+  assert.equal(evaluateHostAgainstPolicy('chatgpt.com:443', { hubHost: '192.168.1.10', stage: 'RUNNING', learning: false, policy }).allowed, false)
+
+  const learnYaml = buildMihomoConfigYaml({
+    listenPort: 19532,
+    hubHost: '192.168.1.10',
+    stage: 'RUNNING',
+    learning: true,
+    policy
+  })
+  assert.match(learnYaml, /MATCH,DIRECT/)
+})
+
+test('DOM Identity Matching: recognizes bound team/member/OJ account and flags mismatched logins', () => {
+  const binding = {
+    oj_username: 'team_302_01',
+    contestant_name: '张三 / 李四',
+    team_name: '星辰大海队',
+    student_no: '20250101 / 20250102'
+  }
+  // Unauthenticated generic labels do not raise false mismatches
+  assert.equal(evaluateDomIdentityMatch(binding, { enabled: true }, [{ selector: '.navbar-user', text: '登录' }]).mismatch, false)
+
+  // Matching member name or OJ username succeeds
+  assert.equal(evaluateDomIdentityMatch(binding, { enabled: true }, [{ selector: '.navbar-user', text: '欢迎，李四' }]).matched, true)
+  assert.equal(evaluateDomIdentityMatch(binding, { enabled: true }, [{ selector: '.user-name', text: 'team_302_01' }]).matched, true)
+
+  // Another student's account triggers mismatch
+  const bad = evaluateDomIdentityMatch(binding, { enabled: true }, [{ selector: '.navbar-user', text: 'team_302_99 (王五)' }])
+  assert.equal(bad.mismatch, true)
+  assert.equal(bad.observedText, 'team_302_99 (王五)')
 })

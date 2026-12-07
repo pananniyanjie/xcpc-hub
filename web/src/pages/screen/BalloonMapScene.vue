@@ -115,7 +115,7 @@ const balloonsOf = (s: Seat) => s.solved.map((id) => probById.value.get(id)).fil
       </div>
     </div>
     <div class="bm-map">
-      <RoomMap v-if="room" :key="room.id" :seats="room.seats" :elements="room.vector_elements || []" :key-of="(s: Seat) => s.id" :height="760" :max-scale="2.2" :seat-w="96" :seat-h="60" dark>
+      <RoomMap v-if="room" :key="room.id" :seats="room.seats" :elements="room.vector_elements || []" :key-of="(s: Seat) => s.id" fill :max-scale="2.2" :seat-w="96" :seat-h="60" dark>
         <template #default="{ seat }">
           <div class="st" :class="{ hot: (anims[seat.team_id] || []).length }">
             <div class="code">{{ seat.seat_code }}</div>

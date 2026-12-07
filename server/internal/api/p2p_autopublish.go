@@ -134,7 +134,7 @@ func (s *Server) AutoPublishBuiltinPackages() {
 				log.Printf("[P2P] 准备打印站发布包失败：%v", err)
 				continue
 			}
-			launchBat := "@echo off\r\nchcp 65001 >nul\r\ncd /d \"%~dp0\"\r\nset XCPC_PRINTER_MODE=" + spec.mode + "\r\n\"%~dp0XCPC-Printer.exe\" --mode " + spec.mode + " %*\r\n"
+			launchBat := "@echo off\r\nchcp 65001 >nul\r\ncd /d \"%~dp0\"\r\nset XCPC_PRINTER_MODE=" + spec.mode + "\r\n\"%~dp0XCPC-Printer.exe\" --mode " + spec.mode + " %*\r\nexit /b %ERRORLEVEL%\r\n"
 			_ = os.WriteFile(filepath.Join(stageDir, "launch.bat"), []byte(launchBat), 0755)
 			if mf, err := s.P2PMgr.PublishDirectory(spec.appID, packagedVersion(exe), "windows-amd64", "launch.bat", stageDir); err == nil {
 				log.Printf("[P2P] 已发布随包客户端 %s v%s（%d 个文件）", mf.AppID, mf.Version, len(mf.Files))
@@ -166,14 +166,15 @@ func (s *Server) AutoPublishBuiltinPackages() {
 		for _, spec := range []struct {
 			appID string
 			mode  string
+			entry string
 		}{
-			{"balloon-client", "balloon_printer"},
-			{"print-client", "code_printer"},
+			{"balloon-client", "balloon_printer", "balloon_client.py"},
+			{"print-client", "code_printer", "print_client.py"},
 		} {
 			stageDir := filepath.Join(stageRoot, spec.appID)
 			_ = os.RemoveAll(stageDir)
 			if err := copyDirFiltered(pySrc, stageDir); err == nil {
-				launchBat := "@echo off\r\nchcp 65001 >nul\r\ncd /d \"%~dp0\"\r\npython main.py --mode " + spec.mode + " --server \"%XCPC_SERVER_URL%\" --contest \"%XCPC_CONTEST_ID%\" --room \"%XCPC_ROOM_ID%\" --client-id \"%XCPC_CLIENT_ID%\" --token \"%XCPC_STAFF_TOKEN%\" %*\r\n"
+				launchBat := "@echo off\r\nchcp 65001 >nul\r\ncd /d \"%~dp0\"\r\npython " + spec.entry + " --server \"%XCPC_SERVER_URL%\" --contest \"%XCPC_CONTEST_ID%\" --room \"%XCPC_ROOM_ID%\" --client-id \"%XCPC_CLIENT_ID%\" --token \"%XCPC_STAFF_TOKEN%\" %*\r\nexit /b %ERRORLEVEL%\r\n"
 				_ = os.WriteFile(filepath.Join(stageDir, "launch.bat"), []byte(launchBat), 0755)
 				if mf, err := s.P2PMgr.PublishDirectory(spec.appID, "2.1.0", "windows-amd64", "launch.bat", stageDir); err == nil {
 					log.Printf("[P2P] Auto-published %s v%s (%d files)", mf.AppID, mf.Version, len(mf.Files))

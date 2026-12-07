@@ -11,10 +11,11 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, typ
 import { useRoute } from 'vue-router'
 import { Award, Megaphone } from 'lucide-vue-next'
 import { api } from '@/app/api/client'
-import { useContestStore } from '@/app/stores/contest'
+import { useContestStore, type RoomMapElement } from '@/app/stores/contest'
 import { useRealtimeStore } from '@/app/stores/realtime'
 import { formatNumber } from '@/app/i18n/enums'
 import { useTerms } from '@/app/i18n/useTerms'
+import RoomMap from '@/components/RoomMap.vue'
 import BalloonMapScene from './BalloonMapScene.vue'
 
 interface Problem { id: string; label: string; name: string; rgb: string; color_name: string }
@@ -22,7 +23,15 @@ interface Cell { solved: boolean; first: boolean; time: number; tries: number; p
 interface Row { rank: number; team_id: string; name: string; org: string; solved: number; penalty: number; cells: Cell[]; org_short?: string; logo_url?: string }
 interface FirstBlood { problem_id: string; team_id: string; team_name: string; org: string; minute: number }
 interface Highlight { id: string; kind: string; team_id: string; team_name: string; org: string; problem_id?: string; label?: string; rgb?: string; count?: number; prev_team_name?: string; minute: number }
-interface FeedItem { id: string; team_name: string; org: string; problem_id: string; label: string; rgb: string; minute: number; first_blood: boolean }
+interface FeedItem {
+  id: string; team_name: string; org: string; problem_id: string; label: string; rgb: string; minute: number; sec?: number
+  status?: 'JUDGING' | 'AC' | 'REJECTED' | 'FROZEN'; verdict?: string; progress?: number; first_blood: boolean
+}
+interface VenueRoomSeat { id: string; seat_code: string; pos_x: number; pos_y: number; status: string; team_name?: string; org?: string }
+interface VenueRoom {
+  id: string; name: string; floor: string; seat_count: number; assigned_count: number
+  vector_elements?: RoomMapElement[] | null; seats?: VenueRoomSeat[]
+}
 interface VenueData {
   participation_mode?: string
   contest: {
@@ -30,7 +39,7 @@ interface VenueData {
     exam_stage: string; frozen: boolean; team_count: number; offline_team_count: number; checked_in: number; room_count: number
     banner_url?: string
   }
-  rooms?: { id: string; name: string; floor: string; seat_count: number; assigned_count: number }[]
+  rooms?: VenueRoom[]
   problems: Problem[]
   rows: Row[]
   first_bloods: FirstBlood[]
@@ -50,7 +59,15 @@ const screenEffects = inject<Ref<Record<string, boolean>>>('screenEffects', ref(
 const ceremonyRev = inject<Ref<string>>('screenCeremonyRev', ref(''))
 const screenMessage = inject<Ref<{ id: string; title?: string; content: string } | null>>('screenMessage', ref(null))
 interface ScreenAsset { id: string; kind: string; name: string; url: string; text: string; duration: number; sponsor_tier: string }
-const control = inject<Ref<{ showing?: { scene: string; asset?: ScreenAsset }; insert?: { mode: string; asset: ScreenAsset } | null; emergency?: string; sponsors?: ScreenAsset[]; group?: { events?: Record<string, boolean>; data_source?: string; event_calc?: string } } | null>>('screenControl', ref(null))
+const control = inject<Ref<{ showing?: { scene: string; asset?: ScreenAsset }; insert?: { mode: string; asset: ScreenAsset } | null; replay?: { replay_id: string; highlight: Highlight; until?: number } | null; emergency?: string; sponsors?: ScreenAsset[]; group?: { events?: Record<string, boolean>; data_source?: string; event_calc?: string; theme_style?: string } } | null>>('screenControl', ref(null))
+const injectedThemeStyle = inject<Ref<'classic' | 'icpc_live'>>('screenThemeStyle', ref('classic'))
+const injectedReplay = inject<Ref<{ replay_id: string; highlight: Highlight; until?: number } | null>>('screenReplay', ref(null))
+const themeStyle = computed<'classic' | 'icpc_live'>(() => {
+  if (route.query.style === 'icpc_live') return 'icpc_live'
+  if (route.query.style === 'classic') return 'classic'
+  const gStyle = control.value?.group?.theme_style || injectedThemeStyle.value
+  return gStyle === 'icpc_live' ? 'icpc_live' : 'classic'
+})
 /** 数据来源与事件计算方式：屏组设置；地址栏 ?src= &calc= 可覆盖（未分组大屏、预览用） */
 const srcParams = computed(() => {
   const q = route.query
@@ -78,6 +95,16 @@ const broadcast = ref<{ title?: string; content?: string } | null>(null)
 const banner = computed(() => screenMessage.value || broadcast.value)
 // 机房列表随大屏数据下发（大屏设备未登录，读不到控制台的机房列表）
 const venueRooms = computed(() => data.value?.rooms || [])
+const seatRoomIdx = ref(0)
+let seatRoomSwitchAt = 0
+const activeSeatRoom = computed<VenueRoom | null>(() => {
+  if (!venueRooms.value.length) return null
+  return venueRooms.value[seatRoomIdx.value % venueRooms.value.length]
+})
+function selectSeatRoom(i: number) {
+  seatRoomIdx.value = i
+  seatRoomSwitchAt = Date.now()
+}
 interface CerTeam { team_id: string; name: string; org: string; rank: number; seat_code: string; photo_url: string; crops: Record<string, { x: number; y: number; w: number; h: number }>; logo_url: string; avatar_url: string; members: string[]; org_short?: string; banner_url?: string }
 interface ResolverData {
   step: number; total: number; finished: boolean; problems: Problem[]; rows: (Row & { settled: boolean })[]; cursor: number; rev: string
@@ -132,23 +159,36 @@ const stagePill = computed(() => {
 const clockLabel = computed(() => (scene.value === 'countdown' ? '距离开赛' : ended.value || scene.value === 'resolver' ? '比赛已结束' : '比赛剩余时间'))
 const clockValue = computed(() => (scene.value === 'countdown' ? fmtClock(toStartSec.value) : ended.value || scene.value === 'resolver' ? '00:00:00' : fmtClock(remainSec.value)))
 
-/* ---------------- 榜单与翻页 ---------------- */
-const PAGE = 15
-const page = ref(0)
+/* ---------------- 榜单与匀速滚动（不翻页、不溢出容器） ---------------- */
+const ROW_H = 54
 const rows = computed<Row[]>(() => (scene.value === 'resolver' && rs.value ? rs.value.rows : data.value?.rows || []))
 const problems = computed<Problem[]>(() => (scene.value === 'resolver' && rs.value ? rs.value.problems : data.value?.problems || []))
-const pageCount = computed(() => Math.max(1, Math.ceil(rows.value.length / PAGE)))
 const spotIndex = computed(() => (scene.value === 'resolver' && rs.value ? rs.value.cursor : -1))
 const revealKey = computed(() => (rs.value?.last?.kind === 'reveal' ? `${rs.value.last.team_id}:${rs.value.last.prob}` : ''))
-const shownRows = computed(() => {
-  const p = scene.value === 'resolver' && spotIndex.value >= 0 ? Math.floor(spotIndex.value / PAGE) : page.value % pageCount.value
-  return rows.value.slice(p * PAGE, p * PAGE + PAGE).map((r, i) => ({ ...r, idx: p * PAGE + i }))
+const boardBodyEl = ref<HTMLElement | null>(null)
+const boardBodyH = ref(540)
+const scrollY = ref(0)
+const scrollHover = ref(false)
+const LOOP_GAP_H = 36
+const singleListH = computed(() => rows.value.length * ROW_H)
+const shouldAutoScroll = computed(() =>
+  (scene.value === 'board' || scene.value === 'frozen') && singleListH.value > boardBodyH.value + 4,
+)
+const indexedRows = computed(() => rows.value.map((r, idx) => ({ ...r, idx })))
+const resolverTranslateY = computed(() => {
+  if (scene.value !== 'resolver' || spotIndex.value < 0) return 0
+  const maxOff = Math.max(0, singleListH.value - boardBodyH.value)
+  const target = spotIndex.value * ROW_H - boardBodyH.value * 0.45
+  return Math.max(0, Math.min(maxOff, Math.round(target)))
 })
+const activeTranslateY = computed(() => (scene.value === 'resolver' ? resolverTranslateY.value : scrollY.value))
 const boardSub = computed(() => {
   if (scene.value === 'resolver') return rs.value ? (rs.value.finished ? '揭晓完成 · 最终排名' : `按名次自下而上揭晓 · 第 ${rs.value.step} / ${rs.value.total} 步`) : '正在加载'
   if (isFrozen.value) return '封榜时数据 · 待定提交以 ? 表示'
   if (!rows.value.length) return '暂无榜单数据'
-  return pageCount.value > 1 ? `第 ${(page.value % pageCount.value) + 1} / ${pageCount.value} 页 · 每 10 秒翻页` : `共 ${terms.value.entryCount(rows.value.length)}`
+  return shouldAutoScroll.value
+    ? `共 ${terms.value.entryCount(rows.value.length)} · 匀速循环滚动`
+    : `共 ${terms.value.entryCount(rows.value.length)}`
 })
 const gridCols = computed(() => {
   const n = Math.max(1, problems.value.length)
@@ -170,6 +210,17 @@ function cellView(c: Cell) {
   if (c.pending > 0) return { cls: isFrozen.value || scene.value === 'resolver' ? 'frz' : 'try', main: '?', sub: String(c.tries + c.pending) }
   if (c.tries > 0) return { cls: 'wa', main: `-${c.tries}`, sub: '' }
   return { cls: '', main: '', sub: '' }
+}
+
+function feedBadge(f: FeedItem): { text: string; cls: string; prog: number } {
+  if (f.status === 'JUDGING') return { text: '评测中', cls: 'judging', prog: f.progress || 56 }
+  if (f.status === 'FROZEN') return { text: '待定 ?', cls: 'frz', prog: 100 }
+  if (f.first_blood) return { text: '一血', cls: 'fbt', prog: 100 }
+  if (f.status === 'REJECTED') {
+    const map: Record<string, string> = { WA: '答案错误', TLE: '超时', MLE: '超内存', RE: '运行错', CE: '编译错', OLE: '输出超限' }
+    return { text: map[f.verdict || ''] || '未通过', cls: 'rj', prog: 100 }
+  }
+  return { text: '通过', cls: 'ok', prog: 100 }
 }
 
 /* 通过数变化的行闪烁 + 数字翻牌 */
@@ -211,18 +262,21 @@ let hlBusy = false
 let hlRaf = 0
 /** 可播放自动事件的场景（滚榜、颁奖、倒计时等正式环节不打断） */
 const hlScene = computed(() => ['board', 'frozen', 'fb_wall', 'stats', 'balloon_map'].includes(scene.value))
-function enqueueHighlights(list: Highlight[]) {
-  if (!particlesEnabled.value || !hlScene.value) return
+function enqueueHighlights(list: Highlight[], force = false) {
+  if (!force && (!particlesEnabled.value || !hlScene.value)) return
   for (const h of list) {
-    if (!fx(h.kind)) continue
+    if (!force && !fx(h.kind)) continue
     if (h.kind === 'first_solve') {
-      const t = { id: h.id, text: `${h.team_name} 破零 · 通过 ${h.label} 题`, color: h.rgb || '#22e39a' }
+      const t = { id: `${h.id}-${force ? Date.now() : 0}`, text: `${h.team_name} 破零 · 通过 ${h.label} 题`, color: h.rgb || '#22e39a' }
       toasts.value = [...toasts.value.slice(-3), t]
       setTimeout(() => { toasts.value = toasts.value.filter((x) => x.id !== t.id) }, 4500)
       continue
     }
     const v = hlView(h)
-    if (v) hlQueue.push(v)
+    if (v) {
+      if (force) v.id = `${v.id}-replay-${Date.now()}`
+      hlQueue.push(v)
+    }
   }
   // 积压过多时只保留最近的，避免回放或补数据时连播
   while (hlQueue.length > 6) hlQueue.shift()
@@ -294,10 +348,17 @@ function runFireworks(colors: string[], bursts: number) {
 let knownHl: Set<string> | null = null
 
 /* ---------------- 数据加载 ---------------- */
+let loadSequence = 0
+let displayedSequence = 0
 async function load() {
-  if (!cid.value) return
+  const contestId = cid.value
+  const query = srcQuery.value
+  if (!contestId) return
+  const sequence = ++loadSequence
   try {
-    const res = await api.get<VenueData>(`/api/v1/contests/${encodeURIComponent(cid.value)}/screen/venue${srcQuery.value}`)
+    const res = await api.get<VenueData>(`/api/v1/contests/${encodeURIComponent(contestId)}/screen/venue${query}`)
+    if (contestId !== cid.value || query !== srcQuery.value || sequence < displayedSequence) return
+    displayedSequence = sequence
     // 行闪烁：通过数增加
     const flashed = new Set<string>()
     for (const r of res.rows || []) {
@@ -385,15 +446,57 @@ function startParticles() {
 
 let cerTimer: ReturnType<typeof setInterval> | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
-let pageTimer: ReturnType<typeof setInterval> | null = null
+let seatRotTimer: ReturnType<typeof setInterval> | null = null
 let bcTimer: ReturnType<typeof setTimeout> | null = null
+let scrollRaf = 0
+let boardRo: ResizeObserver | null = null
+const lastReplayId = ref('')
 const offs: (() => void)[] = []
+
+function measureBoardBody() {
+  if (boardBodyEl.value && boardBodyEl.value.clientHeight > 80) {
+    boardBodyH.value = boardBodyEl.value.clientHeight
+  }
+}
+
+function startBoardScroll() {
+  let prevTs = 0
+  const step = (ts: number) => {
+    scrollRaf = requestAnimationFrame(step)
+    if (!prevTs) { prevTs = ts; return }
+    const dt = Math.min(0.1, (ts - prevTs) / 1000)
+    prevTs = ts
+    measureBoardBody()
+    if (!shouldAutoScroll.value) {
+      scrollY.value = 0
+      return
+    }
+    if (scrollHover.value) return
+    const cycleH = singleListH.value + LOOP_GAP_H
+    let next = scrollY.value + dt * 26 // 26 px/s 匀速平滑滚动
+    if (next >= cycleH) next -= cycleH
+    scrollY.value = next
+  }
+  scrollRaf = requestAnimationFrame(step)
+}
+
+watch(
+  () => injectedReplay.value?.replay_id || control.value?.replay?.replay_id || '',
+  (rid) => {
+    if (!rid || rid === lastReplayId.value) return
+    lastReplayId.value = rid
+    const hl = injectedReplay.value?.highlight || control.value?.replay?.highlight
+    if (hl) enqueueHighlights([hl], true)
+  },
+  { immediate: true },
+)
 
 watch(cid, () => {
   data.value = null
   knownFb = null
   knownHl = null
   prevSolved.clear()
+  scrollY.value = 0
   load()
 }, { immediate: true })
 /* 切换数据来源 / 计算方式：重新加载，不把切换前后的差异当作新事件播放 */
@@ -401,9 +504,12 @@ watch(srcQuery, () => {
   knownFb = null
   knownHl = null
   prevSolved.clear()
+  scrollY.value = 0
   load()
 })
 watch(scene, (s) => {
+  scrollY.value = 0
+  nextTick(measureBoardBody)
   if (s === 'resolver') loadResolver()
   if (s === 'ceremony') loadCeremony()
 })
@@ -413,9 +519,22 @@ onMounted(() => {
   pollTimer = setInterval(load, 5000)
   // 兜底：预览窗口没有轮询版本号时，也能跟上控制台
   cerTimer = setInterval(() => { loadResolver(); loadCeremony() }, 4000)
-  pageTimer = setInterval(() => { page.value++ }, 10000)
+  seatRotTimer = setInterval(() => {
+    if (scene.value === 'seat_map' && venueRooms.value.length > 1 && Date.now() - seatRoomSwitchAt > 20000) {
+      seatRoomIdx.value++
+      seatRoomSwitchAt = Date.now()
+    }
+  }, 4000)
   startParticles()
+  startBoardScroll()
+  if (typeof ResizeObserver !== 'undefined') {
+    boardRo = new ResizeObserver(measureBoardBody)
+    if (boardBodyEl.value) boardRo.observe(boardBodyEl.value)
+  }
   offs.push(
+    realtime.on('screen', (payload, event) => {
+      if (event?.contest_id === cid.value && payload?.event === 'contest_timing_updated') load()
+    }),
     realtime.on('broadcast', (b: any) => {
       load()
       // 只有勾选了“同时显示在赛场大屏”的全场广播才在大屏上显示横幅
@@ -429,10 +548,12 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer)
   if (cerTimer) clearInterval(cerTimer)
-  if (pageTimer) clearInterval(pageTimer)
+  if (seatRotTimer) clearInterval(seatRotTimer)
   if (bcTimer) clearTimeout(bcTimer)
+  boardRo?.disconnect()
   cancelAnimationFrame(ptRaf)
   cancelAnimationFrame(hlRaf)
+  cancelAnimationFrame(scrollRaf)
   offs.forEach((f) => f())
 })
 
@@ -468,13 +589,13 @@ const contestTitle = computed(() => data.value?.contest.formal_name || data.valu
 </script>
 
 <template>
-  <div class="vs">
+  <div class="vs" :class="`theme-${themeStyle}`">
+    <div v-if="data?.contest.banner_url" class="banner-backdrop" :style="{ backgroundImage: `url(${data.contest.banner_url})` }" />
     <div class="grid-bg" />
     <canvas ref="ptCanvas" class="particles" width="1920" height="1080" />
 
     <!-- 页头 -->
     <div class="hd">
-      <img v-if="data?.contest.banner_url" :src="data.contest.banner_url" class="hd-banner" alt="" />
       <div class="l">
         <div class="name">{{ contestTitle }}</div>
         <div class="sub">
@@ -536,19 +657,48 @@ const contestTitle = computed(() => data.value?.contest.formal_name || data.valu
       </div>
     </div>
 
-    <!-- 寻座 -->
+    <!-- 寻座（默认使用机房平面布局，支持平移缩放与多机房轮播） -->
     <div v-else-if="scene === 'seat_map'" class="scene">
       <div class="panel seat-panel">
-        <div class="ptitle">寻座指引<small>请按参赛证上的机位号入座</small></div>
-        <div class="rm-grid">
-          <div v-for="rm in venueRooms" :key="rm.id" class="rm-tile">
-            <div class="r-name">{{ rm.name }}</div>
-            <div class="r-sub">
-              {{ rm.floor }}<span> · {{ formatNumber(rm.assigned_count || rm.seat_count) }} 个机位</span>
-            </div>
+        <div class="ptitle">
+          寻座指引
+          <small v-if="activeSeatRoom">
+            {{ activeSeatRoom.name }} · {{ activeSeatRoom.floor }} · {{ formatNumber(activeSeatRoom.assigned_count || activeSeatRoom.seat_count) }} 个机位 · 请按参赛证上的机位号入座
+          </small>
+          <small v-else>请按参赛证上的机位号入座</small>
+          <div v-if="venueRooms.length > 1" class="rm-tabs">
+            <button
+              v-for="(rm, i) in venueRooms"
+              :key="rm.id"
+              type="button"
+              class="rm-tab"
+              :class="{ on: activeSeatRoom?.id === rm.id }"
+              @click="selectSeatRoom(i)"
+            >{{ rm.name }}</button>
           </div>
-          <div v-if="!venueRooms.length" class="empty">机房信息尚未配置</div>
         </div>
+        <div v-if="activeSeatRoom" class="seat-map-stage">
+          <RoomMap
+            :key="activeSeatRoom.id"
+            :seats="activeSeatRoom.seats || []"
+            :elements="activeSeatRoom.vector_elements || []"
+            :key-of="(s: VenueRoomSeat) => s.id"
+            :seat-w="96"
+            :seat-h="60"
+            :max-scale="2.0"
+            fill
+            dark
+          >
+            <template #default="{ seat }">
+              <div class="vs-seat-node" :class="seat.status === 'spare' ? 'spare' : seat.team_name ? 'assigned' : 'empty'">
+                <span class="sc num">{{ seat.seat_code }}</span>
+                <span class="snm">{{ seat.team_name || (seat.status === 'spare' ? '备用机' : '空置') }}</span>
+                <span v-if="seat.org" class="sorg">{{ seat.org }}</span>
+              </div>
+            </template>
+          </RoomMap>
+        </div>
+        <div v-else class="empty">机房信息尚未配置</div>
       </div>
     </div>
 
@@ -665,7 +815,7 @@ const contestTitle = computed(() => data.value?.contest.formal_name || data.valu
     </div>
 
     <!-- 榜单 / 封榜 / 滚榜 -->
-    <div v-else class="scene">
+    <div v-else class="scene board-scene">
       <div class="panel board">
         <div class="ptitle">{{ scene === 'resolver' ? '滚榜揭晓' : '实时榜单' }}<small>{{ boardSub }}</small></div>
         <div v-if="scene === 'resolver' && spotIndex >= 0" class="resolver-hint">正在揭晓 · 第 {{ rows[spotIndex]?.rank }} 名</div>
@@ -675,10 +825,10 @@ const contestTitle = computed(() => data.value?.contest.formal_name || data.valu
           <span v-for="p in problems" :key="p.id" class="p"><b :style="{ background: p.rgb }">{{ p.label }}</b></span>
           <span class="text-center">通过</span><span class="text-center">罚时</span>
         </div>
-        <div class="bt-body">
-          <TransitionGroup name="row">
+        <div ref="boardBodyEl" class="bt-body" @mouseenter="scrollHover = true" @mouseleave="scrollHover = false">
+          <div v-if="rows.length" class="bt-scroll-track" :class="{ smooth: scene === 'resolver' }" :style="{ transform: `translate3d(0, -${activeTranslateY}px, 0)` }">
             <div
-              v-for="r in shownRows"
+              v-for="r in indexedRows"
               :key="r.team_id"
               class="bt-row"
               :class="[
@@ -697,36 +847,74 @@ const contestTitle = computed(() => data.value?.contest.formal_name || data.valu
               <span class="sv num"><span :key="r.solved" :class="{ flip: flashIds.has(r.team_id) }">{{ r.solved }}</span></span>
               <span class="pn num">{{ r.penalty }}</span>
             </div>
-          </TransitionGroup>
-          <div v-if="!rows.length" class="empty">比赛开始后显示榜单</div>
+
+            <!-- 无缝匀速循环副本 -->
+            <template v-if="shouldAutoScroll">
+              <div class="bt-loop-gap"><span>—— 循环显示完整榜单 ——</span></div>
+              <div
+                v-for="r in indexedRows"
+                :key="`dup-${r.team_id}`"
+                class="bt-row"
+                :class="[r.rank <= 3 ? `g${r.rank}` : '']"
+                :style="{ gridTemplateColumns: gridCols }"
+              >
+                <span class="rk num">{{ r.rank }}</span>
+                <span class="logo" :style="{ background: orgColor(r.org) }">{{ orgChar(r.org) }}</span>
+                <span class="tm"><b>{{ r.name }}</b><small>{{ r.org_short || r.org }}</small></span>
+                <div v-for="(c, j) in r.cells" :key="j" class="cell" :class="[cellView(c).cls]">
+                  {{ cellView(c).main }}<small v-if="cellView(c).sub">{{ cellView(c).sub }}</small>
+                </div>
+                <span class="sv num">{{ r.solved }}</span>
+                <span class="pn num">{{ r.penalty }}</span>
+              </div>
+            </template>
+          </div>
+          <div v-else class="empty">比赛开始后显示榜单</div>
         </div>
       </div>
 
       <div class="side">
         <div class="panel feed">
-          <div class="ptitle">实时评测<small>{{ isFrozen ? '封榜后不再显示通过' : '最近通过' }}</small></div>
+          <div class="ptitle">实时评测队列<small>{{ isFrozen ? '封榜后隐藏评测结果' : '通过常驻 · 未通过自动挤出' }}</small></div>
           <div class="feed-list">
             <TransitionGroup name="push">
-              <div v-for="f in data?.feed || []" :key="f.id" class="fd">
-                <div class="bal" :style="{ background: f.rgb, '--c': f.rgb }">{{ f.label }}</div>
-                <div class="nm"><b>{{ f.team_name }}</b><small>{{ f.org }}</small></div>
-                <div class="rs" :class="f.first_blood ? 'fbt' : 'ok'">{{ f.first_blood ? '一血' : '通过' }}</div>
-                <div class="tmn num">{{ fmtClock(f.minute * 60).slice(0, 5) }}</div>
+              <div v-for="f in data?.feed || []" :key="f.id" class="fd" :class="`st-${feedBadge(f).cls}`">
+                <div class="fd-main">
+                  <div class="bal" :style="{ background: f.rgb, '--c': f.rgb }">{{ f.label }}</div>
+                  <div class="nm"><b>{{ f.team_name }}</b><small>{{ f.org }}</small></div>
+                  <div class="rs" :class="feedBadge(f).cls">{{ feedBadge(f).text }}</div>
+                  <div class="tmn num">{{ fmtClock(f.minute * 60).slice(0, 5) }}</div>
+                </div>
+                <div class="fd-prog">
+                  <i :class="{ anim: f.status === 'JUDGING' }" :style="{ width: `${feedBadge(f).prog}%` }" />
+                </div>
               </div>
             </TransitionGroup>
-            <div v-if="!data?.feed?.length" class="empty sm">暂无通过记录</div>
+            <div v-if="!data?.feed?.length" class="empty sm">暂无评测记录</div>
           </div>
         </div>
-        <div class="panel fbw">
-          <div class="ptitle">一血<small>{{ fbByProblem.size }} / {{ problems.length }}</small></div>
-          <div class="fbw-grid">
-            <template v-for="p in problems" :key="p.id">
-              <div v-if="fbByProblem.get(p.id)" class="fbc" :class="{ new: newFbIds.has(p.id) }">
-                <div class="bal" :style="{ background: p.rgb }">{{ p.label }}</div>
-                <div class="x"><b>{{ fbByProblem.get(p.id)!.team_name }}</b><small>第 {{ fbByProblem.get(p.id)!.minute }} 分钟</small></div>
-              </div>
-              <div v-else class="fbc none"><div class="bal dim" :style="{ background: p.rgb }">{{ p.label }}</div>暂无</div>
-            </template>
+      </div>
+
+      <!-- 底部一血横向条 -->
+      <div class="panel fb-strip">
+        <div class="fb-strip-hd">
+          <b>一血</b>
+          <span class="num">{{ fbByProblem.size }}/{{ problems.length }}</span>
+        </div>
+        <div class="fb-strip-list">
+          <div
+            v-for="p in problems"
+            :key="p.id"
+            class="fb-pill"
+            :class="{ none: !fbByProblem.get(p.id), new: newFbIds.has(p.id) }"
+            :style="{ '--c': p.rgb }"
+          >
+            <span class="bal" :style="{ background: p.rgb }">{{ p.label }}</span>
+            <div v-if="fbByProblem.get(p.id)" class="fb-meta">
+              <b>{{ fbByProblem.get(p.id)!.team_name }}</b>
+              <small class="num">{{ fbByProblem.get(p.id)!.minute }}′</small>
+            </div>
+            <span v-else class="fb-none">待产生</span>
           </div>
         </div>
       </div>
@@ -806,13 +994,19 @@ const contestTitle = computed(() => data.value?.contest.formal_name || data.valu
 
 <style scoped>
 .vs { position: absolute; inset: 0; color: #e6f1ff; overflow: hidden; }
+.banner-backdrop {
+  position: absolute; inset: 0; pointer-events: none; z-index: 0;
+  background-size: cover; background-position: center;
+  filter: blur(28px) brightness(0.32) saturate(1.18);
+  transform: scale(1.08);
+}
 .grid-bg {
-  position: absolute; inset: 0; pointer-events: none;
+  position: absolute; inset: 0; pointer-events: none; z-index: 1;
   background-image: linear-gradient(rgba(56, 139, 253, 0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(56, 139, 253, 0.06) 1px, transparent 1px);
   background-size: 40px 40px; animation: grid-move 30s linear infinite;
 }
 @keyframes grid-move { to { background-position: 0 40px, 40px 0; } }
-.particles { position: absolute; inset: 0; pointer-events: none; }
+.particles { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
 .num { font-family: var(--font-num); font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
 .glow { color: #00d2ff; text-shadow: 0 0 24px rgba(0, 210, 255, 0.55); }
 .ok { color: #22e39a; }
@@ -851,7 +1045,8 @@ const contestTitle = computed(() => data.value?.contest.formal_name || data.valu
 
 .bc { position: absolute; left: 48px; right: 48px; top: 150px; z-index: 30; padding: 14px 24px; border-radius: 6px; background: rgba(217, 119, 6, 0.85); border: 1px solid rgba(251, 191, 36, 0.6); color: #fff7e6; font-size: 22px; display: flex; align-items: center; gap: 14px; }
 
-.scene { position: absolute; left: 48px; right: 48px; top: 160px; bottom: 82px; }
+.scene { position: absolute; left: 48px; right: 48px; top: 160px; bottom: 82px; z-index: 3; }
+.hd-line { z-index: 4; }
 .panel.full { position: absolute; inset: 0; display: flex; flex-direction: column; }
 
 /* 一血墙 */
@@ -909,14 +1104,17 @@ const contestTitle = computed(() => data.value?.contest.formal_name || data.valu
 .emg-k { display: flex; align-items: center; gap: 20px; font-size: 44px; letter-spacing: 0.4em; color: #fecaca; animation: corner 1.2s infinite; }
 .emg-t { font-size: 76px; font-weight: 800; line-height: 1.35; white-space: pre-wrap; }
 
-/* 榜单 */
-.board { position: absolute; left: 0; top: 0; bottom: 0; width: 1236px; }
-.side { position: absolute; right: 0; top: 0; bottom: 0; width: 564px; display: flex; flex-direction: column; gap: 20px; }
+/* 榜单（禁止溢出 + 匀速平滑滚动 + 底部横向一血条 + ICPC-Live 队列） */
+.board { position: absolute; left: 0; top: 0; bottom: 88px; width: 1236px; display: flex; flex-direction: column; overflow: hidden; }
+.side { position: absolute; right: 0; top: 0; bottom: 88px; width: 564px; display: flex; flex-direction: column; gap: 20px; }
 .bt-head, .bt-row { display: grid; align-items: center; padding: 0 14px; }
-.bt-head { height: 40px; font-size: 14px; color: #8fa8d0; border-bottom: 1px solid rgba(64, 158, 255, 0.18); }
+.bt-head { height: 40px; flex: none; font-size: 14px; color: #8fa8d0; border-bottom: 1px solid rgba(64, 158, 255, 0.18); }
 .bt-head .p { text-align: center; }
 .bt-head .p b { display: inline-block; width: 22px; height: 22px; border-radius: 50%; line-height: 22px; color: #fff; font-size: 12px; text-shadow: 0 0 2px #000; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6); }
-.bt-body { position: relative; }
+.bt-body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.bt-scroll-track { will-change: transform; }
+.bt-scroll-track.smooth { transition: transform 0.55s var(--ease); }
+.bt-loop-gap { height: 36px; display: flex; align-items: center; justify-content: center; font-size: 12px; color: rgba(143, 168, 208, 0.65); letter-spacing: 0.2em; background: rgba(15, 23, 42, 0.45); border-bottom: 1px solid rgba(64, 158, 255, 0.12); }
 .bt-row { height: 54px; border-bottom: 1px solid rgba(64, 158, 255, 0.08); position: relative; transition: transform 0.6s var(--ease), background 0.4s; }
 .bt-row:nth-child(even) { background: rgba(30, 144, 255, 0.035); }
 .bt-row .rk { font-size: 24px; font-weight: 700; text-align: center; }
@@ -956,29 +1154,53 @@ const contestTitle = computed(() => data.value?.contest.formal_name || data.valu
 .row-leave-active { position: absolute; left: 0; right: 0; }
 .resolver-hint { position: absolute; left: 0; right: 0; top: -30px; text-align: center; font-size: 16px; color: #fde68a; letter-spacing: 0.3em; }
 
-.feed { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.feed-list { flex: 1; overflow: hidden; padding: 8px 14px; }
-.fd { display: flex; align-items: center; gap: 12px; height: 54px; border-bottom: 1px solid rgba(64, 158, 255, 0.1); }
-.push-enter-active { animation: push 0.5s var(--ease); }
-@keyframes push { from { opacity: 0; transform: translateY(-20px); background: rgba(34, 227, 154, 0.25); } }
+.feed { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.feed-list { flex: 1; overflow: hidden; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+.fd { position: relative; border-radius: 6px; padding: 8px 10px 11px; background: rgba(15, 32, 66, 0.55); border: 1px solid rgba(64, 158, 255, 0.16); overflow: hidden; flex: none; }
+.fd.st-fbt { border-color: rgba(250, 204, 21, 0.55); background: rgba(250, 204, 21, 0.08); }
+.fd.st-ok { border-color: rgba(34, 227, 154, 0.38); }
+.fd.st-judging { border-color: rgba(56, 189, 248, 0.5); background: rgba(14, 165, 233, 0.1); }
+.fd.st-rj { border-color: rgba(248, 113, 113, 0.35); background: rgba(239, 68, 68, 0.07); opacity: 0.92; }
+.fd-main { display: flex; align-items: center; gap: 12px; }
+.push-enter-active { animation: push 0.45s var(--ease); }
+.push-leave-active { transition: all 0.35s var(--ease); }
+.push-leave-to { opacity: 0; transform: translateX(30px); }
+@keyframes push { from { opacity: 0; transform: translateY(-18px); background: rgba(34, 227, 154, 0.25); } }
 .bal { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 14px; text-shadow: 0 0 2px #000; box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.7); flex: none; }
 .fd .bal { box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.7), 0 0 14px var(--c); }
 .fd .nm { flex: 1; min-width: 0; }
-.fd .nm b { display: block; font-size: 16px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fd .nm small { color: #8fa8d0; font-size: 12px; }
-.fd .rs { font-size: 15px; font-weight: 600; }
-.fd .rs.fbt { color: #facc15; }
-.fd .tmn { font-size: 14px; color: #8fa8d0; width: 64px; text-align: right; }
-.fbw { height: 300px; flex: none; overflow: hidden; }
-.fbw-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; padding: 14px; }
-.fbc { height: 54px; border-radius: 4px; border: 1px solid rgba(250, 204, 21, 0.35); background: rgba(250, 204, 21, 0.06); display: flex; align-items: center; gap: 8px; padding: 0 8px; min-width: 0; }
-.fbc .bal { width: 26px; height: 26px; font-size: 13px; }
-.fbc .bal.dim { opacity: 0.35; }
-.fbc .x { min-width: 0; }
-.fbc .x b { display: block; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fbc .x small { font-size: 11px; color: #c9a94d; font-family: var(--font-num); }
-.fbc.none { border-style: dashed; border-color: rgba(64, 158, 255, 0.2); background: transparent; color: #4d6a99; font-size: 12px; }
-.fbc.new { animation: fbnew 2s ease-out; }
+.fd .nm b { display: block; font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fd .nm small { display: block; color: #8fa8d0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fd .rs { font-size: 13px; font-weight: 700; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+.fd .rs.ok { color: #6ff3bf; background: rgba(34, 227, 154, 0.16); }
+.fd .rs.fbt { color: #fde68a; background: rgba(250, 204, 21, 0.22); }
+.fd .rs.judging { color: #7dd3fc; background: rgba(14, 165, 233, 0.22); }
+.fd .rs.rj { color: #fca5a5; background: rgba(239, 68, 68, 0.18); }
+.fd .rs.frz { color: #bae6fd; background: rgba(125, 211, 252, 0.16); }
+.fd .tmn { font-size: 14px; color: #8fa8d0; width: 52px; text-align: right; flex: none; }
+.fd-prog { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(148, 163, 184, 0.14); overflow: hidden; }
+.fd-prog i { display: block; height: 100%; background: #22e39a; transition: width 0.5s var(--ease); }
+.fd.st-fbt .fd-prog i { background: linear-gradient(90deg, #facc15, #22e39a); }
+.fd.st-rj .fd-prog i { background: #f87171; }
+.fd.st-frz .fd-prog i { background: #7dd3fc; }
+.fd-prog i.anim { background: linear-gradient(90deg, #0284c7, #38bdf8, #0284c7); background-size: 200% 100%; animation: prog-shimmer 1.2s linear infinite; }
+@keyframes prog-shimmer { to { background-position: -200% 0; } }
+
+/* 底部横向一血列表 */
+.fb-strip { position: absolute; left: 0; right: 0; bottom: 0; height: 72px; display: flex; align-items: center; padding: 0 18px; gap: 16px; overflow: hidden; }
+.fb-strip-hd { flex: none; display: flex; flex-direction: column; align-items: flex-start; padding-right: 16px; border-right: 1px solid rgba(64, 158, 255, 0.22); }
+.fb-strip-hd b { font-size: 16px; font-weight: 700; color: #fde68a; letter-spacing: 0.08em; }
+.fb-strip-hd span { font-size: 12px; color: #8fa8d0; }
+.fb-strip-list { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; overflow-x: auto; scrollbar-width: none; }
+.fb-strip-list::-webkit-scrollbar { display: none; }
+.fb-pill { flex: 1 1 0; min-width: 112px; height: 48px; border-radius: 6px; padding: 0 10px; display: flex; align-items: center; gap: 8px; border: 1px solid rgba(250, 204, 21, 0.36); background: rgba(250, 204, 21, 0.08); overflow: hidden; }
+.fb-pill .bal { width: 26px; height: 26px; font-size: 13px; }
+.fb-pill .fb-meta { min-width: 0; flex: 1; line-height: 1.15; }
+.fb-pill .fb-meta b { display: block; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fb-pill .fb-meta small { font-size: 11px; color: #fde68a; }
+.fb-pill.none { border-style: dashed; border-color: rgba(64, 158, 255, 0.2); background: rgba(15, 23, 42, 0.35); opacity: 0.65; }
+.fb-pill .fb-none { font-size: 12px; color: #64748b; white-space: nowrap; }
+.fb-pill.new { animation: fbnew 2s ease-out; }
 @keyframes fbnew { 0% { box-shadow: 0 0 0 0 rgba(250, 204, 21, 0.9); background: rgba(250, 204, 21, 0.5); } 100% { box-shadow: 0 0 0 18px rgba(250, 204, 21, 0); } }
 
 .frost {
@@ -1046,12 +1268,56 @@ const contestTitle = computed(() => data.value?.contest.formal_name || data.valu
 .cd-info .it span:first-child { color: #8fa8d0; }
 .cd-info .notice { margin-top: 28px; padding: 18px 22px; font-size: 19px; line-height: 1.8; }
 
-/* 寻座 / 颁奖 */
-.seat-panel { position: absolute; inset: 0; }
-.rm-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; padding: 24px; }
-.rm-tile { padding: 28px; border-radius: 4px; background: rgba(30, 144, 255, 0.06); border: 1px solid rgba(64, 158, 255, 0.25); }
-.r-name { font-size: 30px; font-weight: 700; color: #00d2ff; }
-.r-sub { font-size: 18px; color: #cfe0ff; margin-top: 8px; }
+/* 寻座平面图 / 颁奖 */
+.seat-panel { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; }
+.rm-tabs { margin-left: 16px; display: flex; gap: 8px; }
+.rm-tab { height: 28px; padding: 0 14px; border-radius: 999px; border: 1px solid rgba(0, 210, 255, 0.28); background: rgba(8, 25, 56, 0.65); color: #8fa8d0; font-size: 14px; cursor: pointer; }
+.rm-tab.on { background: rgba(0, 210, 255, 0.22); border-color: #00d2ff; color: #fff; font-weight: 600; }
+.seat-map-stage { flex: 1; min-height: 0; padding: 14px 18px; overflow: hidden; }
+.vs-seat-node { width: 100%; height: 100%; border-radius: 7px; padding: 4px 6px; display: flex; flex-direction: column; justify-content: center; overflow: hidden; border: 1px solid rgba(64, 158, 255, 0.35); background: rgba(15, 38, 80, 0.86); }
+.vs-seat-node.assigned { border-color: rgba(34, 227, 154, 0.58); background: rgba(12, 46, 72, 0.9); }
+.vs-seat-node.spare { border-style: dashed; border-color: rgba(250, 204, 21, 0.55); background: rgba(250, 204, 21, 0.08); }
+.vs-seat-node.empty { opacity: 0.6; }
+.vs-seat-node .sc { font-size: 11px; font-weight: 700; color: #7dd3fc; line-height: 1.1; }
+.vs-seat-node .snm { font-size: 12px; font-weight: 600; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+.vs-seat-node .sorg { font-size: 10px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ICPC-Live 赛事转播样式 */
+.vs.theme-icpc_live { background: #0b1120; color: #f8fafc; }
+.vs.theme-icpc_live .grid-bg { opacity: 0.25; }
+.vs.theme-icpc_live .panel {
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+}
+.vs.theme-icpc_live .panel::before,
+.vs.theme-icpc_live .panel::after { display: none; }
+.vs.theme-icpc_live .ptitle {
+  background: rgba(30, 41, 59, 0.72);
+  border-bottom-color: rgba(148, 163, 184, 0.2);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.vs.theme-icpc_live .ptitle::before { background: #38bdf8; box-shadow: none; width: 5px; border-radius: 2px; }
+.vs.theme-icpc_live .hd-line { background: rgba(148, 163, 184, 0.25); height: 1px; }
+.vs.theme-icpc_live .hd-line::after { display: none; }
+.vs.theme-icpc_live .glow { color: #f8fafc; text-shadow: none; }
+.vs.theme-icpc_live .bt-head { background: rgba(15, 23, 42, 0.95); color: #cbd5e1; font-weight: 600; }
+.vs.theme-icpc_live .bt-head .p b { border-radius: 4px; width: 32px; height: 24px; line-height: 24px; }
+.vs.theme-icpc_live .bt-row { border-bottom-color: rgba(148, 163, 184, 0.12); }
+.vs.theme-icpc_live .bt-row:nth-child(even) { background: rgba(30, 41, 59, 0.45); }
+.vs.theme-icpc_live .bt-row .sv { color: #f8fafc; text-shadow: none; }
+.vs.theme-icpc_live .cell { border-radius: 4px; font-weight: 700; max-width: 52px; }
+.vs.theme-icpc_live .cell.ac { background: #15803d; border-color: #22c55e; color: #fff; }
+.vs.theme-icpc_live .cell.fb { background: #047857; border: 2px solid #fde047; color: #fef08a; box-shadow: 0 0 10px rgba(250, 204, 21, 0.4); }
+.vs.theme-icpc_live .cell.wa { background: #991b1b; border-color: #ef4444; color: #fee2e2; }
+.vs.theme-icpc_live .cell.try { background: #b45309; border-color: #f59e0b; color: #fef3c7; }
+.vs.theme-icpc_live .cell.frz { background: #0369a1; border-style: solid; border-color: #38bdf8; color: #e0f2fe; }
+.vs.theme-icpc_live .fd { background: rgba(30, 41, 59, 0.85); border-radius: 8px; border-color: rgba(148, 163, 184, 0.22); }
+.vs.theme-icpc_live .fd .bal { border-radius: 6px; width: 34px; box-shadow: none; }
+.vs.theme-icpc_live .fb-pill { background: rgba(30, 41, 59, 0.8); border-radius: 8px; }
+.vs.theme-icpc_live .fb-pill .bal { border-radius: 5px; }
 .cer { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 32px; }
 .cer-badge { display: inline-flex; align-items: center; gap: 14px; font-size: 44px; font-weight: 800; letter-spacing: 0.16em; text-shadow: 0 0 24px currentColor; }
 .cer-badge small { font-size: 20px; font-weight: 400; letter-spacing: 0.1em; color: #8fa8d0; text-shadow: none; }

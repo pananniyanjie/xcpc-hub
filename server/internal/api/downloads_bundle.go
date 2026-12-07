@@ -155,15 +155,21 @@ func (s *Server) provisionScopedWorkerAccount(appID, role, contestID, roomID str
 	return username, password, nil
 }
 
-// handleClientAdminPin GET /api/v1/contests/{cid}/client-admin-pin —— 打印站等工作机读取赛事的客户端维护口令
-// （后台：赛事设置 → 考试端界面 → 考试端维护口令）。需要工作机凭证，不对匿名请求开放。
+// handleClientAdminPin GET /api/v1/contests/{cid}/client-admin-pin —— 打印站、气球端等工作机读取全局统一维护口令。
+// 若赛事不存在返回 404；已配置全局统一维护口令时优先返回全局口令并附带 SHA-256 校验摘要。
 func (s *Server) handleClientAdminPin(w http.ResponseWriter, r *http.Request) {
-	var pin string
-	if err := s.Store.DB.QueryRow(`SELECT COALESCE(client_admin_pin, '888888') FROM contests WHERE id = ?`, r.PathValue("cid")).Scan(&pin); err != nil {
+	cid := r.PathValue("cid")
+	var exists int
+	if err := s.Store.DB.QueryRow(`SELECT COUNT(*) FROM contests WHERE id = ?`, cid).Scan(&exists); err != nil || exists == 0 {
 		respondJSON(w, http.StatusNotFound, map[string]string{"error": "赛事不存在"})
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]string{"client_admin_pin": pin})
+	pin, updatedAt := s.getGlobalMaintenancePin(cid)
+	respondJSON(w, http.StatusOK, map[string]string{
+		"client_admin_pin": pin,
+		"pin_sha256":       HashMaintenancePin(pin),
+		"updated_at":       updatedAt,
+	})
 }
 
 // workerRoleID 工作机自动凭证的旧角色 → 权限角色。

@@ -508,6 +508,8 @@ class PrintCoordinator:
 
             if self.paused or self.paper_out:
                 enq = self.store.enqueue_pending(task_copy, job_kind="balloon", is_reprint=is_reprint)
+                if enq and self.audio_announcer is not None and not is_reprint:
+                    self.audio_announcer.announce_balloon(task_copy)
                 self._notify_ui()
                 return "QUEUED" if enq else "DUPLICATE_IGNORED"
 
@@ -516,7 +518,9 @@ class PrintCoordinator:
             except Exception as exc:
                 # 打印机异常：任务留在本地队列，暂停出纸并提示，处理后点“继续打印”补出
                 self._mark_fault(exc)
-                self.store.enqueue_pending(task_copy, job_kind="balloon", is_reprint=is_reprint)
+                enq = self.store.enqueue_pending(task_copy, job_kind="balloon", is_reprint=is_reprint)
+                if enq and self.audio_announcer is not None and not is_reprint:
+                    self.audio_announcer.announce_balloon(task_copy)
                 self._notify_ui()
                 return "QUEUED"
             if self.audio_announcer is not None:
@@ -542,6 +546,8 @@ class PrintCoordinator:
 
             if self.paused or self.paper_out:
                 enq = self.store.enqueue_pending(job_copy, job_kind="code_pdf", is_reprint=is_reprint)
+                if enq and self.audio_announcer is not None and hasattr(self.audio_announcer, "announce_code_print") and not is_reprint:
+                    self.audio_announcer.announce_code_print(job_copy)
                 self._notify_ui()
                 return "QUEUED" if enq else "DUPLICATE_IGNORED"
 
@@ -551,10 +557,14 @@ class PrintCoordinator:
                 self.pdf_spooler.process_print_job(job_copy)
             except Exception as exc:
                 self._mark_fault(exc)
-                self.store.enqueue_pending(job_copy, job_kind="code_pdf", is_reprint=is_reprint)
+                enq = self.store.enqueue_pending(job_copy, job_kind="code_pdf", is_reprint=is_reprint)
+                if enq and self.audio_announcer is not None and hasattr(self.audio_announcer, "announce_code_print") and not is_reprint:
+                    self.audio_announcer.announce_code_print(job_copy)
                 self._notify_ui()
                 return "QUEUED"
             self.store.record_printed(job_copy, job_kind="code_pdf", is_reprint=is_reprint)
+            if self.audio_announcer is not None and hasattr(self.audio_announcer, "announce_code_print"):
+                self.audio_announcer.announce_code_print(job_copy)
             self._notify_ui()
             return "PRINTED"
 

@@ -28,6 +28,7 @@ type deviceRow struct {
 	Outdated      bool            `json:"outdated"`
 	Online        bool            `json:"online"`
 	PolicyState   string          `json:"policy_state"` // applied | stale | off | unknown | na
+	GuardBackend  string          `json:"guard_backend"`
 	PolicyVersion int             `json:"policy_version"`
 	ExpectedPol   int             `json:"expected_policy_version"`
 	BlockedCount  int             `json:"blocked_count"`
@@ -93,7 +94,7 @@ func (s *Server) queryDevices(r *http.Request, cid string) ([]deviceRow, map[str
 		}
 		d.Online = status == "online"
 		if d.Online && d.LastSeenAt != "" {
-			if ls, e := time.Parse(time.RFC3339, d.LastSeenAt); e == nil && now.Sub(ls) > 30*time.Second {
+			if ls, e := time.Parse(time.RFC3339, d.LastSeenAt); e == nil && now.Sub(ls) > 65*time.Second {
 				d.Online = live[d.ClientID]
 			}
 		}
@@ -112,7 +113,10 @@ func (s *Server) queryDevices(r *http.Request, cid string) ([]deviceRow, map[str
 		}
 	}
 	// 网络策略：考试机上报的 network_policy_version 与当前机房生效版本比较
-	polCache := map[string]int{}
+	polCache := map[string]struct {
+		ver  int
+		mode string
+	}{}
 	for i := range out {
 		d := &out[i]
 		d.Outdated = d.Version != "" && compareVersion(d.Version, latest[d.ClientType]) < 0
@@ -120,25 +124,34 @@ func (s *Server) queryDevices(r *http.Request, cid string) ([]deviceRow, map[str
 			d.PolicyState = "na"
 			continue
 		}
-		exp, ok := polCache[d.RoomID]
+		cached, ok := polCache[d.RoomID]
 		if !ok {
-			exp = s.Proctor.GetNetworkPolicy(cid, d.RoomID).PolicyVersion
-			polCache[d.RoomID] = exp
+			np := s.Proctor.GetNetworkPolicy(cid, d.RoomID)
+			cached = struct {
+				ver  int
+				mode string
+			}{ver: np.PolicyVersion, mode: np.EnforceMode}
+			polCache[d.RoomID] = cached
 		}
+		exp := cached.ver
 		d.ExpectedPol = exp
 		var t struct {
-			Enforced *bool `json:"firewall_enforced"`
-			Ver      int   `json:"network_policy_version"`
-			Blocked  int   `json:"network_blocked_count"`
+			Enforced *bool  `json:"firewall_enforced"`
+			Backend  string `json:"firewall_backend"`
+			Stage    string `json:"stage"`
+			Learning bool   `json:"self_learning_active"`
+			Ver      int    `json:"network_policy_version"`
+			Blocked  int    `json:"network_blocked_count"`
 		}
 		_ = json.Unmarshal(d.Telemetry, &t)
-		d.PolicyVersion, d.BlockedCount = t.Ver, t.Blocked
+		d.PolicyVersion, d.BlockedCount, d.GuardBackend = t.Ver, t.Blocked, t.Backend
+		relaxed := cached.mode != "MANDATORY" || t.Learning || t.Stage == "FREE_MODE" || t.Stage == "SEAT_REGISTRATION" || t.Stage == "ENDED_LOCKED"
 		switch {
 		case !d.Online || t.Enforced == nil:
 			d.PolicyState = "unknown"
-		case !*t.Enforced:
+		case !*t.Enforced && !relaxed:
 			d.PolicyState = "off"
-		case t.Ver < exp:
+		case t.Ver < exp && (!relaxed || t.Ver > 0):
 			d.PolicyState = "stale"
 		default:
 			d.PolicyState = "applied"

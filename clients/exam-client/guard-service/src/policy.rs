@@ -82,9 +82,9 @@ impl GuardNetworkPolicy {
         if self.enforce_mode != EnforceMode::Mandatory {
             return false;
         }
-        matches!(
+        !matches!(
             self.exam_stage.as_str(),
-            "COUNTDOWN_LOCKED" | "RUNNING" | "PAUSED_LOCKED"
+            "FREE_MODE" | "SEAT_REGISTRATION" | "ENDED_LOCKED"
         )
     }
 

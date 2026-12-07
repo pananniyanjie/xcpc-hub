@@ -45,6 +45,7 @@ export interface ProblemItem {
   color?: string
   rgb?: string
   ordinal?: number
+  test_data_count?: number
 }
 
 export interface RoomItem {

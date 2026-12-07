@@ -19,6 +19,7 @@ const navItems = [
   { path: '/', label: '赛事主页' },
   { path: '/seat', label: '寻座' },
   { path: '/board', label: '榜单' },
+  { path: '/photo-live', label: '照片直播' },
   { path: '/register', label: '报名' },
   { path: '/verify', label: '证书核验' },
 ]

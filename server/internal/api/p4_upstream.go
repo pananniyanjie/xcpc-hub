@@ -119,6 +119,9 @@ func (s *Server) handleUpstreamState(w http.ResponseWriter, r *http.Request) {
 			}
 		case st.LastError != "":
 			state = "down"
+		case st.FeedMode == adapter.FeedModeStream && age >= 0:
+			// The stream reader detects disconnects and timeouts independently of the polling interval.
+			state = "ok"
 		case age < 0 || age > 30:
 			state = "lag"
 			if age > 120 || age < 0 {

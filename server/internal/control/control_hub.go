@@ -67,16 +67,26 @@ type ClientConn struct {
 type OnEventFunc func(client HelloPayload, frame Frame)
 type OnPresenceFunc func(client HelloPayload, online bool, observedAt time.Time)
 
+type pendingOffline struct {
+	info      HelloPayload
+	droppedAt time.Time
+	timer     *time.Timer
+	seq       uint64
+}
+
 type Hub struct {
-	mu         sync.RWMutex
-	presenceMu sync.Mutex
-	store      *storage.Store
-	bus        *bus.EventBus
-	clients    map[string]*ClientConn
-	pending    map[string][]Frame // offline command mailbox keyed by client_id
-	upgrader   websocket.Upgrader
-	onEvent    OnEventFunc
-	onPresence OnPresenceFunc
+	mu              sync.RWMutex
+	presenceMu      sync.Mutex
+	store           *storage.Store
+	bus             *bus.EventBus
+	clients         map[string]*ClientConn
+	grace           map[string]*pendingOffline // anti-flap grace window on packet-loss drops
+	graceSeq        uint64
+	disconnectGrace time.Duration
+	pending         map[string][]Frame // offline command mailbox keyed by client_id
+	upgrader        websocket.Upgrader
+	onEvent         OnEventFunc
+	onPresence      OnPresenceFunc
 }
 
 func NewHub(store *storage.Store, evBus *bus.EventBus) *Hub {
@@ -84,10 +94,46 @@ func NewHub(store *storage.Store, evBus *bus.EventBus) *Hub {
 		store:   store,
 		bus:     evBus,
 		clients: make(map[string]*ClientConn),
+		grace:   make(map[string]*pendingOffline),
 		pending: make(map[string][]Frame),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
+	}
+}
+
+// SetDisconnectGrace configures how long an unexpected WebSocket drop is held in an online
+// grace window before committing offline state and alerts, preventing packet-loss flapping.
+func (h *Hub) SetDisconnectGrace(d time.Duration) {
+	h.mu.Lock()
+	if d < 0 {
+		d = 0
+	}
+	h.disconnectGrace = d
+	h.mu.Unlock()
+}
+
+// TouchClientActivity refreshes a device's liveness timestamp when an authenticated HTTP poll
+// (e.g. client-bootstrap or offline-flush) arrives, extending any in-flight reconnect grace timer.
+func (h *Hub) TouchClientActivity(clientID string) {
+	if clientID == "" {
+		return
+	}
+	now := time.Now()
+	extended := false
+	h.mu.Lock()
+	if cc, ok := h.clients[clientID]; ok {
+		cc.LastSeen = now
+	} else if pend, ok := h.grace[clientID]; ok && h.disconnectGrace > 0 {
+		// Cap maximum HTTP-only extension at 3x disconnectGrace so a permanently broken WS still alerts eventually.
+		if now.Sub(pend.droppedAt) < 3*h.disconnectGrace {
+			pend.timer.Reset(h.disconnectGrace)
+			extended = true
+		}
+	}
+	h.mu.Unlock()
+	if extended {
+		_, _ = h.store.DB.Exec(`UPDATE devices SET last_seen_at=? WHERE client_id=?`, now.Format(time.RFC3339), clientID)
 	}
 }
 
@@ -167,6 +213,29 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		SendCh:   make(chan Frame, 128),
 		LastSeen: time.Now(),
 	}
+	ws.SetPongHandler(func(string) error {
+		now := time.Now()
+		_ = ws.SetReadDeadline(now.Add(90 * time.Second))
+		h.mu.Lock()
+		cc.LastSeen = now
+		h.mu.Unlock()
+		return nil
+	})
+	ws.SetPingHandler(func(appData string) error {
+		now := time.Now()
+		_ = ws.SetReadDeadline(now.Add(90 * time.Second))
+		h.mu.Lock()
+		cc.LastSeen = now
+		h.mu.Unlock()
+		err := ws.WriteControl(websocket.PongMessage, []byte(appData), now.Add(5*time.Second))
+		if errors.Is(err, websocket.ErrCloseSent) {
+			return nil
+		}
+		if ne, ok := err.(net.Error); ok && ne.Temporary() {
+			return nil
+		}
+		return err
+	})
 
 	h.register(cc)
 	log.Printf("[控制通道] 上线 %s（%s，room=%s seat=%s contest=%s v%s）来自 %s", hello.ClientID, hello.ClientType, hello.RoomID, hello.SeatID, hello.ContestID, hello.Version, peer)
@@ -231,6 +300,9 @@ func (h *Hub) authenticateAndBindDevice(r *http.Request, hello *HelloPayload) er
 	var liveFP string
 	if hasLive {
 		liveFP = live.Info.MachineFP
+	} else if pend, inGrace := h.grace[hello.ClientID]; inGrace {
+		hasLive = true
+		liveFP = pend.info.MachineFP
 	}
 	h.mu.RUnlock()
 
@@ -275,6 +347,11 @@ func (h *Hub) register(cc *ClientConn) {
 	if replacing {
 		_ = old.Conn.Close()
 	}
+	pend, recoveredFromBlip := h.grace[cc.Info.ClientID]
+	if recoveredFromBlip {
+		pend.timer.Stop()
+		delete(h.grace, cc.Info.ClientID)
+	}
 	h.clients[cc.Info.ClientID] = cc
 	offlineQueue := h.pending[cc.Info.ClientID]
 	delete(h.pending, cc.Info.ClientID)
@@ -282,7 +359,7 @@ func (h *Hub) register(cc *ClientConn) {
 	h.mu.Unlock()
 
 	h.upsertDeviceDB(info, "online")
-	if !replacing && onPresence != nil {
+	if !replacing && !recoveredFromBlip && onPresence != nil {
 		onPresence(info, true, observedAt)
 	}
 	h.bus.PublishSystem(bus.SystemEvent{
@@ -325,31 +402,74 @@ func (h *Hub) register(cc *ClientConn) {
 	}
 }
 
-func (h *Hub) unregister(cc *ClientConn) {
+func (h *Hub) unregister(cc *ClientConn, gracefulClose bool) {
 	observedAt := time.Now()
 	h.presenceMu.Lock()
 	defer h.presenceMu.Unlock()
 	removed := false
+	heldInGrace := false
 	h.mu.Lock()
 	if cur, ok := h.clients[cc.Info.ClientID]; ok && cur == cc {
 		delete(h.clients, cc.Info.ClientID)
 		close(cc.SendCh)
 		removed = true
+		if !gracefulClose && h.disconnectGrace > 0 {
+			if prev, exists := h.grace[cc.Info.ClientID]; exists {
+				prev.timer.Stop()
+			}
+			h.graceSeq++
+			seq := h.graceSeq
+			cid := cc.Info.ClientID
+			graceDur := h.disconnectGrace
+			entry := &pendingOffline{
+				info:      cc.Info,
+				droppedAt: observedAt,
+				seq:       seq,
+			}
+			entry.timer = time.AfterFunc(graceDur, func() {
+				h.commitGraceOffline(cid, seq)
+			})
+			h.grace[cid] = entry
+			heldInGrace = true
+		}
 	}
 	info, onPresence := cc.Info, h.onPresence
 	h.mu.Unlock()
-	if removed {
-		_, _ = h.store.DB.Exec(`UPDATE devices SET status='offline', last_seen_at=? WHERE client_id=?`,
-			observedAt.Format(time.RFC3339), info.ClientID)
-		if onPresence != nil {
-			onPresence(info, false, observedAt)
-		}
-		h.bus.PublishSystem(bus.SystemEvent{
-			ContestID: info.ContestID,
-			Topic:     "device",
-			Payload:   map[string]interface{}{"event": "offline", "client": info},
-		})
+	if removed && !heldInGrace {
+		h.commitOfflineEffects(info, onPresence, observedAt)
 	}
+}
+
+func (h *Hub) commitGraceOffline(clientID string, seq uint64) {
+	h.presenceMu.Lock()
+	defer h.presenceMu.Unlock()
+	h.mu.Lock()
+	pend, ok := h.grace[clientID]
+	if !ok || pend.seq != seq {
+		h.mu.Unlock()
+		return
+	}
+	delete(h.grace, clientID)
+	if _, backOnline := h.clients[clientID]; backOnline {
+		h.mu.Unlock()
+		return
+	}
+	info, droppedAt, onPresence := pend.info, pend.droppedAt, h.onPresence
+	h.mu.Unlock()
+	h.commitOfflineEffects(info, onPresence, droppedAt)
+}
+
+func (h *Hub) commitOfflineEffects(info HelloPayload, onPresence OnPresenceFunc, observedAt time.Time) {
+	_, _ = h.store.DB.Exec(`UPDATE devices SET status='offline', last_seen_at=? WHERE client_id=?`,
+		observedAt.Format(time.RFC3339), info.ClientID)
+	if onPresence != nil {
+		onPresence(info, false, observedAt)
+	}
+	h.bus.PublishSystem(bus.SystemEvent{
+		ContestID: info.ContestID,
+		Topic:     "device",
+		Payload:   map[string]interface{}{"event": "offline", "client": info},
+	})
 }
 
 func commandResult(payload json.RawMessage) (string, string) {
@@ -387,8 +507,9 @@ func commandResult(payload json.RawMessage) (string, string) {
 }
 
 func (h *Hub) readPump(cc *ClientConn) {
+	gracefulClose := false
 	defer func() {
-		h.unregister(cc)
+		h.unregister(cc, gracefulClose)
 		_ = cc.Conn.Close()
 	}()
 	for {
@@ -397,6 +518,7 @@ func (h *Hub) readPump(cc *ClientConn) {
 			if websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 				log.Printf("[控制通道] 断开 %s：%v（上次心跳 %s 前）", cc.Info.ClientID, err, time.Since(cc.LastSeen).Round(time.Second))
 			} else {
+				gracefulClose = true
 				log.Printf("[控制通道] 下线 %s", cc.Info.ClientID)
 			}
 			return
@@ -567,9 +689,62 @@ func (h *Hub) DispatchCommand(contestID string, scope Scope, action string, payl
 			default:
 			}
 		}
+		// Buffer broadcast/scoped commands for devices currently mid-reconnect inside packet-loss grace window
+		want, isPrint := printerActionType[action]
+		for cid, pend := range h.grace {
+			if _, live := h.clients[cid]; live {
+				continue
+			}
+			if !matchScope(pend.info, contestID, scope) {
+				continue
+			}
+			if isPrint {
+				if pend.info.ClientType != want {
+					continue
+				}
+			} else if scope.Type != "TYPE" && isPrinterType(pend.info.ClientType) {
+				continue
+			}
+			h.pending[cid] = append(h.pending[cid], frame)
+			delivered++
+		}
 	}
 	h.mu.Unlock()
 	return cmdID, delivered
+}
+
+// BroadcastAllClients sends a global system command (such as UPDATE_MAINTENANCE_PIN) to EVERY connected WebSocket client
+// across all client_types (exam, balloon_printer, code_printer, screen, etc.) and contests.
+func (h *Hub) BroadcastAllClients(action string, payload interface{}) int {
+	cmdID := newID("cmd")
+	rawPayload, _ := json.Marshal(payload)
+	scope := Scope{Type: "GLOBAL", Target: "*"}
+	frame := Frame{
+		Ver:     1,
+		MsgID:   cmdID,
+		Kind:    "CMD",
+		Action:  action,
+		Scope:   &scope,
+		Payload: rawPayload,
+		TS:      time.Now().UnixMilli(),
+	}
+	delivered := 0
+	h.mu.Lock()
+	for _, cc := range h.clients {
+		select {
+		case cc.SendCh <- frame:
+			delivered++
+		default:
+		}
+	}
+	for cid := range h.grace {
+		if _, live := h.clients[cid]; !live {
+			h.pending[cid] = append(h.pending[cid], frame)
+			delivered++
+		}
+	}
+	h.mu.Unlock()
+	return delivered
 }
 
 // printerActionType 打印类指令只发给对应类型的打印端；其他按范围广播的指令不发给打印端（打印端不处理，回执会虚增送达数）。
@@ -714,8 +889,12 @@ func (h *Hub) sendBatchFrames(cmdID, action string, payload json.RawMessage, tar
 			if h.deliverBatchFrame(cc, f) {
 				sent++
 			}
-		} else if queueOffline {
-			if h.setBatchReceipt(f, "WAITING_ONLINE", "设备离线，等待上线后执行") {
+		} else if _, inGrace := h.grace[target.ClientID]; inGrace || queueOffline {
+			note := "设备离线，等待上线后执行"
+			if inGrace {
+				note = "网络闪断重连中，重连后立即补发"
+			}
+			if h.setBatchReceipt(f, "WAITING_ONLINE", note) {
 				h.pending[target.ClientID] = append(h.pending[target.ClientID], f)
 				queued++
 			}
@@ -730,9 +909,14 @@ func (h *Hub) sendBatchFrames(cmdID, action string, payload json.RawMessage, tar
 func (h *Hub) OnlineSnapshot() []HelloPayload {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	out := make([]HelloPayload, 0, len(h.clients))
+	out := make([]HelloPayload, 0, len(h.clients)+len(h.grace))
 	for _, cc := range h.clients {
 		out = append(out, cc.Info)
+	}
+	for cid, pend := range h.grace {
+		if _, live := h.clients[cid]; !live {
+			out = append(out, pend.info)
+		}
 	}
 	return out
 }
@@ -743,6 +927,13 @@ func (h *Hub) OnlineCountByRoom(roomID string) (online int) {
 	for _, cc := range h.clients {
 		if roomID == "" || cc.Info.RoomID == roomID {
 			online++
+		}
+	}
+	for cid, pend := range h.grace {
+		if _, live := h.clients[cid]; !live {
+			if roomID == "" || pend.info.RoomID == roomID {
+				online++
+			}
 		}
 	}
 	return online

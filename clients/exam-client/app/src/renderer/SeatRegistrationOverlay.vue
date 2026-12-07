@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   createRegistrationNavState,
   getPageInfo,
@@ -39,9 +39,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'claim', seatId: string): void
-  (e: 'open-learn'): void
+  (e: 'open-settings'): void
 }>()
 
+const overlayRootRef = ref<HTMLElement | null>(null)
 const nav = ref<RegistrationNavState>(createRegistrationNavState(10))
 const repickMode = ref(false)
 const claiming = ref(false)
@@ -146,15 +147,27 @@ function onKeyDown(e: KeyboardEvent) {
   }
 }
 
+function focusRegistrationSurface() {
+  const activeTag = (document.activeElement as HTMLElement | null)?.tagName
+  if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return
+  overlayRootRef.value?.focus({ preventScroll: true })
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onKeyDown)
   window.addEventListener('resize', updateDynamicPageSize)
+  window.addEventListener('focus', focusRegistrationSurface)
+  ;(window as any).xcpcExamBridge?.onFocusRegistration?.(focusRegistrationSurface)
   updateDynamicPageSize()
+  nextTick(() => focusRegistrationSurface())
+  setTimeout(focusRegistrationSurface, 120)
+  setTimeout(focusRegistrationSurface, 380)
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('resize', updateDynamicPageSize)
+  window.removeEventListener('focus', focusRegistrationSurface)
   if (resizeObserver) {
     resizeObserver.disconnect()
     resizeObserver = null
@@ -163,7 +176,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div style="position:relative;height:100%;display:flex;flex-direction:column;background:radial-gradient(circle at top,#0f172a,#020617);color:#f8fafc;padding:20px 32px;box-sizing:border-box;font-family:'Microsoft YaHei','SimHei',sans-serif;">
+  <div ref="overlayRootRef" tabindex="-1" style="outline:none;position:relative;height:100%;display:flex;flex-direction:column;background:radial-gradient(circle at top,#0f172a,#020617);color:#f8fafc;padding:20px 32px;box-sizing:border-box;font-family:'Microsoft YaHei','SimHei',sans-serif;">
     <!-- Floating Top-Right QR Trigger Button -->
     <button
       v-if="showQr !== false"
@@ -186,8 +199,8 @@ onUnmounted(() => {
             已登记 {{ registrationSeats?.bound_count ?? boundList.length }} / {{ registrationSeats?.total ?? (unboundList.length + boundList.length) }}
           </div>
         </div>
-        <button @click="emit('open-learn')" style="background:#1e293b;color:#94a3b8;border:1px solid #334155;padding:6px 12px;border-radius:8px;font-size:12px;cursor:pointer;">
-          维护
+        <button @click="emit('open-settings')" style="background:#1e293b;color:#94a3b8;border:1px solid #334155;padding:6px 12px;border-radius:8px;font-size:12px;cursor:pointer;">
+          本机设置
         </button>
       </div>
     </header>

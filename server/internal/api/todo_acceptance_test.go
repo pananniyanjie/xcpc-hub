@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"xcpc-hub/server/internal/config"
 	"xcpc-hub/server/internal/storage"
@@ -29,6 +30,8 @@ func newTestAPIServer(t *testing.T) (*Server, *http.ServeMux) {
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
+	// Keep anti-flap grace short in acceptance tests so ws.Close() assertions finish quickly.
+	srv.CtrlHub.SetDisconnectGrace(120 * time.Millisecond)
 	mux := http.NewServeMux()
 	srv.RegisterAllRoutes(mux)
 	return srv, mux

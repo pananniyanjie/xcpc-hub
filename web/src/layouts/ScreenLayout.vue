@@ -3,15 +3,17 @@ import { screenHeaders, setScreenCred } from '@/app/api/screenAuth'
 import { computed, onBeforeUnmount, onMounted, provide, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { NModal, NInput, NSwitch, NRadioGroup, NRadioButton } from 'naive-ui'
-import { Monitor, Settings } from 'lucide-vue-next'
+import { Monitor, Settings, ShieldAlert } from 'lucide-vue-next'
 import '@/app/theme/screen-tokens.css'
 import { api } from '@/app/api/client'
 import { useContestStore } from '@/app/stores/contest'
 import { useRealtimeStore } from '@/app/stores/realtime'
+import { useSessionStore } from '@/app/stores/session'
 
 const route = useRoute()
 const contest = useContestStore()
 const realtime = useRealtimeStore()
+const session = useSessionStore()
 
 /**
  * 大屏适配：固定 1920×1080 设计画布 + 等比缩放。
@@ -26,12 +28,31 @@ const fitMode = ref<FitMode>(localStorage.getItem('xcpc_screen_fit') === 'cover'
 const scale = ref(1)
 const cursorHidden = ref(false)
 const particlesEnabled = ref(localStorage.getItem('xcpc_screen_particles') !== '0')
-const screenPin = ref(localStorage.getItem('xcpc_screen_pin') || '8888')
+// 默认全局维护口令 888888 的 SHA-256('xcpc-maint-v1:888888')，连上服务端后实时同步最新口令摘要
+const DEFAULT_MAINT_SHA256 = '39954c469b436350618625989b413572394346c4498a93f94a55f23210be40d9'
+const maintenancePinSha256 = ref(localStorage.getItem('xcpc_maint_pin_sha256') || DEFAULT_MAINT_SHA256)
 
-// Pairing state (Doc 08 §1.3 & Doc 15 §2.2)
-// 进入配对流程：地址带 ?pair=1，或本机此前登记过大屏（刷新 / 重启后不需要再带参数）。
-// 控制台的“预览”从未登记，不会产生多余的大屏记录。
-const requirePairing = computed(() => route.query.preview !== '1' && (route.query.pair === '1' || !!localStorage.getItem('xcpc_screen_id')))
+const isCommandRoute = computed(() => route.path.includes('/command'))
+const hasCommandStaffAuth = computed(() =>
+  session.isAuthenticated && session.hasPerm(['overview.view', 'proctor.wall', 'screen.control']),
+)
+const loginHref = computed(() => `/login?redirect=${encodeURIComponent(route.fullPath)}`)
+
+// Pairing state (Doc 08 §1.3 & Doc 15 §2.2 & Bug #4 指挥大屏强制门禁)
+// 1. 指挥大屏 (/screen/command)：若当前浏览器未登录具备权限的工作人员账号，则无论是否携带 ?preview=1 或缺少 ?pair=1，一律强制要求 6 位配对码门禁，绝不直接渲染内部页面外框。
+// 2. 赛场大屏 (/screen/venue)：地址带 ?pair=1，或本机此前登记过大屏时进入配对。
+const requirePairing = computed(() => {
+  if (isCommandRoute.value) {
+    if (hasCommandStaffAuth.value && route.query.pair !== '1' && !localStorage.getItem('xcpc_screen_id')) {
+      return false
+    }
+    if (hasCommandStaffAuth.value && route.query.preview === '1') {
+      return false
+    }
+    return true
+  }
+  return route.query.preview !== '1' && (route.query.pair === '1' || !!localStorage.getItem('xcpc_screen_id'))
+})
 const bootPhase = ref<'checking' | 'pairing' | 'ready'>('checking')
 const pairCode = ref('')
 const pairedScene = ref<string>((route.query.scene as string) || '')
@@ -55,9 +76,13 @@ const screenMessage = ref<{ id: string; title?: string; content: string } | null
 provide('screenEffects', screenEffects)
 provide('screenCeremonyRev', ceremonyRev)
 provide('screenMessage', screenMessage)
-// 大屏播控：屏组节目单当前项、插播、紧急广播、赞助商（未加入屏组时为空，沿用单屏场景）
+// 大屏播控：屏组节目单当前项、插播、紧急广播、赞助商、视觉样式、高光重播（未加入屏组时为空，沿用单屏场景）
 const screenControl = ref<any>(null)
+const screenThemeStyle = ref<'classic' | 'icpc_live'>('classic')
+const screenReplay = ref<{ replay_id: string; highlight: any; until?: number } | null>(null)
 provide('screenControl', screenControl)
+provide('screenThemeStyle', screenThemeStyle)
+provide('screenReplay', screenReplay)
 const shownMessageIds = new Set<string>()
 let msgTimer: ReturnType<typeof setTimeout> | null = null
 function showMessage(m: { id: string; title?: string; content: string } | null | undefined, persistent: boolean) {
@@ -103,6 +128,7 @@ function onKeydown(ev: KeyboardEvent) {
 }
 
 async function initScreenLifecycle() {
+  await session.ensureLoaded()
   await contest.refreshContests()
   await contest.syncServerClock()
   realtime.connect()
@@ -122,7 +148,7 @@ async function initScreenLifecycle() {
       '/api/v1/screens/register',
       {
         id: localStorage.getItem('xcpc_screen_id') || undefined,
-        screen_type: route.path.includes('command') ? 'command' : 'venue',
+        screen_type: isCommandRoute.value ? 'command' : 'venue',
         resolution: `${window.screen.width * (window.devicePixelRatio || 1)}×${window.screen.height * (window.devicePixelRatio || 1)}`,
       },
       { headers: screenHeaders() },
@@ -132,13 +158,23 @@ async function initScreenLifecycle() {
     if (reg.screen_token) setScreenCred(reg.screen_token)
     pairCode.value = reg.pair_code
     bootPhase.value = 'pairing'
-    // 配对后继续轮询：场景、特效、滚榜进度、插播都从这里获得，同时让控制台看到“在线”
+    // 配对后继续轮询：场景、特效、滚榜进度、插播、重播、全局维护口令摘要都从这里获得，同时让控制台看到“在线”
     const poll = async () => {
       try {
         const st = await api.get<any>(`/api/v1/screens/poll/${encodeURIComponent(reg.id)}`, { headers: screenHeaders() })
+        if (st.control?.maintenance_pin_sha256) {
+          maintenancePinSha256.value = st.control.maintenance_pin_sha256
+          localStorage.setItem('xcpc_maint_pin_sha256', st.control.maintenance_pin_sha256)
+        }
         if (st.paired) {
           if (st.contest_id && st.contest_id !== contest.currentContestId) contest.setCurrentContest(st.contest_id)
           screenControl.value = st.control || null
+          if (st.control?.group?.theme_style) {
+            screenThemeStyle.value = st.control.group.theme_style === 'icpc_live' ? 'icpc_live' : 'classic'
+          }
+          if (st.control?.replay?.replay_id) {
+            screenReplay.value = st.control.replay
+          }
           const groupScene = st.control?.showing?.scene
           if (groupScene) pairedScene.value = groupScene
           else if (st.current_scene) pairedScene.value = st.current_scene
@@ -170,16 +206,59 @@ async function initScreenLifecycle() {
     pollTimer = setInterval(poll, 2000)
     poll()
   } catch {
-    bootPhase.value = 'ready'
+    // 指挥大屏在未登录工作人员账号时绝不降级放行，必须停留在门禁页
+    bootPhase.value = isCommandRoute.value && !hasCommandStaffAuth.value ? 'pairing' : 'ready'
   }
 }
 
-function verifyPin() {
-  if (pinInput.value === screenPin.value) {
-    showPinPrompt.value = false
-    showSettings.value = true
-  } else {
-    pinError.value = '口令不正确，请重试'
+async function sha256Hex(raw: string): Promise<string> {
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('')
+  }
+  return ''
+}
+
+async function verifyPin() {
+  const input = pinInput.value.trim()
+  if (!input) {
+    pinError.value = '请输入全局维护口令'
+    return
+  }
+  try {
+    const res = await api.post<{ verified?: boolean; valid?: boolean; pin_sha256?: string }>(
+      '/api/v1/proctor/verify-super-pass',
+      {
+        password: input,
+        contest_id: contest.currentContestId || '',
+        screen_id: localStorage.getItem('xcpc_screen_id') || 'screen_local',
+      },
+      { headers: screenHeaders() },
+    )
+    if (res.pin_sha256) {
+      maintenancePinSha256.value = res.pin_sha256
+      localStorage.setItem('xcpc_maint_pin_sha256', res.pin_sha256)
+    }
+    if (res.verified || res.valid) {
+      showPinPrompt.value = false
+      showSettings.value = true
+      return
+    }
+    pinError.value = '维护口令不正确，请与控制台「系统状态」或「客户端分发」核对'
+    return
+  } catch (err: any) {
+    if (err?.status === 401) {
+      pinError.value = '维护口令不正确，请与控制台「系统状态」或「客户端分发」核对'
+      return
+    }
+    // 网络离线兜底：按缓存的 SHA-256 摘要校验
+    const digest = await sha256Hex(`xcpc-maint-v1:${input}`)
+    if (digest && digest === maintenancePinSha256.value) {
+      showPinPrompt.value = false
+      showSettings.value = true
+      return
+    }
+    pinError.value = '离线口令校验未通过，请重试'
   }
 }
 
@@ -187,9 +266,6 @@ function saveSettings() {
   localStorage.setItem('xcpc_screen_particles', particlesEnabled.value ? '1' : '0')
   localStorage.setItem('xcpc_screen_fit', fitMode.value)
   updateScale()
-  if (screenPin.value.trim()) {
-    localStorage.setItem('xcpc_screen_pin', screenPin.value.trim())
-  }
   showSettings.value = false
 }
 
@@ -222,10 +298,15 @@ onMounted(() => {
     const target = payload?.screen_id
     const mine = localStorage.getItem('xcpc_screen_id') || ''
     if (target && target !== 'all' && target !== mine) return
+    const myGroupId = screenControl.value?.group?.id || ''
+    if (payload?.group_id && myGroupId && payload.group_id !== myGroupId) return
+    if (Array.isArray(payload?.group_ids) && payload.group_ids.length && myGroupId && !payload.group_ids.includes(myGroupId)) return
     if (payload?.scene) pairedScene.value = payload.scene
     if (payload?.contest_id) contest.setCurrentContest(payload.contest_id)
     if (payload?.ceremony_rev) ceremonyRev.value = payload.ceremony_rev
     if (payload?.effects && Object.keys(payload.effects).length) screenEffects.value = payload.effects
+    if (payload?.theme_style) screenThemeStyle.value = payload.theme_style === 'icpc_live' ? 'icpc_live' : 'classic'
+    if (payload?.replay?.replay_id) screenReplay.value = payload.replay
   })
 })
 
@@ -252,13 +333,27 @@ onBeforeUnmount(() => {
         <span>重连中</span>
       </div>
 
-      <div v-if="bootPhase === 'pairing'" class="pairing-stage">
+      <div v-if="bootPhase === 'checking'" class="pairing-stage">
         <div class="pair-card">
           <img src="/brand/xcpc-logo.png" alt="XCPC Hub" class="pair-logo" />
-          <h1>大屏配对</h1>
-          <p>请在控制台「滚榜与颁奖」中输入下方 6 位配对码。</p>
+          <p class="m-0!">正在验证大屏授权状态…</p>
+        </div>
+      </div>
+
+      <div v-else-if="bootPhase === 'pairing'" class="pairing-stage">
+        <div class="pair-card">
+          <img src="/brand/xcpc-logo.png" alt="XCPC Hub" class="pair-logo" />
+          <h1>{{ isCommandRoute ? '指挥大屏安全门禁' : '大屏配对' }}</h1>
+          <p v-if="isCommandRoute">
+            指挥大屏包含敏感监考、设备与机位态势，已开启加密门禁保护。<br />
+            请在控制台「大屏播控」中输入下方 6 位配对码授权投屏，或登录工作人员账号。
+          </p>
+          <p v-else>请在控制台「大屏播控」或「滚榜与颁奖」中输入下方 6 位配对码。</p>
           <div class="code-boxes">
             <span v-for="(ch, i) in (pairCode || '------').split('')" :key="i" class="digit">{{ ch }}</span>
+          </div>
+          <div v-if="isCommandRoute" class="mb-6">
+            <a :href="loginHref" class="pair-login-btn"><ShieldAlert :size="16" />工作人员账号登录</a>
           </div>
           <div class="pair-foot">
             <Monitor :size="15" />
@@ -307,8 +402,8 @@ onBeforeUnmount(() => {
           <NInput class="w-[200px]!" v-model:value="pairedName" />
         </div>
         <div class="setting-row">
-          <span>管理口令</span>
-          <NInput class="w-[200px]!" v-model:value="screenPin" type="password" />
+          <span>全局维护口令</span>
+          <span class="text-xs text-ink-3">由控制台「系统设置」统一管控并自动同步</span>
         </div>
         <div class="pin-actions">
           <button type="button" class="xh-btn xh-btn-danger" @click="unpairScreen">解除配对</button>
@@ -422,6 +517,24 @@ onBeforeUnmount(() => {
   gap: 8px;
   font-size: 15px;
   color: #64748b;
+}
+.pair-login-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 24px;
+  border-radius: 10px;
+  background: rgba(37, 99, 235, 0.22);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  color: #dbeafe;
+  font-size: 16px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background 0.15s;
+}
+.pair-login-btn:hover {
+  background: rgba(37, 99, 235, 0.38);
 }
 .pin-card {
   width: 420px;

@@ -20,8 +20,8 @@ import Segmented from '@/components/ui/Segmented.vue'
 type SeatStatus = 'normal' | 'spare' | 'broken' | 'disabled'
 interface Seat { id: string; code: string; x: number; y: number; status: SeatStatus; ip: string }
 interface El { id: string; type: 'podium' | 'door' | 'aisle' | 'pillar' | 'text' | 'image'; x: number; y: number; w: number; h: number; label: string; src?: string; size?: number; color?: string }
-interface Layout { name: string; floor: number; seats: Seat[]; els: El[] }
-interface RoomRow { id: string; name: string; floor_z: number; seat_count?: number; online_count?: number; assigned_count?: number; spare_count?: number; disabled_count?: number; broken_count?: number }
+interface Layout { name: string; floor: number; enabled: boolean; seats: Seat[]; els: El[] }
+interface RoomRow { id: string; name: string; floor_z: number; enabled?: boolean; seat_count?: number; online_count?: number; assigned_count?: number; spare_count?: number; disabled_count?: number; broken_count?: number }
 interface SeatInfo { seat_id: string; team_id: string; team_name: string; organization: string; device_status: string }
 
 const SW = 96
@@ -118,6 +118,7 @@ async function loadRoom() {
     const layout: Layout = {
       name: room?.name || rid,
       floor: room?.floor_z || 1,
+      enabled: v.enabled !== false && room?.enabled !== false,
       seats: (v.seats || []).map((s: any) => ({ id: s.id, code: s.seat_code, x: Number(s.pos_x) || 0, y: Number(s.pos_y) || 0, status: s.status || 'normal', ip: s.bound_ip || '' })),
       els,
     }
@@ -155,7 +156,7 @@ const changes = computed(() => {
   const added = c.seats.filter((s) => !bm.has(s.id)).length
   const removed = b.seats.filter((s) => !cm.has(s.id)).length
   const elChanged = JSON.stringify(c.els) !== JSON.stringify(b.els) ? 1 : 0
-  const roomChanged = c.name !== b.name || c.floor !== b.floor ? 1 : 0
+  const roomChanged = c.name !== b.name || c.floor !== b.floor || c.enabled !== b.enabled ? 1 : 0
   const parts = [
     moved && `移动 ${moved} 个机位`, recoded && `修改 ${recoded} 个机位号`, status && `${status} 个机位状态`, ip && `${ip} 个绑定 IP`,
     added && `新增 ${added} 个机位`, removed && `删除 ${removed} 个机位`, elChanged && '场景元素', roomChanged && '机房信息',
@@ -212,6 +213,7 @@ async function save() {
     await api.put(`/api/v1/rooms/${encodeURIComponent(activeId.value)}/vector${scopeQ()}`, {
       name: c.name.trim() !== base.value?.name ? c.name.trim() : undefined,
       floor_z: c.floor !== base.value?.floor ? c.floor : undefined,
+      enabled: c.enabled !== base.value?.enabled ? c.enabled : undefined,
       width_px: Math.ceil(maxX),
       height_px: Math.ceil(maxY),
       rows_hint: gridOf(c.seats, 'row').length || meta.rows,
@@ -578,8 +580,8 @@ const preview = computed(() => {
 })
 const fmtCode = (n: number) => `${nr.prefix}${String(n).padStart(nr.pad, '0')}`
 async function createRoom() {
-  if (!nr.name.trim() || !nr.prefix.trim()) {
-    toast.warn('请填写机房名称和机位号前缀')
+  if (!nr.name.trim()) {
+    toast.warn('请填写机房名称')
     return
   }
   if (nr.ipPrefix && !/^(\d{1,3}\.){3}$/.test(nr.ipPrefix.trim())) {
@@ -642,15 +644,105 @@ function exportSvg() {
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
-/* ---------- 布局文件导出 / 导入 ---------- */
+async function toggleRoomEnabled(nextEnabled: boolean) {
+  if (!activeId.value || !canEdit.value) return
+  try {
+    await api.put(`/api/v1/rooms/${encodeURIComponent(activeId.value)}/enabled${scopeQ()}`, { enabled: nextEnabled })
+    if (cur.value) cur.value.enabled = nextEnabled
+    if (base.value) base.value.enabled = nextEnabled
+    toast.ok(nextEnabled ? '已启用该机房' : '已停用该机房（不参与排座、登记、寻座与大屏展示）')
+    await loadRooms()
+    await contest.refreshRooms()
+  } catch (e: any) {
+    toast.error(e?.message || '修改机房启用状态失败')
+  }
+}
+
+/* ---------- 布局文件 & 机位-IP绑定 导出 / 导入 ---------- */
 // 文件格式：{ format: 'xcpc-room-layout', version: 1, room, seats, elements }，图片以 data URL 内嵌，文件可单独拷贝到其他服务器使用。
 const LAYOUT_FORMAT = 'xcpc-room-layout'
 const exportMenu = [
   { key: 'layout', label: '布局文件（可导入其他机房 / 服务器）' },
+  { key: 'bindings_csv', label: '机位-IP 绑定关系（CSV）' },
+  { key: 'bindings_json', label: '机位-IP 绑定关系（JSON）' },
   { key: 'svg', label: '平面图（SVG 图片）' },
 ]
+async function exportBindings(fmt: 'csv' | 'json') {
+  if (!activeId.value) return
+  try {
+    const cname = cur.value?.name || activeId.value
+    if (fmt === 'csv') {
+      const q = contest.currentContestId ? `&contest_id=${encodeURIComponent(contest.currentContestId)}` : ''
+      const blob = await api.download(`/api/v1/rooms/${encodeURIComponent(activeId.value)}/bindings?format=csv${q}`)
+      saveBlob(blob, `${cname}-机位IP绑定.csv`)
+      toast.ok('已导出机位-IP 绑定表（CSV）')
+    } else {
+      const data = await api.get<any>(`/api/v1/rooms/${encodeURIComponent(activeId.value)}/bindings${scopeQ()}`)
+      saveBlob(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `${cname}-机位IP绑定.json`)
+      toast.ok('已导出机位-IP 绑定表（JSON）')
+    }
+  } catch (e: any) {
+    toast.error(e?.message || '导出绑定关系失败')
+  }
+}
+const bindingInput = ref<HTMLInputElement | null>(null)
+function pickBindingFile() {
+  if (!activeId.value) return
+  bindingInput.value?.click()
+}
+async function onPickBindings(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const f = input.files?.[0]
+  input.value = ''
+  if (!f || !activeId.value) return
+  try {
+    const text = (await f.text()).replace(/^\uFEFF/, '').trim()
+    let items: Array<{ seat_code: string; bound_ip: string; bound_mac?: string; device_id?: string }> = []
+    if (f.name.toLowerCase().endsWith('.json') || text.startsWith('{') || text.startsWith('[')) {
+      const parsed = JSON.parse(text)
+      const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : []
+      items = arr.map((x: any) => ({
+        seat_code: String(x.seat_code || x.code || '').trim(),
+        bound_ip: String(x.bound_ip || x.ip || '').trim(),
+        bound_mac: String(x.bound_mac || x.mac || '').trim(),
+        device_id: String(x.device_id || '').trim(),
+      }))
+    } else {
+      const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+      if (!lines.length) throw new Error('文件内容为空')
+      const splitCsv = (line: string) => line.split(',').map((cell) => cell.trim().replace(/^"(.*)"$/, '$1'))
+      const first = splitCsv(lines[0]).map((h) => h.toLowerCase())
+      const hasHeader = first.some((h) => ['seat_code', '机位', '机位号', 'bound_ip', 'ip'].includes(h))
+      const idxCode = hasHeader ? first.findIndex((h) => ['seat_code', 'code', '机位', '机位号'].includes(h)) : 0
+      const idxIP = hasHeader ? first.findIndex((h) => ['bound_ip', 'ip', '绑定ip'].includes(h)) : 1
+      const idxMAC = hasHeader ? first.findIndex((h) => ['bound_mac', 'mac'].includes(h)) : -1
+      const idxDev = hasHeader ? first.findIndex((h) => ['device_id', 'client_id', '设备编号'].includes(h)) : -1
+      for (const rowLine of lines.slice(hasHeader ? 1 : 0)) {
+        const cols = splitCsv(rowLine)
+        const seat_code = cols[idxCode >= 0 ? idxCode : 0] || ''
+        const bound_ip = cols[idxIP >= 0 ? idxIP : 1] || ''
+        if (!seat_code) continue
+        items.push({
+          seat_code,
+          bound_ip,
+          bound_mac: idxMAC >= 0 ? cols[idxMAC] || '' : '',
+          device_id: idxDev >= 0 ? cols[idxDev] || '' : '',
+        })
+      }
+    }
+    if (!items.length) throw new Error('未识别到有效的机位绑定记录')
+    const res = await api.post<any>(`/api/v1/rooms/${encodeURIComponent(activeId.value)}/bindings${scopeQ()}`, { items })
+    toast.ok(`已导入更新 ${res.updated ?? 0} 个机位绑定${res.skipped ? `（跳过 ${res.skipped} 个）` : ''}`)
+    await loadRooms()
+    await loadRoom()
+  } catch (e: any) {
+    toast.error(e?.message || '导入绑定关系失败')
+  }
+}
 function onExportSelect(k: string) {
   if (k === 'svg') exportSvg()
+  else if (k === 'bindings_csv') exportBindings('csv')
+  else if (k === 'bindings_json') exportBindings('json')
   else exportLayout()
 }
 interface LayoutFile {
@@ -834,6 +926,8 @@ watch(sel, () => (editKey = ''))
     <PageHeader title="机房与机位" crumb="赛前准备">
       <template #actions>
         <input ref="layoutInput" type="file" accept=".json,application/json" class="hidden" @change="onPickLayout" />
+        <input ref="bindingInput" type="file" accept=".csv,.json,text/csv,application/json" class="hidden" @change="onPickBindings" />
+        <button v-if="canEdit" type="button" class="btn" :disabled="!cur" title="导入机位号与 IP / 设备绑定关系（CSV 或 JSON）" @click="pickBindingFile"><Upload :size="16" />导入 IP 绑定</button>
         <button v-if="canEdit" type="button" class="btn" :disabled="!cur" title="从布局文件导入机位和场景元素到当前机房" @click="pickLayoutFile"><Upload :size="16" />导入布局</button>
         <NDropdown trigger="click" :options="exportMenu" @select="onExportSelect">
           <button type="button" class="btn" :disabled="!cur || exporting"><Download :size="16" />{{ exporting ? '导出中…' : '导出' }}<ChevronDown :size="14" /></button>
@@ -847,7 +941,7 @@ watch(sel, () => (editKey = ''))
         <div class="head">机房 <button v-if="canEdit" type="button" class="btn btn-sm" @click="openNew"><Plus :size="14" />新建</button></div>
         <div v-if="!rooms.length" class="px-4 py-6 text-center text-[13px] text-ink-3">还没有机房{{ canEdit ? '，点击“新建”开始' : '' }}</div>
         <button v-for="r in rooms" :key="r.id" type="button" class="room-item" :class="{ active: r.id === activeId }" @click="pickRoom(r.id)">
-          <div class="n">{{ r.name }}<span v-if="r.id === activeId && dirty" class="dirty" /></div>
+          <div class="n">{{ r.name }}<span v-if="r.enabled === false" class="tag tag-idle text-[11px] px-1.5 py-0">已停用</span><span v-if="r.id === activeId && dirty" class="dirty" /></div>
           <div class="m">
             <span>{{ r.seat_count ?? 0 }} 个机位</span><span>在线 {{ r.online_count ?? 0 }}</span>
             <span v-if="contest.currentContestId && !(r.assigned_count ?? 0)" class="text-warn">未排座</span>
@@ -935,6 +1029,11 @@ watch(sel, () => (editKey = ''))
           <div class="pb">
             <div class="field"><label>名称</label><input :value="cur.name" class="input" :disabled="!canEdit" @focus="beforeEdit('room-name')" @input="cur.name = ($event.target as HTMLInputElement).value" /></div>
             <div class="field"><label>楼层</label><NInputNumber :value="cur.floor" :min="1" :max="99" :disabled="!canEdit" @update:value="(v) => { beforeEdit('room-floor'); cur!.floor = v || 1 }"><template #suffix>层</template></NInputNumber></div>
+            <div class="field">
+              <label>机房状态</label>
+              <Segmented :model-value="cur.enabled ? 'on' : 'off'" :options="[{ value: 'on', label: '启用' }, { value: 'off', label: '停用' }]" aria-label="机房启用状态" @update:model-value="(v: string) => canEdit && toggleRoomEnabled(v === 'on')" />
+              <span class="hint">停用后不参与排座、机位登记、公众寻座与赛场大屏展示</span>
+            </div>
             <dl class="desc-list">
               <dt>机位</dt><dd>{{ statCounts.total }} 个<template v-if="statCounts.spare || statCounts.disabled || statCounts.broken">（{{ [statCounts.spare && `备用 ${statCounts.spare}`, statCounts.broken && `故障 ${statCounts.broken}`, statCounts.disabled && `停用 ${statCounts.disabled}`].filter(Boolean).join('，') }}）</template></dd>
               <dt>在线</dt><dd>{{ room?.online_count ?? 0 }} 台考试端</dd>
@@ -1048,7 +1147,7 @@ watch(sel, () => (editKey = ''))
                 <label class="mt-2 inline-flex items-center gap-2 text-[13px]"><input v-model="nr.snake" type="checkbox" />蛇形编号<span class="text-ink-3">（奇数行反向，便于巡视）</span></label>
               </div>
               <div class="form-grid">
-                <div class="field"><label>机位号前缀 <span class="req">*</span></label><input v-model="nr.prefix" class="input mono" placeholder="例如：306-" /></div>
+                <div class="field"><label>机位号前缀（选填）</label><input v-model="nr.prefix" class="input mono" placeholder="留空则无前缀（如 001），或填 306-" /></div>
                 <div class="field"><label>起始编号</label><div class="flex items-center gap-2"><NInputNumber class="w-[110px]!" v-model:value="nr.start" :min="0" /><Segmented :model-value="String(nr.pad)" :options="[{ value: '2', label: '补零 2 位' }, { value: '3', label: '3 位' }]" aria-label="补零" @update:model-value="(v: string) => (nr.pad = Number(v))" /></div></div>
               </div>
               <div class="field">

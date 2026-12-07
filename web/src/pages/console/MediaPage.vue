@@ -2,12 +2,13 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { NCheckbox, NCheckboxGroup, NInput, NModal, NPopover, NSelect, NSwitch } from 'naive-ui'
-import { Camera, ChevronDown, Copy, ExternalLink, Globe, Image as ImageIcon, Info, Lock, Plus, Search, Send, Trash2, Tv, Upload, X } from 'lucide-vue-next'
+import { Camera, ChevronDown, Copy, ExternalLink, Globe, Image as ImageIcon, Info, Lock, Plus, Radio, Search, Send, Trash2, Tv, Upload, X } from 'lucide-vue-next'
 import { api, apiRequest } from '@/app/api/client'
 import { useContestStore } from '@/app/stores/contest'
 import { useTerms } from '@/app/i18n/useTerms'
 import { useSessionStore } from '@/app/stores/session'
 import { useToast } from '@/app/ui/toast'
+import { normalizeCapturedPhoto } from '@/app/ui/photoCapture'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import Segmented from '@/components/ui/Segmented.vue'
 import BulkBar from '@/components/BulkBar.vue'
@@ -18,13 +19,22 @@ import ArchiveView from '@/components/ArchiveView.vue'
  * 主图三种比例裁剪保存在照片 crops 字段（比例为图片宽高的 0–1 小数）；设为主图后同步为 CLICS 队伍照片。
  * “通知摄影 / 退回重拍”写入拍摄请求，手机端拍摄清单置顶显示原因；上传该队照片后请求自动完成。
  */
-type Tab = 'award' | 'all' | 'album' | 'arch'
+type Tab = 'award' | 'teams' | 'all' | 'live' | 'album' | 'arch'
 type Ratio = '16:9' | '4:3' | '1:1'
 interface Crop { x: number; y: number; w: number; h: number }
 interface Photo {
   id: string; team_id: string; team_name: string; org_name: string; seat_code: string; photo_url: string; tag: string
   is_primary: boolean; photographer: string; status: string; reject_reason: string; crops: Partial<Record<Ratio, Crop>>
-  is_public: boolean; album_id: string; created_at: string
+  is_public: boolean; is_live?: boolean; live_published_at?: string; album_id: string; created_at: string
+}
+interface TeamCoverageItem {
+  team_id: string; icpc_id: string; name: string; org: string; members: string[]
+  room_id: string; room_name: string; seat_code: string; rank: number; solved: number
+  photo_count: number; approved_count: number; pending_count: number; live_count: number
+  primary_url: string; thumb_url: string; has_photo: boolean; requested: boolean; request_reason?: string
+}
+interface PhotoLiveConfig {
+  enabled: boolean; title: string; subtitle: string; auto_publish_approved: boolean; allow_download: boolean; show_team_info: boolean
 }
 interface AwardTeam { team_id: string; name: string; org: string; rank: number; seat_code: string; primary_id: string; primary_url: string; crops: Partial<Record<Ratio, Crop>>; candidates: number; pending: number; requested: boolean; status: 'ok' | 'pending' | 'missing' }
 interface AwardPool { id: string; name: string; groups: { tier: string; title: string; teams: AwardTeam[] }[] }
@@ -47,18 +57,22 @@ const TAG_OPTS = Object.entries(TAGS).map(([value, label]) => ({ value, label })
 const STATUS: Record<string, [string, string]> = { pending: ['待审核', 'tag-warn'], approved: ['已采用', 'tag-ok'], rejected: ['已退回', 'tag-danger'] }
 const TIER_COLOR: Record<string, string> = { t1: '#f5b400', t2: '#a0a8b5', t3: '#c77c3a', hm: '#3370ff' }
 
-const tab = ref<Tab>((['award', 'all', 'album', 'arch'] as Tab[]).includes(route.query.tab as Tab) ? (route.query.tab as Tab) : 'award')
+const VALID_TABS: Tab[] = ['award', 'teams', 'all', 'live', 'album', 'arch']
+const tab = ref<Tab>(VALID_TABS.includes(route.query.tab as Tab) ? (route.query.tab as Tab) : 'award')
 watch(tab, (t) => router.replace({ query: { ...route.query, tab: t === 'award' ? undefined : t } }))
 watch(() => route.query.tab, (t) => {
   const v = (t as Tab) || 'award'
-  if (v !== tab.value && (['award', 'all', 'album', 'arch'] as Tab[]).includes(v)) tab.value = v
+  if (v !== tab.value && VALID_TABS.includes(v)) tab.value = v
 })
 
 const photos = ref<Photo[]>([])
 const albums = ref<Album[]>([])
 const teams = ref<{ id: string; name: string; organization_name: string; seat_code: string; members: string[] }[]>([])
 const awardData = ref<{ published: boolean; pools: AwardPool[]; totals: { need: number; done: number; missing: number; pending: number } }>({ published: false, pools: [], totals: { need: 0, done: 0, missing: 0, pending: 0 } })
-const counts = ref({ photos: 0, pending: 0, albums: 0, takedowns: 0 })
+const counts = ref({ photos: 0, pending: 0, live: 0, albums: 0, takedowns: 0, total_teams: 0, shot_teams: 0, unshot_teams: 0 })
+const teamCov = ref<{ teams: TeamCoverageItem[]; rooms: { id: string; name: string }[]; totals: { total: number; shot: number; unshot: number } }>({ teams: [], rooms: [], totals: { total: 0, shot: 0, unshot: 0 } })
+const liveCfg = reactive<PhotoLiveConfig>({ enabled: false, title: '', subtitle: '', auto_publish_approved: true, allow_download: true, show_team_info: true })
+const liveSaving = ref(false)
 
 async function loadPhotos() {
   const [p, a, c] = await Promise.all([
@@ -68,7 +82,22 @@ async function loadPhotos() {
   ])
   photos.value = (p || []).map((x) => ({ ...x, crops: x.crops || {} }))
   albums.value = a || []
-  counts.value = c
+  counts.value = { ...counts.value, ...c }
+}
+async function loadTeamCoverage() {
+  try {
+    teamCov.value = await api.get<any>(base('/media/team-coverage'))
+  } catch {
+    teamCov.value = { teams: [], rooms: [], totals: { total: 0, shot: 0, unshot: 0 } }
+  }
+}
+async function loadPhotoLive() {
+  try {
+    const r = await api.get<{ config: PhotoLiveConfig; live: number }>(base('/media/photo-live'))
+    if (r?.config) Object.assign(liveCfg, r.config)
+  } catch {
+    // 保留默认配置
+  }
 }
 async function loadAward() {
   awardData.value = await api.get<any>(base('/media/award-photos'))
@@ -77,7 +106,7 @@ async function loadAward() {
 async function load() {
   if (!cid.value) return
   try {
-    await Promise.all([loadPhotos(), loadAward(), api.get<any[]>(base('/teams')).then((t) => (teams.value = t || [])).catch(() => {})])
+    await Promise.all([loadPhotos(), loadAward(), loadTeamCoverage(), loadPhotoLive(), api.get<any[]>(base('/teams')).then((t) => (teams.value = t || [])).catch(() => {})])
     if (canArchive.value) await loadArchive()
   } catch (e: any) {
     toast.error(e?.message || '读取影像数据失败')
@@ -85,7 +114,7 @@ async function load() {
 }
 watch(cid, load, { immediate: true })
 async function refresh() {
-  await Promise.all([loadPhotos(), loadAward()]).catch((e) => toast.error(e?.message || '刷新失败'))
+  await Promise.all([loadPhotos(), loadAward(), loadTeamCoverage(), loadPhotoLive()]).catch((e) => toast.error(e?.message || '刷新失败'))
 }
 const teamOpts = computed(() => teams.value.map((t) => ({ value: t.id, label: `${t.name}${t.organization_name ? ' · ' + t.organization_name : ''}${t.seat_code ? ' · ' + t.seat_code : ''}` })))
 
@@ -255,20 +284,116 @@ async function doReject() {
 const up = reactive({ open: false, files: [] as File[], tag: 'desk', teamId: null as string | null, busy: false, result: null as null | { uploaded: number; matched: number; results: any[] } })
 const fileInput = ref<HTMLInputElement>()
 const dragOver = ref(false)
-const ACCEPT = ['image/jpeg', 'image/png', 'image/webp']
-function addFiles(list: FileList | File[] | null | undefined) {
+const ACCEPT = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']
+async function addFiles(list: FileList | File[] | null | undefined) {
   if (!list) return
   const arr = Array.from(list)
-  const bad = arr.filter((f) => !ACCEPT.includes(f.type) && !/\.(jpe?g|png|webp)$/i.test(f.name))
-  if (bad.length) toast.warn(`${bad.length} 个文件格式不支持（仅 JPG、PNG、WEBP；HEIC 请先在手机或电脑上导出为 JPG）`)
-  const big = arr.filter((f) => f.size > 30 * 1024 * 1024)
-  if (big.length) toast.warn(`${big.length} 张照片超过 30 MB，已跳过`)
-  up.files.push(...arr.filter((f) => !bad.includes(f) && !big.includes(f)))
+  const normalized: File[] = []
+  for (const raw of arr) {
+    if (raw.size > 40 * 1024 * 1024) {
+      toast.warn(`${raw.name} 超过 40 MB，已跳过`)
+      continue
+    }
+    const f = await normalizeCapturedPhoto(raw)
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(f.type) && !/\.(jpe?g|png|webp)$/i.test(f.name)) {
+      toast.warn(`${raw.name} 格式不支持`)
+      continue
+    }
+    normalized.push(f)
+  }
+  up.files.push(...normalized)
   up.result = null
 }
-function openUpload(files?: FileList | File[] | null) {
-  Object.assign(up, { open: true, files: [], tag: 'desk', teamId: null, result: null })
+function openUpload(files?: FileList | File[] | null, presetTeamId?: string | null) {
+  Object.assign(up, { open: true, files: [], tag: 'desk', teamId: presetTeamId || null, result: null })
   addFiles(files)
+}
+
+/* ---------- 按队伍/选手拍摄进度与原生相机直拍 ---------- */
+const tcKw = ref('')
+const tcRoom = ref('all')
+const tcState = ref<'all' | 'unshot' | 'shot'>('all')
+const directCamInput = ref<HTMLInputElement | null>(null)
+const directCamTarget = ref<TeamCoverageItem | null>(null)
+const directCamUploading = ref(false)
+const tcRoomOpts = computed(() => [{ value: 'all', label: '全部机房' }, ...teamCov.value.rooms.map((r) => ({ value: r.id, label: r.name }))])
+const shownCoverage = computed(() => {
+  const k = tcKw.value.trim().toLowerCase()
+  return teamCov.value.teams.filter((t) => {
+    if (tcRoom.value !== 'all' && t.room_id !== tcRoom.value) return false
+    if (tcState.value === 'unshot' && t.has_photo) return false
+    if (tcState.value === 'shot' && !t.has_photo) return false
+    if (k && ![t.name, t.org, t.seat_code, t.room_name, t.icpc_id, ...t.members].some((s) => (s || '').toLowerCase().includes(k))) return false
+    return true
+  })
+})
+const tcPct = computed(() => (teamCov.value.totals.total ? (teamCov.value.totals.shot / teamCov.value.totals.total) * 100 : 0))
+function triggerTeamCamera(item: TeamCoverageItem) {
+  directCamTarget.value = item
+  if (directCamInput.value) {
+    directCamInput.value.value = ''
+    directCamInput.value.click()
+  }
+}
+async function onDirectCameraPicked(ev: Event) {
+  const raw = (ev.target as HTMLInputElement).files?.[0]
+  const t = directCamTarget.value
+  if (!raw || !t || !cid.value) return
+  directCamUploading.value = true
+  try {
+    const file = await normalizeCapturedPhoto(raw)
+    const fd = new FormData()
+    if (t.seat_code) fd.append('seat_code', t.seat_code)
+    fd.append('team_id', t.team_id)
+    fd.append('photo', file, file.name || 'shot.jpg')
+    await apiRequest(base('/photos'), { method: 'POST', body: fd })
+    toast.ok(`已拍摄并上传：${t.name}`)
+    await refresh()
+  } catch (e: any) {
+    toast.error(e?.message || '拍摄上传失败')
+  } finally {
+    directCamUploading.value = false
+    directCamTarget.value = null
+  }
+}
+
+/* ---------- 照片直播 ---------- */
+const photoLiveUrl = computed(() => `${location.origin}/photo-live?contest_id=${encodeURIComponent(cid.value)}`)
+const livePhotos = computed(() => photos.value.filter((p) => p.is_live && p.status !== 'rejected' && p.is_public))
+async function savePhotoLiveConfig(msg = '照片直播设置已保存') {
+  if (!cid.value) return
+  liveSaving.value = true
+  try {
+    await api.put(base('/media/photo-live'), liveCfg)
+    toast.ok(msg)
+    await refresh()
+  } catch (e: any) {
+    toast.error(e?.message || '保存失败')
+  } finally {
+    liveSaving.value = false
+  }
+}
+async function batchPublishLive(photoIds: string[], isLive: boolean, publishAllApproved = false) {
+  try {
+    const r = await api.post<{ updated: number; live: number }>(base('/media/photos/live'), {
+      photo_ids: photoIds,
+      is_live: isLive,
+      publish_all_approved: publishAllApproved,
+    })
+    toast.ok(publishAllApproved ? `已将全部已采用照片发布到直播（当前直播 ${r.live} 张）` : isLive ? `已发布 ${r.updated} 张到照片直播` : `已从照片直播撤下 ${r.updated} 张`)
+    picked.value = []
+    await refresh()
+  } catch (e: any) {
+    toast.error(e?.message || '操作失败')
+  }
+}
+async function copyLiveUrl() {
+  try {
+    await navigator.clipboard.writeText(photoLiveUrl.value)
+    toast.ok('已复制照片直播地址')
+  } catch {
+    toast.warn(photoLiveUrl.value)
+  }
 }
 function onDrop(ev: DragEvent, openModal: boolean) {
   dragOver.value = false
@@ -542,10 +667,13 @@ onBeforeRouteLeave((to) => {
     <div v-else class="card">
       <div class="tabs" role="tablist">
         <button type="button" role="tab" class="tab" :class="{ active: tab === 'award' }" :aria-selected="tab === 'award'" @click="tab = 'award'">获奖照片<span class="count">{{ awardData.totals.need }}</span></button>
+        <button type="button" role="tab" class="tab" :class="{ active: tab === 'teams' }" :aria-selected="tab === 'teams'" @click="tab = 'teams'">按{{ terms.entry }}拍摄<span class="count">{{ teamCov.totals.shot }}/{{ teamCov.totals.total }}</span></button>
         <button type="button" role="tab" class="tab" :class="{ active: tab === 'all' }" :aria-selected="tab === 'all'" @click="tab = 'all'">全部照片<span class="count">{{ counts.photos }}</span></button>
+        <button type="button" role="tab" class="tab" :class="{ active: tab === 'live' }" :aria-selected="tab === 'live'" @click="tab = 'live'">照片直播<span class="count">{{ counts.live || 0 }}</span></button>
         <button type="button" role="tab" class="tab" :class="{ active: tab === 'album' }" :aria-selected="tab === 'album'" @click="tab = 'album'">活动相册<span class="count">{{ counts.albums }}</span></button>
         <button v-if="canArchive" type="button" role="tab" class="tab" :class="{ active: tab === 'arch' }" :aria-selected="tab === 'arch'" @click="tab = 'arch'">竞赛档案<span v-if="counts.takedowns" class="count warn">{{ counts.takedowns }}</span></button>
       </div>
+      <input ref="directCamInput" type="file" accept="image/*" capture="environment" class="hidden" aria-label="调用系统相机拍摄" @change="onDirectCameraPicked" />
 
       <!-- 获奖照片 -->
       <div v-if="tab === 'award'" class="card-body">
@@ -571,7 +699,7 @@ onBeforeRouteLeave((to) => {
           <RouterLink v-if="!awardData.totals.need" to="/console/awards">前往评奖</RouterLink>
         </div>
         <div v-for="g in shownGroups" :key="g.tier" class="award-group">
-          <h3><span class="medal" :style="{ background: TIER_COLOR[g.tier] || 'var(--gray-400)' }" />{{ g.title }}<span class="text-[13px] font-normal text-ink-3">{{ g.teams.length }} 支</span></h3>
+          <h3><span class="medal" :style="{ background: TIER_COLOR[g.tier] || 'var(--gray-400)' }" />{{ g.title }}<span class="text-[13px] font-normal text-ink-3">{{ g.teams.length }} {{ terms.short }}</span></h3>
           <div class="pgrid">
             <button v-for="t in g.teams" :key="t.team_id" type="button" class="pcard" @click="onAwardCard(t)">
               <div v-if="t.status === 'ok'" class="photo" :style="cropStyle(t.primary_url, t.crops['16:9'])">
@@ -590,6 +718,74 @@ onBeforeRouteLeave((to) => {
                 <div class="s truncate">{{ t.org || '—' }}</div>
               </div>
             </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 按队伍 / 选手拍摄进度 -->
+      <div v-else-if="tab === 'teams'" class="card-body">
+        <div class="card complete-bar mb-4">
+          <div>
+            <div class="font-medium">{{ terms.entries }}拍摄覆盖情况</div>
+            <div class="text-xs text-ink-3">支持在手机（苹果 iOS / 安卓）或平板浏览器直接调用系统相机拍摄，自动归一化图片并绑定{{ terms.entry }}</div>
+          </div>
+          <span class="num text-[22px] font-semibold">{{ teamCov.totals.shot }}<span class="text-sm text-ink-3"> / {{ teamCov.totals.total }}</span></span>
+          <div class="progress grow" :class="{ warn: teamCov.totals.unshot > 0 }"><i :style="{ width: tcPct + '%' }" /></div>
+          <span v-if="teamCov.totals.unshot" class="tag tag-warn">待拍 {{ teamCov.totals.unshot }} {{ terms.short }}</span>
+          <span v-else-if="teamCov.totals.total" class="tag tag-ok">全部已拍</span>
+          <button v-if="canReview" type="button" class="btn" :disabled="!teamCov.totals.unshot" @click="notify(teamCov.teams.filter((t) => !t.has_photo).map((t) => t.team_id), `补齐未拍${terms.entry}照片`)">
+            <Send :size="15" />催拍全部未拍
+          </button>
+        </div>
+
+        <div class="mb-4 flex flex-wrap items-center gap-2.5">
+          <Segmented
+            v-model="tcState"
+            :options="[
+              { value: 'all', label: `全部（${teamCov.totals.total}）` },
+              { value: 'unshot', label: `未拍（${teamCov.totals.unshot}）` },
+              { value: 'shot', label: `已拍（${teamCov.totals.shot}）` },
+            ]"
+            aria-label="拍摄状态筛选"
+          />
+          <NSelect v-if="tcRoomOpts.length > 1" v-model:value="tcRoom" class="w-[160px]!" size="small" :options="tcRoomOpts" />
+          <NInput v-model:value="tcKw" class="w-[260px]!" size="small" clearable :placeholder="`搜索${terms.entryName}、成员姓名、机位号、学校`">
+            <template #prefix><Search :size="14" class="text-ink-4" /></template>
+          </NInput>
+          <span class="ml-auto text-xs text-ink-3">当前显示 {{ shownCoverage.length }} {{ terms.short }}</span>
+        </div>
+
+        <div v-if="!shownCoverage.length" class="py-16 text-center text-[13px] text-ink-3">没有符合筛选条件的{{ terms.entry }}</div>
+        <div v-else class="pgrid">
+          <div v-for="t in shownCoverage" :key="t.team_id" class="pcard cursor-default!">
+            <div v-if="t.thumb_url" class="photo" :style="{ backgroundImage: `url(${t.thumb_url})` }" @click="openPick(t.team_id, `${t.name}${t.org ? ' · ' + t.org : ''}`)">
+              <span class="st flex gap-1">
+                <span class="tag tag-ok">已拍 {{ t.photo_count }} 张</span>
+                <span v-if="t.live_count" class="tag tag-info">直播 {{ t.live_count }}</span>
+              </span>
+              <div class="ov"><span class="btn btn-sm">查看与选主图</span></div>
+            </div>
+            <div v-else class="photo missing" @click="session.hasPerm('photo.upload') && triggerTeamCamera(t)">
+              <div class="text-center">
+                <Camera :size="22" />
+                <div class="mt-1 text-xs">{{ t.requested ? '已通知优先拍摄' : '未拍摄 · 点击调用相机' }}</div>
+              </div>
+            </div>
+            <div class="meta">
+              <div class="t">
+                <span class="truncate">{{ t.rank ? `#${t.rank} ` : '' }}{{ t.name }}</span>
+                <span v-if="t.seat_code" class="mono text-xs text-ink-3">{{ t.seat_code }}</span>
+              </div>
+              <div class="s truncate">{{ t.org || '—' }}<template v-if="t.room_name"> · {{ t.room_name }}</template></div>
+              <div v-if="t.members.length" class="mt-0.5 truncate text-xs text-ink-4">{{ t.members.join(' · ') }}</div>
+              <div class="mt-2.5 flex items-center gap-1.5 border-t border-[var(--gray-100)] pt-2">
+                <button v-if="session.hasPerm('photo.upload')" type="button" class="btn btn-sm btn-primary flex-1 justify-center" :disabled="directCamUploading" @click="triggerTeamCamera(t)">
+                  <Camera :size="13" />相机拍摄
+                </button>
+                <button v-if="session.hasPerm('photo.upload')" type="button" class="btn btn-sm" @click="openUpload(null, t.team_id)">上传</button>
+                <button v-if="canReview && !t.has_photo && !t.requested" type="button" class="btn btn-text btn-sm" @click="notify([t.team_id], `请补拍 ${t.name}`)">催拍</button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -626,8 +822,72 @@ onBeforeRouteLeave((to) => {
           <div v-for="p in shownPhotos" :key="p.id" class="thumb" :class="{ sel: picked.includes(p.id) }">
             <button type="button" class="photo" :style="{ backgroundImage: `url(${p.photo_url})` }" :aria-label="`查看照片 ${p.team_name || ''}`" @click="detail.id = p.id; detail.open = true" />
             <input v-if="canReview" type="checkbox" class="ck" :checked="picked.includes(p.id)" aria-label="选择" @change="togglePick(p.id)" />
-            <span class="tg tag" :class="STATUS[p.status]?.[1]">{{ p.is_primary ? '主图' : STATUS[p.status]?.[0] || p.status }}</span>
+            <span class="tg flex items-center gap-1">
+              <span v-if="p.is_live" class="tag tag-info">直播</span>
+              <span class="tag" :class="STATUS[p.status]?.[1]">{{ p.is_primary ? '主图' : STATUS[p.status]?.[0] || p.status }}</span>
+            </span>
             <div class="cap"><span class="truncate">{{ p.team_name || (p.tag === 'activity' ? '活动照片' : `未关联${terms.entry}`) }}</span><span class="text-ink-4">{{ TAGS[p.tag] || p.tag }}</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 照片直播 -->
+      <div v-else-if="tab === 'live'" class="card-body">
+        <div class="card complete-bar mb-4">
+          <Radio :size="20" class="text-brand-600" />
+          <div class="grow">
+            <div class="font-medium">照片直播控制台</div>
+            <div class="text-xs text-ink-3">开启后，公众、参赛选手与领队可通过门户「照片直播」实时浏览已发布的现场高清画面（自动隐藏学号等内部信息）</div>
+          </div>
+          <label class="inline-flex items-center gap-2 text-sm font-medium">
+            <span>{{ liveCfg.enabled ? '直播已开启' : '直播已关闭' }}</span>
+            <NSwitch v-model:value="liveCfg.enabled" :disabled="!canReview || liveSaving" @update:value="() => savePhotoLiveConfig(liveCfg.enabled ? '照片直播已开启' : '照片直播已关闭')" />
+          </label>
+          <button type="button" class="btn" @click="copyLiveUrl"><Copy :size="14" />复制直播链接</button>
+          <a :href="photoLiveUrl" target="_blank" rel="noopener" class="btn btn-primary"><ExternalLink :size="14" />打开照片直播页</a>
+        </div>
+
+        <div class="grid gap-4 lg:grid-cols-[380px_minmax(0,1fr)]">
+          <div class="card">
+            <div class="card-header"><h3>直播间设置</h3></div>
+            <div class="card-body flex flex-col gap-3">
+              <div class="field">
+                <label>直播标题</label>
+                <input v-model="liveCfg.title" class="input" :disabled="!canReview" placeholder="留空默认使用「赛事名称 · 照片直播」" />
+              </div>
+              <div class="field">
+                <label>副标题 / 欢迎语</label>
+                <input v-model="liveCfg.subtitle" class="input" :disabled="!canReview" placeholder="如：直击赛场精彩瞬间，实时更新" />
+              </div>
+              <label class="check"><input v-model="liveCfg.auto_publish_approved" type="checkbox" :disabled="!canReview" />照片审核「采用」后自动发布到照片直播</label>
+              <label class="check"><input v-model="liveCfg.allow_download" type="checkbox" :disabled="!canReview" />允许访客下载高清原图</label>
+              <label class="check"><input v-model="liveCfg.show_team_info" type="checkbox" :disabled="!canReview" />显示关联的{{ terms.entryName }}、学校与机位号</label>
+              <div v-if="canReview" class="pt-2 flex flex-wrap gap-2">
+                <button type="button" class="btn btn-primary" :disabled="liveSaving" @click="savePhotoLiveConfig()">保存直播设置</button>
+                <button type="button" class="btn" @click="batchPublishLive([], true, true)">一键发布全部已采用照片</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>正在直播的照片（{{ livePhotos.length }} 张）</h3>
+              <span class="text-xs text-ink-3">可在「全部照片」勾选多张批量上墙或撤下</span>
+            </div>
+            <div class="card-body">
+              <div v-if="!livePhotos.length" class="py-12 text-center text-[13px] text-ink-3">
+                暂无直播上墙照片。点击左侧「一键发布全部已采用照片」或在「全部照片」勾选照片发布到直播。
+              </div>
+              <div v-else class="allgrid">
+                <div v-for="p in livePhotos" :key="p.id" class="thumb">
+                  <button type="button" class="photo" :style="{ backgroundImage: `url(${p.photo_url})` }" @click="detail.id = p.id; detail.open = true" />
+                  <div class="cap items-center">
+                    <span class="truncate">{{ p.team_name || TAGS[p.tag] || '现场照片' }}</span>
+                    <button v-if="canReview" type="button" class="btn btn-text btn-sm text-danger shrink-0" @click="batchPublishLive([p.id], false)">撤下</button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -769,6 +1029,8 @@ onBeforeRouteLeave((to) => {
 
     <BulkBar v-if="tab === 'all'" :count="picked.length" unit="张" @clear="picked = []">
       <button type="button" class="btn btn-sm btn-primary" @click="bulk({ status: 'approved' }, '已采用 {n} 张')">采用</button>
+      <button type="button" class="btn btn-sm" @click="batchPublishLive([...picked], true)"><Radio :size="13" />发布到照片直播</button>
+      <button type="button" class="btn btn-sm" @click="batchPublishLive([...picked], false)">从直播撤下</button>
       <button type="button" class="btn btn-sm" @click="bulk({ is_public: true }, '已将 {n} 张标记公开')">标记公开</button>
       <button type="button" class="btn btn-sm" @click="bulk({ is_public: false }, '已将 {n} 张设为不公开')">不公开</button>
       <NPopover trigger="click" placement="top">
@@ -882,6 +1144,7 @@ onBeforeRouteLeave((to) => {
             <div class="field"><label>标签</label><Segmented :model-value="dPhoto.tag" :options="TAG_OPTS" aria-label="标签" @update:model-value="(v) => canReview && updatePhoto({ tag: v }, '标签已更新')" /></div>
             <div class="field"><label>相册</label><NSelect :value="dPhoto.album_id || null" :options="albumOpts" clearable :disabled="!canReview" placeholder="未加入相册" @update:value="(v) => updatePhoto({ album_id: v || '' }, v ? '已加入相册' : '已移出相册')" /></div>
             <label class="check"><input type="checkbox" :checked="dPhoto.is_public" :disabled="!canReview" @change="updatePhoto({ is_public: !dPhoto.is_public }, dPhoto.is_public ? '已设为不公开' : '已标记公开')" />允许在竞赛档案中公开</label>
+            <label class="check"><input type="checkbox" :checked="!!dPhoto.is_live" :disabled="!canReview" @change="updatePhoto({ is_live: !dPhoto.is_live }, dPhoto.is_live ? '已从照片直播撤下' : '已发布到照片直播')" />发布到照片直播墙</label>
           </div>
         </div>
         <div v-if="canReview" class="modal-foot">

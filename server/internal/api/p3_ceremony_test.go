@@ -1,11 +1,82 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestResolverReadinessUsesContestFinalization(t *testing.T) {
+	srv, mux := newTestAPIServer(t)
+	const cid = "resolver-readiness"
+	_, err := srv.Store.DB.Exec(`
+		INSERT INTO contests (id, name, created_at, ended_at, thawed_at)
+		VALUES (?, 'Resolver Fixture', '2026-12-07T10:00:00+08:00', '2026-12-07T12:00:00+08:00', '2026-12-07T12:05:00+08:00')
+	`, cid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/contests/" + cid + "/integrations/resolver-check"
+	admin := srv.Store.AdminToken()
+	rec, data := doReqJSON(t, mux, http.MethodGet, path, admin, nil)
+	if rec.Code != http.StatusOK || data["finalized"] != false {
+		t.Fatalf("thaw without finalization: %d %s", rec.Code, rec.Body)
+	}
+	if _, err := srv.Store.DB.Exec(`UPDATE contests SET thawed_at = NULL, finalized_at = '2026-12-07T12:05:00+08:00' WHERE id = ?`, cid); err != nil {
+		t.Fatal(err)
+	}
+	rec, data = doReqJSON(t, mux, http.MethodGet, path, admin, nil)
+	if rec.Code != http.StatusOK || data["finalized"] != true {
+		t.Fatalf("finalization without thaw: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestResolverProblemCountUpdatesEventFeed(t *testing.T) {
+	srv, mux := newTestAPIServer(t)
+	const cid = "resolver-problems"
+	_, err := srv.Store.DB.Exec(`INSERT INTO contests (id, name, created_at) VALUES (?, 'Resolver Fixture', '2026-12-07T10:00:00+08:00')`, cid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := json.RawMessage(`{"id":"p1","label":"A","name":"Problem A","ordinal":0}`)
+	if err := srv.CDS.IngestUpstreamEvent(cid, "problems", nil, upstream); err != nil {
+		t.Fatal(err)
+	}
+	var oldToken string
+	if err := srv.Store.DB.QueryRow(`SELECT token FROM clics_events WHERE contest_id=? AND event_type='problems' ORDER BY seq DESC LIMIT 1`, cid).Scan(&oldToken); err != nil {
+		t.Fatal(err)
+	}
+
+	admin := srv.Store.AdminToken()
+	path := "/api/v1/contests/" + cid
+	problem := map[string]interface{}{"id": "p1", "label": "A", "name": "Problem A", "rgb": "#3b82f6", "color_name": "Blue", "test_data_count": 7}
+	patch := map[string]interface{}{"problems": []interface{}{problem}}
+	rec, _ := doReqJSON(t, mux, http.MethodPut, path, admin, patch)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save problem count: %d %s", rec.Code, rec.Body)
+	}
+	feed := "/api/contests/" + cid + "/event-feed?stream=false&since_token=" + oldToken
+	rec, _ = doReqJSON(t, mux, http.MethodGet, feed, admin, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"test_data_count":7`) {
+		t.Fatalf("problem count change did not reach the event feed: %d %s", rec.Code, rec.Body)
+	}
+
+	delete(problem, "test_data_count")
+	rec, _ = doReqJSON(t, mux, http.MethodPut, path, admin, patch)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save from an older client: %d %s", rec.Code, rec.Body)
+	}
+	if err := srv.CDS.IngestUpstreamEvent(cid, "problems", nil, upstream); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ = doReqJSON(t, mux, http.MethodGet, "/api/contests/"+cid+"/problems/p1", admin, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"test_data_count":7`) {
+		t.Fatalf("known count lost after another sync: %d %s", rec.Code, rec.Body)
+	}
+}
 
 func TestCeremonyResolverP3(t *testing.T) {
 	srv, mux := newTestAPIServer(t)

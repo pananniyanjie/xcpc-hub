@@ -143,7 +143,7 @@ func (s *Service) GenerateVectorRoomGrid(spec BatchSeatSpec) (int, error) {
 		return err
 	}
 
-	if spec.Direction == "vertical" {
+		if spec.Direction == "vertical" {
 		for c := 0; c < spec.Cols; c++ {
 			for r := 0; r < spec.Rows; r++ {
 				rowActual := r
@@ -151,6 +151,9 @@ func (s *Service) GenerateVectorRoomGrid(spec BatchSeatSpec) (int, error) {
 					rowActual = spec.Rows - 1 - r
 				}
 				if err := writeSeat(rowActual, c); err != nil {
+					if strings.Contains(strings.ToLower(err.Error()), "unique") {
+						return 0, errors.New("机位编号与已有机房冲突，请调整起始编号或设置前缀")
+					}
 					return 0, err
 				}
 			}
@@ -163,6 +166,9 @@ func (s *Service) GenerateVectorRoomGrid(spec BatchSeatSpec) (int, error) {
 					colActual = spec.Cols - 1 - c
 				}
 				if err := writeSeat(r, colActual); err != nil {
+					if strings.Contains(strings.ToLower(err.Error()), "unique") {
+						return 0, errors.New("机位编号与已有机房冲突，请调整起始编号或设置前缀")
+					}
 					return 0, err
 				}
 			}
@@ -184,7 +190,8 @@ func (s *Service) AntiCheatAutoAssign(contestID string) (int, error) {
 	sRows, err := s.Store.DB.Query(`
 		SELECT s.id, s.room_id, s.pos_x, s.pos_y
 		FROM seats s
-		WHERE s.status = 'normal'
+		JOIN rooms r ON r.id = s.room_id
+		WHERE s.status = 'normal' AND COALESCE(r.enabled, 1) = 1
 		  AND NOT EXISTS (SELECT 1 FROM seat_assignments sa WHERE sa.contest_id = ? AND sa.seat_id = s.id)
 		ORDER BY s.room_id, s.row_idx, s.col_idx
 	`, contestID)
@@ -413,11 +420,15 @@ func (s *Service) LocateByQuery(contestID, query string) ([]map[string]interface
 	defer rows.Close()
 
 	var results []map[string]interface{}
+	roomIds := map[string]bool{}
 	for rows.Next() {
 		var tid, tname, dname, cls, oname, sid, scode, rid, rname, vecRaw string
 		var px, py float64
 		var rw, rh int
 		if rows.Scan(&tid, &tname, &dname, &cls, &oname, &sid, &scode, &px, &py, &rid, &rname, &rw, &rh, &vecRaw) == nil {
+			if rid != "" {
+				roomIds[rid] = true
+			}
 			results = append(results, map[string]interface{}{
 				"team_id":         tid,
 				"team_name":       tname,
@@ -436,7 +447,58 @@ func (s *Service) LocateByQuery(contestID, query string) ([]map[string]interface
 			})
 		}
 	}
-	return results, nil
+	rows.Close()
+
+	// Load full floorplan seats for matched enabled rooms so public SeatLookup renders RoomMap floorplan!
+	roomSeatsCache := map[string][]map[string]interface{}{}
+	roomEnabled := map[string]bool{}
+	for rid := range roomIds {
+		var en int
+		if s.Store.DB.QueryRow(`SELECT COALESCE(enabled, 1) FROM rooms WHERE id = ?`, rid).Scan(&en) == nil && en == 0 {
+			roomEnabled[rid] = false
+			continue
+		}
+		roomEnabled[rid] = true
+		sr, err := s.Store.DB.Query(`
+			SELECT id, seat_code, row_idx, col_idx, pos_x, pos_y, status
+			FROM seats
+			WHERE room_id = ? AND status != 'disabled'
+			ORDER BY row_idx, col_idx, seat_code
+		`, rid)
+		if err == nil {
+			list := []map[string]interface{}{}
+			for sr.Next() {
+				var id, code, st string
+				var rIdx, cIdx int
+				var x, y float64
+				if sr.Scan(&id, &code, &rIdx, &cIdx, &x, &y, &st) == nil {
+					list = append(list, map[string]interface{}{
+						"seat_id":   id,
+						"seat_code": code,
+						"row_idx":   rIdx,
+						"col_idx":   cIdx,
+						"pos_x":     x,
+						"pos_y":     y,
+						"status":    st,
+					})
+				}
+			}
+			sr.Close()
+			roomSeatsCache[rid] = list
+		}
+	}
+	filtered := make([]map[string]interface{}, 0, len(results))
+	for _, it := range results {
+		rid, _ := it["room_id"].(string)
+		if rid != "" && !roomEnabled[rid] {
+			continue
+		}
+		if rid != "" {
+			it["room_seats"] = roomSeatsCache[rid]
+		}
+		filtered = append(filtered, it)
+	}
+	return filtered, nil
 }
 
 type StickerGridSpec struct {

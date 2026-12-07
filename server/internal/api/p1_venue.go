@@ -13,6 +13,25 @@ import (
 //
 // 只返回公开信息：榜单按公众视角计算（隐藏队伍不出现，封榜后的评测以“待定”表示），
 // 实时评测流只含公开的通过记录（封榜期间不含封榜后的通过），公告只含面向全场的广播。
+type venueProb struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Name  string `json:"name"`
+	RGB   string `json:"rgb"`
+	Color string `json:"color_name"`
+}
+
+type venueTeamInfo struct{ Name, Org string }
+
+type venueHighlightView struct {
+	highlight
+	TeamName     string `json:"team_name"`
+	Org          string `json:"org"`
+	Label        string `json:"label,omitempty"`
+	RGB          string `json:"rgb,omitempty"`
+	PrevTeamName string `json:"prev_team_name,omitempty"`
+}
+
 func (s *Server) handleVenueScreen(w http.ResponseWriter, r *http.Request) {
 	cid := r.PathValue("cid")
 	var name, formal, location, startTime, stage, bannerURL string
@@ -36,18 +55,11 @@ func (s *Server) handleVenueScreen(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 题目
-	type prob struct {
-		ID    string `json:"id"`
-		Label string `json:"label"`
-		Name  string `json:"name"`
-		RGB   string `json:"rgb"`
-		Color string `json:"color_name"`
-	}
-	problems := []prob{}
-	labelOf := map[string]prob{}
+	problems := []venueProb{}
+	labelOf := map[string]venueProb{}
 	if rows, err := s.Store.DB.Query(`SELECT id, label, name, rgb, color_name FROM problems WHERE contest_id = ? ORDER BY ordinal, label`, cid); err == nil {
 		for rows.Next() {
-			var p prob
+			var p venueProb
 			if rows.Scan(&p.ID, &p.Label, &p.Name, &p.RGB, &p.Color) == nil {
 				problems = append(problems, p)
 				labelOf[p.ID] = p
@@ -57,15 +69,14 @@ func (s *Server) handleVenueScreen(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 队伍名称与学校（只取公开队伍）
-	type teamInfo struct{ Name, Org string }
-	teams := map[string]teamInfo{}
+	teams := map[string]venueTeamInfo{}
 	if rows, err := s.Store.DB.Query(`
 		SELECT t.id, t.name, COALESCE(NULLIF(o.name,''), t.department_name, '')
 		FROM teams t LEFT JOIN organizations o ON o.contest_id = t.contest_id AND o.id = t.org_id
 		WHERE t.contest_id = ? AND COALESCE(t.hidden,0) = 0`, cid); err == nil {
 		for rows.Next() {
 			var id string
-			var ti teamInfo
+			var ti venueTeamInfo
 			if rows.Scan(&id, &ti.Name, &ti.Org) == nil {
 				teams[id] = ti
 			}
@@ -174,94 +185,113 @@ func (s *Server) handleVenueScreen(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 实时评测流：最近的公开通过记录
+	// 实时评测队列（ICPC-Live 风格：支持评测中进度条 + AC 保留 + 非 AC 条件自动挤出；公众封榜后不泄露评测结果）
 	type feedItem struct {
-		ID         string `json:"id"`
-		TeamName   string `json:"team_name"`
-		Org        string `json:"org"`
-		ProblemID  string `json:"problem_id"`
-		Label      string `json:"label"`
-		RGB        string `json:"rgb"`
-		Minute     int    `json:"minute"`
-		FirstBlood bool   `json:"first_blood"`
+		ID         string  `json:"id"`
+		TeamName   string  `json:"team_name"`
+		Org        string  `json:"org"`
+		ProblemID  string  `json:"problem_id"`
+		Label      string  `json:"label"`
+		RGB        string  `json:"rgb"`
+		Minute     int     `json:"minute"`
+		Sec        float64 `json:"sec"`
+		Status     string  `json:"status"`  // JUDGING | AC | REJECTED | FROZEN
+		Verdict    string  `json:"verdict"` // AC | WA | TLE | RE | ... | ? | JUDGING
+		Progress   int     `json:"progress"`
+		FirstBlood bool    `json:"first_blood"`
 	}
 	feed := []feedItem{}
-	frozenClause := ""
-	if frozen {
-		frozenClause = " AND COALESCE(j.is_frozen,0) = 0"
-	}
-	if rows, err := s.Store.DB.Query(`
-		SELECT s.id, s.team_id, s.problem_id, s.contest_time
-		FROM judgements j JOIN submissions s ON s.contest_id = j.contest_id AND s.id = j.submission_id
-		WHERE j.contest_id = ? AND j.judgement_type_id = 'AC'`+frozenClause+`
-		ORDER BY s.contest_time DESC, s.id DESC LIMIT 40`, cid); err == nil {
-		for rows.Next() && len(feed) < 12 {
-			var id, tid, pid, ct string
-			if rows.Scan(&id, &tid, &pid, &ct) != nil {
-				continue
+	{
+		type rawFeed struct {
+			id, tid, pid, ct, verdict string
+			isFrozen                  int
+		}
+		rawList := []rawFeed{}
+		rawIdx := map[string]int{}
+		if rows, err := s.Store.DB.Query(`
+			SELECT s.id, s.team_id, s.problem_id, s.contest_time, COALESCE(j.judgement_type_id,''), COALESCE(j.is_frozen,0)
+			FROM submissions s
+			LEFT JOIN judgements j ON j.contest_id = s.contest_id AND j.submission_id = s.id
+			WHERE s.contest_id = ?
+			ORDER BY s.contest_time DESC, s.id DESC, j.start_time DESC LIMIT 120`, cid); err == nil {
+			for rows.Next() {
+				var rf rawFeed
+				if rows.Scan(&rf.id, &rf.tid, &rf.pid, &rf.ct, &rf.verdict, &rf.isFrozen) != nil {
+					continue
+				}
+				ti, ok := teams[rf.tid]
+				_ = ti
+				if !ok || !inSet(rf.tid) {
+					continue
+				}
+				if _, seen := rawIdx[rf.id]; seen {
+					continue
+				}
+				rawIdx[rf.id] = len(rawList)
+				rawList = append(rawList, rf)
+				if len(rawList) >= 60 {
+					break
+				}
 			}
-			ti, ok := teams[tid]
-			if !ok || !inSet(tid) {
-				continue
+			rows.Close()
+		}
+		// 确定最新提交相对秒数，用于非 AC 自动老化挤出
+		latestSec := 0.0
+		if len(rawList) > 0 {
+			latestSec = relTimeSeconds(rawList[0].ct)
+		}
+		nonACCount := 0
+		for idxPos, rf := range rawList {
+			if len(feed) >= 14 {
+				break
 			}
-			p := labelOf[pid]
-			min := int(relTimeSeconds(ct)) / 60
-			fb := fbs[pid]
+			ti := teams[rf.tid]
+			p := labelOf[rf.pid]
+			sec := relTimeSeconds(rf.ct)
+			min := int(sec) / 60
+			status := "AC"
+			verdict := rf.verdict
+			prog := 100
+			isFB := false
+
+			// 封榜保护：封榜期间产生的评测或提交不进入实时评测队列（榜单上以 ? 表示）
+			freezeStartSec := float64(durSec - frzSec)
+			postFreeze := frozen && (rf.isFrozen != 0 || (frzSec > 0 && durSec > 0 && sec >= freezeStartSec))
+			if postFreeze {
+				continue
+			} else if verdict == "" {
+				status = "JUDGING"
+				verdict = "JUDGING"
+				// 基于 ID 散列与时间生成稳定的推进进度 35%..88%
+				h := 0
+				for i := 0; i < len(rf.id); i++ {
+					h = (h*31 + int(rf.id[i])) & 0x7fff
+				}
+				prog = 38 + (h+int(s.NTP.Now().Unix()*7))%50
+			} else if verdict == "AC" {
+				status = "AC"
+				fb := fbs[rf.pid]
+				isFB = fb.TeamID == rf.tid && fb.Minute == min
+			} else {
+				status = "REJECTED"
+			}
+
+			// 显示控制：AC 与 JUDGING 优先保留；非 AC / FROZEN 超过最近 6 条提交或距最新提交超过 90 秒或满 4 条后自动挤出
+			if status == "REJECTED" || status == "FROZEN" {
+				if nonACCount >= 4 || idxPos >= 8 || (latestSec-sec > 90 && idxPos >= 3) {
+					continue
+				}
+				nonACCount++
+			}
 			feed = append(feed, feedItem{
-				ID: id, TeamName: ti.Name, Org: ti.Org, ProblemID: pid, Label: p.Label, RGB: p.RGB,
-				Minute: min, FirstBlood: fb.TeamID == tid && fb.Minute == min,
+				ID: rf.id, TeamName: ti.Name, Org: ti.Org, ProblemID: rf.pid, Label: p.Label, RGB: p.RGB,
+				Minute: min, Sec: sec, Status: status, Verdict: verdict, Progress: prog, FirstBlood: isFB,
 			})
 		}
-		rows.Close()
 	}
 
 	// 自动事件（一血 / 破零 / 连杀 / AK / 坚持不懈 / 登顶），只基于公开评测
-	type hlOut struct {
-		highlight
-		TeamName     string `json:"team_name"`
-		Org          string `json:"org"`
-		Label        string `json:"label,omitempty"`
-		RGB          string `json:"rgb,omitempty"`
-		PrevTeamName string `json:"prev_team_name,omitempty"`
-	}
-	highlights := []hlOut{}
-	{
-		subs := visibleSubs
-		if separate {
-			subs = make([]hlSub, 0, len(visibleSubs))
-			for _, sb := range visibleSubs {
-				if inSet(sb.Team) {
-					subs = append(subs, sb)
-				}
-			}
-		}
-		var penaltyMin int
-		_ = s.Store.DB.QueryRow(`SELECT penalty_minutes FROM contests WHERE id = ?`, cid).Scan(&penaltyMin)
-		all := computeHighlights(subs, len(problems), penaltyMin)
-		if !separate && members != nil {
-			// 合并计算：事件按全部队伍认定，只播放筛选范围内队伍的事件
-			kept := all[:0]
-			for _, h := range all {
-				if inSet(h.TeamID) {
-					kept = append(kept, h)
-				}
-			}
-			all = kept
-		}
-		if len(all) > 40 {
-			all = all[len(all)-40:]
-		}
-		for _, h := range all {
-			o := hlOut{highlight: h, TeamName: teams[h.TeamID].Name, Org: teams[h.TeamID].Org}
-			if p, ok := labelOf[h.ProblemID]; ok {
-				o.Label, o.RGB = p.Label, p.RGB
-			}
-			if h.PrevTeamID != "" {
-				o.PrevTeamName = teams[h.PrevTeamID].Name
-			}
-			highlights = append(highlights, o)
-		}
-	}
+	highlights := s.computeContestHighlightViews(cid, visibleSubs, teams, labelOf, len(problems), members, separate)
 
 	// 面向全场的公告（不含定向到机房/队伍的广播），最近 6 小时
 	notices := []string{}
@@ -387,4 +417,79 @@ func relTimeSeconds(rel string) float64 {
 	m, _ := strconv.ParseFloat(parts[1], 64)
 	sec, _ := strconv.ParseFloat(parts[2], 64)
 	return h*3600 + m*60 + sec
+}
+
+func (s *Server) computeContestHighlightViews(cid string, visibleSubs []hlSub, teams map[string]venueTeamInfo, labelOf map[string]venueProb, probCount int, members map[string]bool, separate bool) []venueHighlightView {
+	inSet := func(id string) bool { return members == nil || members[id] }
+	subs := visibleSubs
+	if separate {
+		subs = make([]hlSub, 0, len(visibleSubs))
+		for _, sb := range visibleSubs {
+			if inSet(sb.Team) {
+				subs = append(subs, sb)
+			}
+		}
+	}
+	var penaltyMin int
+	_ = s.Store.DB.QueryRow(`SELECT penalty_minutes FROM contests WHERE id = ?`, cid).Scan(&penaltyMin)
+	all := computeHighlights(subs, probCount, penaltyMin)
+	if !separate && members != nil {
+		kept := all[:0]
+		for _, h := range all {
+			if inSet(h.TeamID) {
+				kept = append(kept, h)
+			}
+		}
+		all = kept
+	}
+	if len(all) > 60 {
+		all = all[len(all)-60:]
+	}
+	out := make([]venueHighlightView, 0, len(all))
+	for _, h := range all {
+		o := venueHighlightView{highlight: h, TeamName: teams[h.TeamID].Name, Org: teams[h.TeamID].Org}
+		if p, ok := labelOf[h.ProblemID]; ok {
+			o.Label, o.RGB = p.Label, p.RGB
+		}
+		if h.PrevTeamID != "" {
+			o.PrevTeamName = teams[h.PrevTeamID].Name
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
+func (s *Server) listContestHighlights(cid string, respectPublicFreeze bool) []venueHighlightView {
+	frozen := false
+	if respectPublicFreeze {
+		frozen = s.CDS.IsContestFrozenForPublic(cid)
+	}
+	labelOf := map[string]venueProb{}
+	probCount := 0
+	if rows, err := s.Store.DB.Query(`SELECT id, label, name, rgb, color_name FROM problems WHERE contest_id = ? ORDER BY ordinal, label`, cid); err == nil {
+		for rows.Next() {
+			var p venueProb
+			if rows.Scan(&p.ID, &p.Label, &p.Name, &p.RGB, &p.Color) == nil {
+				labelOf[p.ID] = p
+				probCount++
+			}
+		}
+		rows.Close()
+	}
+	teams := map[string]venueTeamInfo{}
+	if rows, err := s.Store.DB.Query(`
+		SELECT t.id, t.name, COALESCE(NULLIF(o.name,''), t.department_name, '')
+		FROM teams t LEFT JOIN organizations o ON o.contest_id = t.contest_id AND o.id = t.org_id
+		WHERE t.contest_id = ? AND COALESCE(t.hidden,0) = 0`, cid); err == nil {
+		for rows.Next() {
+			var id string
+			var ti venueTeamInfo
+			if rows.Scan(&id, &ti.Name, &ti.Org) == nil {
+				teams[id] = ti
+			}
+		}
+		rows.Close()
+	}
+	subs := s.publicSubs(cid, frozen, func(id string) bool { _, ok := teams[id]; return ok })
+	return s.computeContestHighlightViews(cid, subs, teams, labelOf, probCount, nil, false)
 }

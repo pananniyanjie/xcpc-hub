@@ -47,22 +47,79 @@ export const useNotifyStore = defineStore('notify', () => {
     localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(offlineQueue.value))
   }
 
-  function playBeep(kind: 'danger' | 'warn' | 'info' = 'warn') {
+  let sharedAudioCtx: AudioContext | null = null
+  let audioUnlockBound = false
+
+  function ensureAudioContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
+    if (!AudioCtx) return null
+    if (!sharedAudioCtx) {
+      try {
+        sharedAudioCtx = new AudioCtx()
+      } catch {
+        return null
+      }
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {})
+    }
+    return sharedAudioCtx
+  }
+
+  function bindAudioUnlockOnce() {
+    if (audioUnlockBound || typeof window === 'undefined') return
+    audioUnlockBound = true
+    const unlock = () => {
+      const ctx = ensureAudioContext()
+      if (ctx && ctx.state === 'running') {
+        window.removeEventListener('pointerdown', unlock, true)
+        window.removeEventListener('keydown', unlock, true)
+      }
+    }
+    window.addEventListener('pointerdown', unlock, true)
+    window.addEventListener('keydown', unlock, true)
+  }
+  bindAudioUnlockOnce()
+
+  function playBeep(kind: 'danger' | 'warn' | 'info' | 'ticket' | 'order' = 'warn') {
     if (!soundEnabled.value) return
     try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
-      if (!AudioCtx) return
-      const ctx = new AudioCtx()
-      const osc = ctx.createOscillator()
-      const gain = ctx.createGain()
-      osc.type = kind === 'danger' ? 'triangle' : 'sine'
-      osc.frequency.value = kind === 'danger' ? 880 : kind === 'warn' ? 660 : 520
-      gain.gain.setValueAtTime(0.08, ctx.currentTime)
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22)
-      osc.connect(gain)
-      gain.connect(ctx.destination)
-      osc.start()
-      osc.stop(ctx.currentTime + 0.24)
+      const ctx = ensureAudioContext()
+      if (!ctx) return
+      const now = ctx.currentTime
+      const scheduleTone = (freq: number, startOffset: number, dur: number, vol: number, wave: OscillatorType = 'sine') => {
+        const osc = ctx.createOscillator()
+        const gain = ctx.createGain()
+        osc.type = wave
+        osc.frequency.setValueAtTime(freq, now + startOffset)
+        gain.gain.setValueAtTime(0.0001, now + startOffset)
+        gain.gain.linearRampToValueAtTime(vol, now + startOffset + 0.012)
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + startOffset + dur)
+        osc.connect(gain)
+        gain.connect(ctx.destination)
+        osc.start(now + startOffset)
+        osc.stop(now + startOffset + dur + 0.01)
+      }
+
+      if (kind === 'danger') {
+        // 高危监考告警：急促双音提醒
+        scheduleTone(880, 0, 0.14, 0.14, 'triangle')
+        scheduleTone(1174.66, 0.16, 0.22, 0.16, 'triangle')
+      } else if (kind === 'ticket') {
+        // 选手求助来单：清晰双音门铃（C5 -> G5）
+        scheduleTone(587.33, 0, 0.15, 0.14, 'sine')
+        scheduleTone(880, 0.15, 0.28, 0.15, 'sine')
+      } else if (kind === 'order') {
+        // 气球 / 代码打印新单：轻快双和弦（E5 -> A5）
+        scheduleTone(659.25, 0, 0.12, 0.11, 'sine')
+        scheduleTone(880, 0.13, 0.22, 0.12, 'sine')
+      } else if (kind === 'warn') {
+        scheduleTone(659.25, 0, 0.18, 0.12, 'sine')
+        scheduleTone(783.99, 0.18, 0.22, 0.12, 'sine')
+      } else {
+        scheduleTone(523.25, 0, 0.2, 0.09, 'sine')
+      }
     } catch {
       // Browser autoplay restriction ignored gracefully
     }
@@ -83,8 +140,14 @@ export const useNotifyStore = defineStore('notify', () => {
     if (items.value.length > 120) {
       items.value.length = 120
     }
-    if (entry.severity === 'danger' || entry.category === 'alert') {
-      playBeep(entry.severity || 'warn')
+    if (entry.category === 'ticket') {
+      playBeep('ticket')
+    } else if (entry.category === 'printer') {
+      playBeep('order')
+    } else if (entry.severity === 'danger' || entry.category === 'alert') {
+      playBeep(entry.severity === 'danger' ? 'danger' : 'warn')
+    } else if (entry.severity === 'warn') {
+      playBeep('warn')
     }
   }
 
@@ -102,6 +165,7 @@ export const useNotifyStore = defineStore('notify', () => {
   function setSoundEnabled(val: boolean) {
     soundEnabled.value = val
     localStorage.setItem('xcpc_sound_enabled', val ? '1' : '0')
+    if (val) playBeep('order')
   }
 
   function enqueueOfflineAction(action: Omit<OfflineActionItem, 'id' | 'createdAt' | 'retries'>) {

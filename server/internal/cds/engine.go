@@ -1,14 +1,17 @@
 package cds
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"xcpc-hub/server/internal/bus"
@@ -39,10 +42,12 @@ type OnACCallback func(contestID, submissionID, teamID, problemID string, isFirs
 type OnSubmissionAuditCallback func(contestID, submissionID, teamID, clientIP string)
 
 type Engine struct {
-	Store       *storage.Store
-	Bus         *bus.EventBus
-	OnAC        OnACCallback
-	OnSubAudit  OnSubmissionAuditCallback
+	Store      *storage.Store
+	Bus        *bus.EventBus
+	OnAC       OnACCallback
+	OnSubAudit OnSubmissionAuditCallback
+
+	feedBootstrapMu sync.Mutex
 }
 
 func NewEngine(store *storage.Store, evBus *bus.EventBus) *Engine {
@@ -199,10 +204,26 @@ func (e *Engine) AppendEvent(contestID, evType string, entityID *string, data in
 
 // SanitizeEventForRole applies CDS freeze policy dynamically without mutating stored raw events.
 func (e *Engine) SanitizeEventForRole(contestID string, ev bus.FeedEvent, role string, contestFrozen bool) bus.FeedEvent {
-	if !contestFrozen || IsPrivilegedRole(role) {
+	// Legacy Hub snapshots used the same timestamp for finalized and end_of_updates.
+	if ev.Type == "state" {
+		var state map[string]json.RawMessage
+		if json.Unmarshal(ev.Data, &state) == nil && len(state["finalized"]) > 0 &&
+			string(state["finalized"]) != "null" && bytes.Equal(state["finalized"], state["end_of_updates"]) {
+			delete(state, "end_of_updates")
+			ev.Data, _ = json.Marshal(state)
+		}
+	}
+	if IsPrivilegedRole(role) {
 		return ev
 	}
-	if ev.Type == "judgements" && ev.IsFrozen {
+	if ev.Type == "teams" {
+		var team map[string]json.RawMessage
+		if json.Unmarshal(ev.Data, &team) == nil && team["desktop"] != nil {
+			delete(team, "desktop")
+			ev.Data, _ = json.Marshal(team)
+		}
+	}
+	if contestFrozen && ev.Type == "judgements" && ev.IsFrozen {
 		var m map[string]interface{}
 		if json.Unmarshal(ev.Data, &m) == nil {
 			masked := map[string]interface{}{
@@ -658,11 +679,11 @@ func (e *Engine) ComputeScoreboardWithMode(contestID string, privileged bool, mo
 }
 
 func (e *Engine) GetContestState(contestID string) (map[string]interface{}, error) {
-	var started, frozen, ended, thawed, finalized sql.NullString
+	var started, frozen, ended, thawed, finalized, endOfUpdates sql.NullString
 	err := e.Store.DB.QueryRow(`
-		SELECT started_at, frozen_at, ended_at, thawed_at, finalized_at
+		SELECT started_at, frozen_at, ended_at, thawed_at, finalized_at, end_of_updates_at
 		FROM contests WHERE id = ?
-	`, contestID).Scan(&started, &frozen, &ended, &thawed, &finalized)
+	`, contestID).Scan(&started, &frozen, &ended, &thawed, &finalized, &endOfUpdates)
 	if err != nil {
 		return nil, err
 	}
@@ -678,8 +699,17 @@ func (e *Engine) GetContestState(contestID string) (map[string]interface{}, erro
 		"ended":          nullOrStr(ended),
 		"thawed":         nullOrStr(thawed),
 		"finalized":      nullOrStr(finalized),
-		"end_of_updates": nullOrStr(finalized),
+		"end_of_updates": nullOrStr(endOfUpdates),
 	}, nil
+}
+
+// ParseProblemTestDataCount validates the integer used by the Contest API.
+func ParseProblemTestDataCount(value interface{}) (int64, bool) {
+	count, ok := value.(float64)
+	if !ok || count < 0 || count > math.MaxInt32 || count != math.Trunc(count) {
+		return 0, false
+	}
+	return int64(count), true
 }
 
 // IngestUpstreamEvent normalizes and persists a CLICS event, triggering balloon AC & anti-cheat IP callbacks.
@@ -751,12 +781,27 @@ func (e *Engine) IngestUpstreamEvent(contestID, evType string, entityID *string,
 				rgb = pal.RGB
 				cname = pal.Name
 			}
-			_, _ = e.Store.DB.Exec(`
-				INSERT INTO problems (id, contest_id, label, name, ordinal, rgb, color_name)
-				VALUES (?, ?, ?, ?, ?, ?, ?)
+			count, hasCount := ParseProblemTestDataCount(m["test_data_count"])
+			var countValue interface{}
+			if hasCount {
+				countValue = count
+			}
+			if _, err := e.Store.DB.Exec(`
+				INSERT INTO problems (id, contest_id, label, name, ordinal, rgb, color_name, test_data_count)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(contest_id, id) DO UPDATE SET
-					label=excluded.label, name=excluded.name, ordinal=excluded.ordinal
-			`, pid, contestID, lbl, pname, ord, rgb, cname)
+					label=excluded.label, name=excluded.name, ordinal=excluded.ordinal,
+					test_data_count=COALESCE(excluded.test_data_count, problems.test_data_count)
+			`, pid, contestID, lbl, pname, ord, rgb, cname, countValue); err != nil {
+				return err
+			}
+			if !hasCount {
+				delete(m, "test_data_count")
+				var saved sql.NullInt64
+				if err := e.Store.DB.QueryRow(`SELECT test_data_count FROM problems WHERE contest_id=? AND id=?`, contestID, pid).Scan(&saved); err == nil && saved.Valid {
+					m["test_data_count"] = saved.Int64
+				}
+			}
 			m["rgb"] = rgb
 			m["color"] = cname
 			rawData, _ = json.Marshal(m)
@@ -895,9 +940,9 @@ func (e *Engine) IngestUpstreamEvent(contestID, evType string, entityID *string,
 			}
 			_, _ = e.Store.DB.Exec(`
 				UPDATE contests SET started_at=COALESCE(?, started_at), frozen_at=?, ended_at=COALESCE(?, ended_at),
-				thawed_at=?, finalized_at=?
+					thawed_at=?, finalized_at=?, end_of_updates_at=?
 				WHERE id=?
-			`, strPtr("started"), strPtr("frozen"), strPtr("ended"), strPtr("thawed"), strPtr("finalized"), contestID)
+			`, strPtr("started"), strPtr("frozen"), strPtr("ended"), strPtr("thawed"), strPtr("finalized"), strPtr("end_of_updates"), contestID)
 		}
 	}
 

@@ -300,7 +300,7 @@ const checks = computed(() => {
   const r = readiness.value
   if (!r) return []
   return [
-    { ok: !!r.finalized, t: '终榜已确认', s: r.finalized ? '已解除封榜，事件流包含全部结果' : '比赛结束并确认终榜后才能滚榜', to: '', optional: false },
+    { ok: !!r.finalized, t: '终榜已确认', s: r.finalized ? '已收到终榜确认状态' : '正式滚榜需要确认终榜，未定榜时可用 --test 彩排', to: '', optional: false },
     { ok: !!r.awards_published, t: '奖项已发布', s: r.awards_published ? '奖项已写入事件流' : '在“评奖”中发布奖项', to: '/console/awards', optional: false },
     { ok: r.teams_total > 0 && r.teams_with_photo >= r.teams_total, t: `获奖照片 ${r.teams_with_photo} / ${r.teams_total}`, s: r.teams_with_photo < r.teams_total ? `可选；${terms.value.entryCount(r.teams_total - r.teams_with_photo)}缺少照片，滚榜时显示赛事横幅图` : `全部${terms.value.entry}都有照片`, to: '/console/media', optional: true },
     { ok: r.orgs_total > 0 && r.orgs_with_logo >= r.orgs_total, t: `校徽 ${r.orgs_with_logo} / ${r.orgs_total}`, s: r.orgs_with_logo < r.orgs_total ? `可选；${r.orgs_total - r.orgs_with_logo} 所学校缺少校徽，滚榜时留空` : '全部学校都有校徽', to: '/console/orgs', optional: true },

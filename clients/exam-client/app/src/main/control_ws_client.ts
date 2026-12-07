@@ -24,19 +24,31 @@ export interface ControlWSOptions {
   onConnectionChange?: (connected: boolean) => void
 }
 
+const INITIAL_RETRY_MS = 450
+const MAX_RETRY_MS = 10000
+const CONNECT_TIMEOUT_MS = 10000
+const HEARTBEAT_INTERVAL_MS = 10000
+const RX_STALE_TIMEOUT_MS = 42000
+const UI_OFFLINE_DEBOUNCE_MS = 4500
+
 /**
  * Zero-dependency RFC 6455 WebSocket client for /api/v1/control/ws.
- * Handles HELLO registration, 10s TELEMETRY heartbeats, COMMAND dispatch + ACK replies,
- * and exponential backoff reconnection.
+ * Handles HELLO registration, 10s TELEMETRY + Ping heartbeats, stale-connection detection,
+ * UI offline debouncing against transient packet loss, COMMAND dispatch + ACK replies,
+ * and jittered exponential backoff reconnection.
  */
 export class ControlWSClient {
   private socket: net.Socket | tls.TLSSocket | null = null
-  private connected = false
+  private socketReady = false
+  private reportedConnected = false
   private stopped = false
-  private retryMs = 1000
+  private retryMs = INITIAL_RETRY_MS
   private retryTimer: NodeJS.Timeout | null = null
+  private connectTimeoutTimer: NodeJS.Timeout | null = null
   private heartbeatTimer: NodeJS.Timeout | null = null
+  private offlineDebounceTimer: NodeJS.Timeout | null = null
   private handshakeDone = false
+  private lastRxAt = 0
   private rawBuf = Buffer.alloc(0)
   /** 最近一次连接失败的原因（显示在本机设置里，便于现场排查“连不上服务器”） */
   private lastError = ''
@@ -51,15 +63,41 @@ export class ControlWSClient {
 
   public stop(): void {
     this.stopped = true
-    if (this.retryTimer) clearTimeout(this.retryTimer)
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
-    this.retryTimer = null
-    this.heartbeatTimer = null
+    this.clearTimers()
     if (this.socket) {
+      if (this.socketReady && this.handshakeDone) {
+        try {
+          const closePayload = Buffer.alloc(2)
+          closePayload.writeUInt16BE(1000, 0)
+          this.socket.write(encodeClientControlFrame(0x08, closePayload))
+        } catch {
+          // ignore close frame write error during shutdown
+        }
+      }
       this.socket.destroy()
       this.socket = null
     }
-    this.setConnected(false)
+    this.socketReady = false
+    this.setReportedConnected(false, true)
+  }
+
+  private clearTimers(): void {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+    if (this.connectTimeoutTimer) {
+      clearTimeout(this.connectTimeoutTimer)
+      this.connectTimeoutTimer = null
+    }
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+    if (this.offlineDebounceTimer) {
+      clearTimeout(this.offlineDebounceTimer)
+      this.offlineDebounceTimer = null
+    }
   }
 
   public getLastError(): { message: string; at: number } {
@@ -73,11 +111,11 @@ export class ControlWSClient {
   }
 
   public isConnected(): boolean {
-    return this.connected
+    return this.reportedConnected
   }
 
   public sendJSON(obj: Record<string, unknown>): boolean {
-    if (!this.socket || !this.connected || !this.handshakeDone) return false
+    if (!this.socket || !this.socketReady || !this.handshakeDone) return false
     try {
       const frame = encodeClientTextFrame(JSON.stringify(obj))
       this.socket.write(frame)
@@ -103,7 +141,7 @@ export class ControlWSClient {
   }
 
   public sendHelloNow(): void {
-    if (this.connected) {
+    if (this.socketReady) {
       this.sendJSON({
         ver: 1,
         msg_id: `hello_${Date.now()}`,
@@ -114,10 +152,40 @@ export class ControlWSClient {
     }
   }
 
-  private setConnected(next: boolean): void {
-    if (this.connected !== next) {
-      this.connected = next
-      this.opts.onConnectionChange?.(next)
+  private setReportedConnected(next: boolean, immediate = false): void {
+    if (next) {
+      if (this.offlineDebounceTimer) {
+        clearTimeout(this.offlineDebounceTimer)
+        this.offlineDebounceTimer = null
+      }
+      if (!this.reportedConnected) {
+        this.reportedConnected = true
+        this.opts.onConnectionChange?.(true)
+      }
+      return
+    }
+
+    if (immediate || !this.reportedConnected) {
+      if (this.offlineDebounceTimer) {
+        clearTimeout(this.offlineDebounceTimer)
+        this.offlineDebounceTimer = null
+      }
+      if (this.reportedConnected) {
+        this.reportedConnected = false
+        this.opts.onConnectionChange?.(false)
+      }
+      return
+    }
+
+    // Hold reported online state briefly across transient packet-loss reconnects so UI does not flicker.
+    if (!this.offlineDebounceTimer) {
+      this.offlineDebounceTimer = setTimeout(() => {
+        this.offlineDebounceTimer = null
+        if (!this.socketReady && this.reportedConnected) {
+          this.reportedConnected = false
+          this.opts.onConnectionChange?.(false)
+        }
+      }, UI_OFFLINE_DEBOUNCE_MS)
     }
   }
 
@@ -137,12 +205,24 @@ export class ControlWSClient {
     const wsKey = crypto.randomBytes(16).toString('base64')
 
     this.handshakeDone = false
+    this.socketReady = false
     this.rawBuf = Buffer.alloc(0)
 
     const sock = isSecure
       ? tls.connect({ host, port, servername: host })
       : net.createConnection({ host, port })
     this.socket = sock
+    sock.setNoDelay(true)
+    sock.setKeepAlive(true, 15000)
+
+    if (this.connectTimeoutTimer) clearTimeout(this.connectTimeoutTimer)
+    this.connectTimeoutTimer = setTimeout(() => {
+      this.connectTimeoutTimer = null
+      if (!this.handshakeDone && this.socket === sock) {
+        this.fail(`连接握手超时（${host}:${port}）`)
+        sock.destroy()
+      }
+    }, CONNECT_TIMEOUT_MS)
 
     const hello = this.opts.getHelloPayload()
     const qs = new URLSearchParams({
@@ -169,10 +249,16 @@ export class ControlWSClient {
     })
 
     sock.on('data', (chunk: Buffer) => {
+      if (this.socket !== sock) return
+      this.lastRxAt = Date.now()
       this.rawBuf = Buffer.concat([this.rawBuf, chunk])
       if (!this.handshakeDone) {
         const headerEnd = this.rawBuf.indexOf('\r\n\r\n')
         if (headerEnd < 0) return
+        if (this.connectTimeoutTimer) {
+          clearTimeout(this.connectTimeoutTimer)
+          this.connectTimeoutTimer = null
+        }
         const head = this.rawBuf.subarray(0, headerEnd).toString('utf-8')
         if (!head.startsWith('HTTP/1.1 101')) {
           this.fail(`服务器拒绝连接：${head.split('\r\n')[0] || '响应无效'}（地址 ${u.host} 可能不是竞赛助手服务器，或中间有代理）`)
@@ -181,23 +267,36 @@ export class ControlWSClient {
         }
         this.rawBuf = this.rawBuf.subarray(headerEnd + 4)
         this.handshakeDone = true
-        this.retryMs = 1000
+        this.socketReady = true
+        this.retryMs = INITIAL_RETRY_MS
         this.lastError = ''
-        this.setConnected(true)
+        this.setReportedConnected(true)
         this.sendHelloNow()
         this.startHeartbeat()
       }
       this.drainFrames()
     })
 
+    let disconnected = false
     const onDisconnect = () => {
+      if (disconnected) return
+      disconnected = true
+      if (this.connectTimeoutTimer) {
+        clearTimeout(this.connectTimeoutTimer)
+        this.connectTimeoutTimer = null
+      }
       if (this.heartbeatTimer) {
         clearInterval(this.heartbeatTimer)
         this.heartbeatTimer = null
       }
-      this.setConnected(false)
-      this.socket = null
-      this.scheduleReconnect()
+      if (this.socket === sock) {
+        this.socket = null
+        this.socketReady = false
+      }
+      if (!this.stopped) {
+        this.setReportedConnected(false, false)
+        this.scheduleReconnect()
+      }
     }
 
     sock.on('close', onDisconnect)
@@ -208,7 +307,7 @@ export class ControlWSClient {
         EHOSTUNREACH: '主机不可达（网段不通）',
         ENETUNREACH: '网络不可达',
         ENOTFOUND: '域名无法解析',
-        ECONNRESET: '连接被重置（防火墙或代理中断）',
+        ECONNRESET: '连接被重置（网络丢包或中间设备中断）'
       }
       this.fail(`无法连接 ${host}:${port}：${hint[err.code || ''] || err.message}`)
       sock.destroy()
@@ -218,26 +317,40 @@ export class ControlWSClient {
   private startHeartbeat(): void {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     this.heartbeatTimer = setInterval(() => {
-      if (this.connected) {
-        const hello = this.opts.getHelloPayload()
-        this.sendJSON({
-          ver: 1,
-          msg_id: `tele_${Date.now()}`,
-          kind: 'TELEMETRY',
-          payload: {
-            ...hello,
-            telemetry: this.opts.getTelemetryPayload()
-          },
-          ts: Date.now()
-        })
+      if (!this.socket || !this.socketReady) return
+      if (this.lastRxAt > 0 && Date.now() - this.lastRxAt > RX_STALE_TIMEOUT_MS) {
+        this.fail('控制通道长时间未收到服务端响应帧，主动快速重连')
+        this.socket.destroy()
+        return
       }
-    }, 10000)
+      try {
+        // Send lightweight Ping so server replies Pong (refreshing both sides' liveness timestamps)
+        this.socket.write(encodeClientControlFrame(0x09, Buffer.from('hb')))
+      } catch {
+        this.socket.destroy()
+        return
+      }
+      const hello = this.opts.getHelloPayload()
+      this.sendJSON({
+        ver: 1,
+        msg_id: `tele_${Date.now()}`,
+        kind: 'TELEMETRY',
+        payload: {
+          ...hello,
+          telemetry: this.opts.getTelemetryPayload()
+        },
+        ts: Date.now()
+      })
+    }, HEARTBEAT_INTERVAL_MS)
   }
 
   private scheduleReconnect(): void {
     if (this.stopped || this.retryTimer) return
-    const wait = this.retryMs
-    this.retryMs = Math.min(15000, this.retryMs * 2)
+    const base = this.retryMs
+    this.retryMs = Math.min(MAX_RETRY_MS, Math.round(this.retryMs * 1.8))
+    // Add ±18% jitter to avoid thundering-herd reconnect storms when a lab switch recovers
+    const jitter = 0.82 + Math.random() * 0.36
+    const wait = Math.max(250, Math.round(base * jitter))
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null
       this.connect()
@@ -286,7 +399,13 @@ export class ControlWSClient {
         return
       } else if (opcode === 0x09) {
         // Ping -> Pong
-        this.socket?.write(encodeClientControlFrame(0x0a, payload))
+        try {
+          this.socket?.write(encodeClientControlFrame(0x0a, payload))
+        } catch {
+          // ignore
+        }
+      } else if (opcode === 0x0a) {
+        // Pong received; lastRxAt already refreshed above
       } else if (opcode === 0x01) {
         this.handleTextMessage(payload.toString('utf-8'))
       }

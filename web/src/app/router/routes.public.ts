@@ -36,6 +36,12 @@ export const publicRoutes: RouteRecordRaw[] = [
         meta: { title: '实时榜单' },
       },
       {
+        path: 'photo-live',
+        name: 'portal-photo-live',
+        component: () => import('@/pages/public/PhotoLivePage.vue'),
+        meta: { title: '照片直播' },
+      },
+      {
         path: 'register',
         name: 'portal-register',
         component: () => import('@/pages/public/RegisterPage.vue'),

@@ -8,6 +8,7 @@ const state = ref<any>({
   demo_mode: false,
   free_mode: false,
   allow_window_controls: true,
+  can_request_exit: true,
   is_maximized: false,
   client_id: 'pc_local',
   primary_ip: '',
@@ -34,6 +35,9 @@ const localUiOverride = ref<Partial<{
   show_contestant_info: boolean
   enable_overview: boolean
   enable_statements: boolean
+  enable_print: boolean
+  enable_helpdesk: boolean
+  default_home_url: string
   theme: 'light' | 'dark'
 }>>({})
 
@@ -45,6 +49,9 @@ const uiCfg = computed(() => {
     show_contestant_info: localUiOverride.value.show_contestant_info ?? (srv.show_contestant_info !== false),
     enable_overview: localUiOverride.value.enable_overview ?? Boolean(srv.enable_overview),
     enable_statements: localUiOverride.value.enable_statements ?? Boolean(srv.enable_statements),
+    enable_print: localUiOverride.value.enable_print ?? (srv.enable_print !== false),
+    enable_helpdesk: localUiOverride.value.enable_helpdesk ?? (srv.enable_helpdesk !== false),
+    default_home_url: (localUiOverride.value.default_home_url ?? String(srv.default_home_url || '')).trim(),
     theme: localUiOverride.value.theme ?? (srv.theme === 'dark' ? 'dark' : 'light')
   }
 })
@@ -60,7 +67,7 @@ const verifyName = ref('')
 const statusMsg = ref('')
 
 // Clean single-view panel state: 'oj' is the clean browser; other tools live in the top-right dropdown menu (no tabs)
-type WorkspacePanel = 'oj' | 'overview' | 'pdf' | 'print' | 'help' | 'learn'
+type WorkspacePanel = 'oj' | 'overview' | 'pdf' | 'print' | 'help'
 const activePanel = ref<WorkspacePanel>('oj')
 const webviewInitialUrl = ref('')
 const displayedUrl = ref('')
@@ -81,11 +88,14 @@ const adminPinVerified = ref(false)
 const adminPinChecking = ref(false)
 const pinError = ref('')
 let pinDialogSequence = 0
-const learnError = ref('')
 const showExitConfirm = ref(false)
 const EXIT_CONFIRM_PHRASE = '退出考试'
 const exitConfirmInput = ref('')
+const exitErrorMsg = ref('')
 const canConfirmExit = computed(() => exitConfirmInput.value.trim() === EXIT_CONFIRM_PHRASE)
+const bannerImgFailed = ref(false)
+const blockedRedirectHint = ref('')
+let blockedHintTimer: ReturnType<typeof setTimeout> | null = null
 
 // Print & Helpdesk enhanced states (Doc 15 §1.3 & prototype/client-exam.html)
 const printInputTab = ref<'paste' | 'file'>('paste')
@@ -107,7 +117,6 @@ const helpText = ref('')
 const activeHelpTicket = ref<{ id: string; category: string; createdAt: string } | null>(null)
 const urgentLockSec = ref(0)
 let urgentTimer: ReturnType<typeof setInterval> | null = null
-const superPass = ref('')
 const noticeDialog = ref<HTMLElement | null>(null)
 const noticeConfirmButton = ref<HTMLButtonElement | null>(null)
 
@@ -123,8 +132,19 @@ const popupNotice = computed(() => {
 
 const api = (window as any).xcpcExamBridge
 
+function resolveServerUrl(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.trim() : ''
+  if (!s) return ''
+  if (/^(https?:|data:|blob:)/i.test(s)) return s
+  const base = String(state.value.server_base || 'http://127.0.0.1:8080').replace(/\/+$/, '')
+  if (s.startsWith('/')) return `${base}${s}`
+  return `${base}/${s}`
+}
+
 const contestName = computed(() => state.value.bootstrap?.contest?.name || 'XCPC 程序设计竞赛')
-const bannerUrl = computed(() => state.value.bootstrap?.contest?.banner_url || '')
+const bannerUrl = computed(() => resolveServerUrl(state.value.bootstrap?.contest?.banner_url))
+const statementPdfUrl = computed(() => resolveServerUrl(state.value.bootstrap?.contest?.statement_pdf_url))
+watch(bannerUrl, () => { bannerImgFailed.value = false })
 const controlMode = computed(() => state.value.bootstrap?.contest?.control_mode || 'AUTO')
 const seatCode = computed(() => state.value.bootstrap?.seat_binding?.seat_code || '待登记')
 const roomName = computed(() => state.value.bootstrap?.seat_binding?.room_name || '未分配机房')
@@ -141,7 +161,7 @@ const gender = computed(() => state.value.bootstrap?.seat_binding?.gender || '')
 const orgName = computed(() => state.value.bootstrap?.seat_binding?.organization || '')
 const className = computed(() => state.value.bootstrap?.seat_binding?.class_name || '')
 const ojUsername = computed(() => state.value.bootstrap?.seat_binding?.oj_username || '')
-const avatarUrl = computed(() => state.value.bootstrap?.seat_binding?.avatar_url || '')
+const avatarUrl = computed(() => resolveServerUrl(state.value.bootstrap?.seat_binding?.avatar_url))
 const avatarInitial = computed(() => (teamName.value || 'X').trim().slice(0, 1).toUpperCase())
 
 const isBrowserWorkspace = computed(
@@ -154,15 +174,24 @@ const activePanelTitle = computed(() => {
     case 'pdf': return '电子题面'
     case 'print': return '代码打印'
     case 'help': return '呼叫监考'
-    case 'learn': return '环境学习'
     default: return '评测系统'
   }
 })
 
+function normalizeHomeUrl(raw: string): string {
+  const s = (raw || '').trim()
+  if (!s) return ''
+  if (/^https?:\/\//i.test(s)) return s
+  if (s.startsWith('/')) return resolveServerUrl(s)
+  return `https://${s}`
+}
+
 const defaultOjUrl = computed(() => {
+  const customHome = normalizeHomeUrl(uiCfg.value.default_home_url)
+  if (customHome) return customHome
   const urls: string[] = state.value.bootstrap?.network_policy?.allowed_urls || []
   const domains: string[] = state.value.bootstrap?.network_policy?.allowed_domains || []
-  if (urls.length > 0) return urls[0]
+  if (urls.length > 0) return urls[0].replace(/\/\*$/, '/')
   if (domains.length > 0) return `https://${domains[0].replace(/^\*\./, '')}`
   return `${state.value.server_base || 'http://127.0.0.1:8080'}/portal`
 })
@@ -171,15 +200,22 @@ const firewallBadgeText = computed(() => {
   const gs = state.value.guard_status
   if (state.value.demo_mode) return '演示模式 · 网络不限'
   if (state.value.free_mode || controlMode.value === 'FREE') return '准备期 · 网络不限'
-  if (state.value.self_learning_active || gs?.learning) return '环境学习中'
-  if (!gs?.connected || gs.backend === 'unavailable') return '防火墙守护未连接'
-  if (gs.apply_failed) return '防火墙规则应用失败'
-  if (gs.backend === 'sni_gateway_only') return '守护仅代理模式'
-  if (gs?.enforced) return '网络访问受限'
-  return '防火墙策略未启用'
+  if (state.value.self_learning_active || gs?.learning) return '环境学习中（控制中心已开启）'
+  const polMode = String(state.value.bootstrap?.network_policy?.enforce_mode || 'MANDATORY').toUpperCase()
+  if (polMode === 'DISABLED') return '网络策略不限制'
+  if (polMode === 'AUDIT_ONLY') return '网络访问仅记录'
+  if (!gs?.connected || gs.backend === 'unavailable') return '网络管控初始化中'
+  if (gs.apply_failed) return '防火墙规则应用受阻'
+  if (gs?.enforced) {
+    if (gs.backend === 'dual_firewall_mihomo') return '防火墙与代理双保险生效'
+    if (String(gs.backend || '').startsWith('mihomo')) return 'Mihomo 代理白名单生效'
+    return '系统防火墙白名单生效'
+  }
+  return '网络访问受控就绪'
 })
 
 const canUseWindowControls = computed(() =>
+  !state.value.proctor_lock &&
   Boolean(
     state.value.allow_window_controls ||
       state.value.demo_mode ||
@@ -187,6 +223,10 @@ const canUseWindowControls = computed(() =>
       controlMode.value === 'FREE' ||
       state.value.current_stage === 'RUNNING'
   )
+)
+
+const canRequestExit = computed(() =>
+  !state.value.proctor_lock && state.value.can_request_exit !== false
 )
 
 const countdownText = computed(() => {
@@ -204,14 +244,45 @@ const countdownText = computed(() => {
   return `${h}:${m}:${s}`
 })
 
-// Auto-return to OJ browser if admin disables overview or statements while student is viewing them
+// Auto-return to OJ browser if admin disables overview, statements, print, or helpdesk while student is viewing them
 watch(
-  () => [uiCfg.value.enable_overview, uiCfg.value.enable_statements],
-  ([enOverview, enStmt]) => {
+  () => [uiCfg.value.enable_overview, uiCfg.value.enable_statements, uiCfg.value.enable_print, uiCfg.value.enable_helpdesk],
+  ([enOverview, enStmt, enPrint, enHelp]) => {
     if (activePanel.value === 'overview' && !enOverview) activePanel.value = 'oj'
     if (activePanel.value === 'pdf' && !enStmt) activePanel.value = 'oj'
+    if (!enPrint) {
+      if (activePanel.value === 'print') activePanel.value = 'oj'
+      showPrintModal.value = false
+    }
+    if (!enHelp) {
+      if (activePanel.value === 'help') activePanel.value = 'oj'
+      showHelpModal.value = false
+    }
   }
 )
+
+watch(
+  () => state.value.proctor_lock,
+  (locked) => {
+    if (locked) {
+      showExitConfirm.value = false
+      exitConfirmInput.value = ''
+      showPinModal.value = false
+      showToolsMenu.value = false
+    }
+  }
+)
+
+watch(defaultOjUrl, (nextUrl, prevUrl) => {
+  const fallbackPortal = `${state.value.server_base || 'http://127.0.0.1:8080'}/portal`
+  if (nextUrl && (!webviewInitialUrl.value || webviewInitialUrl.value === fallbackPortal || webviewInitialUrl.value === prevUrl)) {
+    webviewInitialUrl.value = nextUrl
+    displayedUrl.value = nextUrl
+    if (webviewRef.value?.loadURL && isBrowserWorkspace.value) {
+      webviewRef.value.loadURL(nextUrl).catch(() => {})
+    }
+  }
+})
 
 // Real-time sync between <webview> and read-only address bar + navigation buttons
 let cleanupWebviewListeners: (() => void) | null = null
@@ -277,27 +348,35 @@ async function renderQR() {
 function minimizeWindow() { api?.winMinimize?.() }
 function toggleMaximizeWindow() { api?.winToggleMaximize?.() }
 function requestCloseWindow() {
+  if (!canRequestExit.value) return
   showToolsMenu.value = false
   exitConfirmInput.value = ''
+  exitErrorMsg.value = ''
   showExitConfirm.value = true
 }
 function cancelExitConfirm() {
   exitConfirmInput.value = ''
+  exitErrorMsg.value = ''
   showExitConfirm.value = false
 }
 async function confirmExitExam() {
-  if (!canConfirmExit.value) return
-  await api?.confirmQuit?.()
+  if (!canConfirmExit.value || !canRequestExit.value) return
+  const res = await api?.confirmQuit?.()
+  if (res && res.ok === false && res.error) {
+    exitErrorMsg.value = String(res.error)
+  }
 }
 
 function openPanel(panel: WorkspacePanel) {
   showToolsMenu.value = false
   if (panel === 'print') {
+    if (!uiCfg.value.enable_print) return
     statusMsg.value = ''
     showPrintModal.value = true
     return
   }
   if (panel === 'help') {
+    if (!uiCfg.value.enable_helpdesk) return
     statusMsg.value = ''
     showHelpModal.value = true
     return
@@ -525,19 +604,6 @@ async function cancelActiveHelp() {
   }
 }
 
-async function submitSelfLearning() {
-  learnError.value = ''
-  statusMsg.value = ''
-  try {
-    const res = await api?.toggleSelfLearning(superPass.value)
-    superPass.value = ''
-    statusMsg.value = res?.recording ? '已开始环境学习' : `已结束学习并上传 ${res?.uploaded || 0} 条记录`
-  } catch (e: any) {
-    const msg = String(e?.message || '').replace(/^.*Error:\s*/, '')
-    learnError.value = msg ? `无法调整环境学习：${msg}` : '无法调整环境学习，请核对口令后重试'
-  }
-}
-
 async function demoSwitchStage(stage: string) {
   if (api?.demoSetStage) {
     state.value = await api.demoSetStage(stage)
@@ -578,8 +644,33 @@ onMounted(async () => {
       renderQR()
     })
     api.onRequestExitConfirm?.(() => {
+      if (!canRequestExit.value) return
       exitConfirmInput.value = ''
+      exitErrorMsg.value = ''
       showExitConfirm.value = true
+    })
+    api.onNavigationBlocked?.((info: any) => {
+      const target = String(info?.fallback_url || defaultOjUrl.value || '').trim()
+      if (target) {
+        displayedUrl.value = target
+        const wv = webviewRef.value
+        if (wv?.loadURL) {
+          let cur = ''
+          try { cur = typeof wv.getURL === 'function' ? String(wv.getURL() || '') : '' } catch { cur = '' }
+          if (!cur || cur === 'about:blank' || cur.startsWith('chrome-error://')) {
+            wv.loadURL(target).catch(() => {})
+          }
+        } else {
+          webviewInitialUrl.value = target
+        }
+      }
+      const label = info?.recovered_to === 'previous' ? '上一页' : '默认主页'
+      blockedRedirectHint.value = `已拦截白名单外网页访问，自动跳转回${label}`
+      if (blockedHintTimer) clearTimeout(blockedHintTimer)
+      blockedHintTimer = setTimeout(() => {
+        blockedRedirectHint.value = ''
+        blockedHintTimer = null
+      }, 4500)
     })
   }
   webviewInitialUrl.value = defaultOjUrl.value
@@ -594,6 +685,7 @@ onBeforeUnmount(() => {
   if (clockTimer) clearInterval(clockTimer)
   if (urgentTimer) clearInterval(urgentTimer)
   if (deviceStatusTimer) clearInterval(deviceStatusTimer)
+  if (blockedHintTimer) clearTimeout(blockedHintTimer)
 })
 </script>
 
@@ -690,12 +782,14 @@ onBeforeUnmount(() => {
               电子题面
             </button>
             <button
+              v-if="uiCfg.enable_print"
               class="menu-item"
               @click="openPanel('print')"
             >
               代码打印（剩余 {{ Math.max(0, printQuotaMax - printUsedPages) }} 页）
             </button>
             <button
+              v-if="uiCfg.enable_helpdesk"
               class="menu-item"
               @click="openPanel('help')"
             >
@@ -709,28 +803,21 @@ onBeforeUnmount(() => {
               机位核验二维码
             </button>
             <div class="menu-divider"></div>
-            <button
-              class="menu-item"
-              :class="{ active: activePanel === 'learn' }"
-              @click="openPanel('learn')"
-            >
-              {{ state.self_learning_active ? '环境学习中' : '环境学习' }}
-            </button>
             <button class="menu-item" @click="toggleThemeFromMenu">
               {{ uiCfg.theme === 'light' ? '切换深色' : '切换浅色' }}
             </button>
           </div>
         </div>
 
-        <!-- Standard Browser Window Controls (Enabled in FREE / Demo / RUNNING) -->
+        <!-- Standard Browser Window Controls (Minimize/Maximize in FREE/Demo/RUNNING; Close on ALL pages except remote proctor lock) -->
         <template v-if="canUseWindowControls">
           <button class="win-ctrl" title="最小化" @click="minimizeWindow">—</button>
           <button class="win-ctrl" :title="state.is_maximized ? '还原' : '最大化'" @click="toggleMaximizeWindow">
             {{ state.is_maximized ? '❐' : '□' }}
           </button>
-          <button class="win-ctrl win-close" title="退出考试" @click="requestCloseWindow">✕</button>
         </template>
-        <span v-else class="lock-chip">已锁屏</span>
+        <span v-else class="lock-chip">{{ state.proctor_lock ? '监考锁屏' : '已锁屏' }}</span>
+        <button v-if="canRequestExit" class="win-ctrl win-close" title="退出考试" @click="requestCloseWindow">✕</button>
       </div>
     </header>
 
@@ -813,7 +900,7 @@ onBeforeUnmount(() => {
         :registration-seats="state.bootstrap?.registration_seats"
         :displaced-notice="state.displaced_notice"
         @claim="claimRegistrationSeat"
-        @open-learn="demoSwitchStage('FREE_MODE')"
+        @open-settings="openLocalSettings"
       />
 
       <!-- B. OMS CLEAN BROWSER WORKSPACE (RUNNING / FREE_MODE, ZERO TABS) -->
@@ -862,6 +949,7 @@ onBeforeUnmount(() => {
                 class="oms-url-readonly"
                 aria-label="当前网页地址（只读）"
               />
+              <span v-if="blockedRedirectHint" class="nav-blocked-pill">{{ blockedRedirectHint }}</span>
             </div>
           </div>
 
@@ -899,7 +987,7 @@ onBeforeUnmount(() => {
                 <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap;">
                   <button class="btn-blue" @click="activePanel = 'oj'">返回评测</button>
                   <button v-if="uiCfg.enable_statements" class="btn-outline" @click="activePanel = 'pdf'">查看题面</button>
-                  <button class="btn-outline" @click="activePanel = 'print'">打印代码</button>
+                  <button v-if="uiCfg.enable_print" class="btn-outline" @click="openPanel('print')">打印代码</button>
                 </div>
               </section>
 
@@ -909,7 +997,6 @@ onBeforeUnmount(() => {
                   <div v-else class="dossier-avatar fallback">{{ avatarInitial }}</div>
                 </div>
                 <div v-if="uiCfg.show_contestant_info" class="dossier-info">
-                  <div class="dossier-seat">{{ seatCode }}</div>
                   <div class="dossier-name">{{ contestantName }}</div>
                   <div class="dossier-kv-list">
                     <div class="dossier-kv"><span>考号</span><strong class="mono">{{ examNo || '—' }}</strong></div>
@@ -917,8 +1004,6 @@ onBeforeUnmount(() => {
                     <div class="dossier-kv"><span>学校</span><strong>{{ orgName || '—' }}</strong></div>
                     <div class="dossier-kv"><span>姓名</span><strong>{{ contestantName }}</strong></div>
                     <div class="dossier-kv"><span>性别</span><strong>{{ gender || '—' }}</strong></div>
-                    <div class="dossier-kv"><span>学号</span><strong class="mono">{{ studentNo || '—' }}</strong></div>
-                    <div class="dossier-kv"><span>机位号</span><strong class="mono">{{ seatCode }}</strong></div>
                   </div>
                 </div>
               </aside>
@@ -928,8 +1013,8 @@ onBeforeUnmount(() => {
           <!-- Panel: PDF Statements (only when enabled in Admin) -->
           <div v-else-if="activePanel === 'pdf' && uiCfg.enable_statements" class="pane-scroll" style="display:flex;flex-direction:column;">
             <iframe
-              v-if="state.bootstrap?.contest?.statement_pdf_url"
-              :src="state.bootstrap.contest.statement_pdf_url"
+              v-if="statementPdfUrl"
+              :src="statementPdfUrl"
               style="flex:1;width:100%;border:1px solid var(--border);border-radius:10px;background:#fff;"
             ></iframe>
             <div v-else class="oms-card" style="text-align:center;padding:48px;color:var(--muted);">
@@ -971,22 +1056,6 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
-
-          <!-- Panel: Maintenance / Self-Learning -->
-          <div v-else-if="activePanel === 'learn'" class="pane-scroll">
-            <div class="oms-card" style="max-width:560px;margin:0 auto;">
-              <h3 style="margin-top:0;">环境学习</h3>
-              <p class="muted-p">学习期间，考试机可访问外部网站，并记录访问过的网站。</p>
-              <input type="password" v-model="superPass" class="oms-input" style="width:100%;box-sizing:border-box;" placeholder="维护口令" />
-              <div style="display:flex;align-items:center;gap:12px;margin-top:12px;">
-                <button class="btn-blue" @click="submitSelfLearning">
-                  {{ state.self_learning_active ? '结束学习' : '开始学习' }}
-                </button>
-                <span v-if="learnError" style="color:#dc2626;font-size:13px;">{{ learnError }}</span>
-                <span v-else-if="statusMsg" style="color:#059669;font-size:13px;">{{ statusMsg }}</span>
-              </div>
-            </div>
-          </div>
         </div>
       </template>
 
@@ -1004,8 +1073,8 @@ onBeforeUnmount(() => {
 
         <div class="lock-stage">
           <!-- Integrated Banner Header (Custom Banner Image or Ceremonial Default Gradient Banner) -->
-          <div class="oms-banner-hero" :class="{ 'has-img': Boolean(bannerUrl) }">
-            <img v-if="bannerUrl" :src="bannerUrl" :alt="contestName" class="banner-hero-img" />
+          <div class="oms-banner-hero" :class="{ 'has-img': Boolean(bannerUrl && !bannerImgFailed) }">
+            <img v-if="bannerUrl && !bannerImgFailed" :src="bannerUrl" :alt="contestName" class="banner-hero-img" @error="bannerImgFailed = true" />
             <div class="banner-hero-overlay">
               <span class="banner-badge">{{ roomName }} · {{ controlMode === 'AUTO' ? '按时间表自动' : controlMode === 'FREE' ? '准备期' : '手动推进' }}</span>
               <div class="banner-contest-title">{{ contestName }}</div>
@@ -1068,14 +1137,13 @@ onBeforeUnmount(() => {
               </template>
             </section>
 
-            <!-- Right Configurable OMS Candidate Dossier Card (No Fixed QR) -->
+            <!-- Right Configurable OMS Candidate Dossier Card (No Duplicate Seat Code; Enlarged Name; No StudentNo/Seat Row) -->
             <aside v-if="showSideDossier" class="oms-card dossier-card">
               <div v-if="uiCfg.show_avatar" class="dossier-avatar-wrap">
                 <img v-if="avatarUrl" :src="avatarUrl" class="dossier-avatar" alt="选手头像" />
                 <div v-else class="dossier-avatar fallback">{{ avatarInitial }}</div>
               </div>
               <div v-if="uiCfg.show_contestant_info" class="dossier-info">
-                <div class="dossier-seat">{{ seatCode }}</div>
                 <div class="dossier-name">{{ contestantName }}</div>
                 <div class="dossier-kv-list">
                   <div class="dossier-kv"><span>考号</span><strong class="mono">{{ examNo || '—' }}</strong></div>
@@ -1083,8 +1151,6 @@ onBeforeUnmount(() => {
                   <div class="dossier-kv"><span>学校</span><strong>{{ orgName || '—' }}</strong></div>
                   <div class="dossier-kv"><span>姓名</span><strong>{{ contestantName }}</strong></div>
                   <div class="dossier-kv"><span>性别</span><strong>{{ gender || '—' }}</strong></div>
-                  <div class="dossier-kv"><span>学号</span><strong class="mono">{{ studentNo || '—' }}</strong></div>
-                  <div class="dossier-kv"><span>机位号</span><strong class="mono">{{ seatCode }}</strong></div>
                 </div>
               </div>
             </aside>
@@ -1224,9 +1290,9 @@ onBeforeUnmount(() => {
             <div v-if="!state.ws_connected && state.ws_last_error?.message" style="color:#b42318;">最近错误：{{ state.ws_last_error.message }}<span v-if="state.ws_last_error.at" class="mono">（{{ new Date(state.ws_last_error.at).toLocaleTimeString() }}）</span></div>
             <div>本机标识：<strong class="mono">{{ state.client_id }}</strong></div>
             <div>绑定机位：<strong class="mono">{{ roomName }} · {{ seatCode }}</strong></div>
+            <div>网络管控：<strong>{{ firewallBadgeText }}</strong></div>
           </div>
           <div class="dlg-foot">
-            <button class="btn-outline" @click="openPanel('learn'); closeLocalSettings()">打开环境学习</button>
             <button class="btn-blue" @click="closeLocalSettings">完成</button>
           </div>
         </template>
@@ -1252,6 +1318,7 @@ onBeforeUnmount(() => {
             autocomplete="off"
             @keydown.enter="confirmExitExam"
           />
+          <div v-if="exitErrorMsg" style="color:#dc2626;font-size:12.5px;margin-top:6px;">{{ exitErrorMsg }}</div>
         </div>
         <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
           <button class="btn-outline" @click="cancelExitConfirm">取消</button>
@@ -1704,6 +1771,17 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   background: var(--surface-alt);
 }
+.nav-blocked-pill {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+  white-space: nowrap;
+}
 .url-lock-ic {
   font-size: 12px;
   opacity: 0.75;
@@ -2018,9 +2096,10 @@ onBeforeUnmount(() => {
   color: var(--accent);
 }
 .dossier-name {
-  font-size: 22px;
+  font-size: 30px;
   font-weight: 900;
-  margin-top: 4px;
+  line-height: 1.25;
+  margin-top: 2px;
 }
 .dossier-info {
   width: 100%;

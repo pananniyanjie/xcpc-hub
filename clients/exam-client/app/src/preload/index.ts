@@ -15,6 +15,9 @@ contextBridge.exposeInMainWorld('xcpcExamBridge', {
   onRequestLocalSettings: (cb: () => void) => {
     ipcRenderer.on('exam:request-local-settings', () => cb())
   },
+  onFocusRegistration: (cb: () => void) => {
+    ipcRenderer.on('exam:focus-registration', () => cb())
+  },
   verifyAdminPin: (pin: string) => ipcRenderer.invoke('exam:verify-admin-pin', pin),
   advanceCheckin: (targetStage: string, verifyInputs?: Record<string, string>) =>
     ipcRenderer.invoke('exam:advance-checkin', targetStage, verifyInputs || {}),
@@ -32,9 +35,10 @@ contextBridge.exposeInMainWorld('xcpcExamBridge', {
     ipcRenderer.invoke('exam:helpdesk', payload),
   getDeviceStatus: () => ipcRenderer.invoke('exam:device-status'),
   cancelHelpdesk: (ticketId: string) => ipcRenderer.invoke('exam:cancel-help', ticketId),
-  toggleSelfLearning: (superPassword: string) =>
-    ipcRenderer.invoke('exam:toggle-learning', superPassword),
   refreshBootstrap: () => ipcRenderer.invoke('exam:refresh-bootstrap'),
+  onNavigationBlocked: (cb: (info: unknown) => void) => {
+    ipcRenderer.on('exam:navigation-blocked', (_ev: unknown, data: unknown) => cb(data))
+  },
   onStateUpdated: (cb: (state: unknown) => void) => {
     ipcRenderer.on('exam:state-updated', (_ev: unknown, data: unknown) => cb(data))
   }

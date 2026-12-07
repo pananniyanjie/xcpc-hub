@@ -117,7 +117,7 @@ func (s *Service) ListRegistrationSeats(contestID, roomFilter string) (Registrat
 		LEFT JOIN teams t ON t.contest_id = sa.contest_id AND t.id = sa.team_id
 		LEFT JOIN organizations o ON o.contest_id = t.contest_id AND o.id = t.org_id
 		LEFT JOIN devices d ON d.seat_id = st.id AND d.client_type = 'exam'
-		WHERE st.status != 'disabled'
+		WHERE st.status != 'disabled' AND COALESCE(r.enabled, 1) = 1
 	`
 	args := []interface{}{contestID}
 	if roomFilter != "" {

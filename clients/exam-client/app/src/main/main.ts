@@ -1,5 +1,5 @@
-import { spawn } from 'node:child_process'
-import { timingSafeEqual } from 'node:crypto'
+import { ChildProcess, spawn } from 'node:child_process'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as http from 'node:http'
 import * as https from 'node:https'
@@ -10,11 +10,18 @@ import { BootstrapBundle, LocalConfigStore, NetworkPolicy, RegistrationSeatsSnap
 import { EdgeHLSRecorder } from './hls_recorder'
 import { EnvironmentBaselineCollector } from './self_learning'
 import { LabMachineIdentity, resolveLabMachineIdentity } from './machine_identity'
-import { attachSecureBrowserGuards } from './secure_browser'
-import { GuardIPCClient } from './guard_ipc'
+import {
+  attachSecureBrowserGuards,
+  type BlockedNavigationEvent,
+  type BrowserEnforceMode,
+  type SecureBrowserGuardHandle
+} from './secure_browser'
+import { GuardIPCClient, GuardStatus } from './guard_ipc'
 import { ControlWSClient, ControlWSCommand, DEFER_RESULT } from './control_ws_client'
 import { RuntimeProctorMonitor } from './runtime_monitor'
 import { EXAM_SESSION_PARTITION, isAuthOrSessionCookie, observeCookieSession } from './cookie_audit'
+import { isPolicyActivelyBlocking, MihomoSupervisor } from './mihomo_manager'
+import { buildDomExtractionScript, evaluateDomIdentityMatch } from './dom_identity'
 
 // Safe Demo Mode: windowed with title bar, never fullscreen/alwaysOnTop, never locks OS firewall, easy Ctrl+Shift+Q / Alt+F4 / X exit
 const isDemoMode = process.argv.includes('--demo') || process.env.XCPC_DEMO_MODE === '1'
@@ -73,6 +80,10 @@ const configStore = new LocalConfigStore(path.join(dataRoot, 'config'))
 const hlsRecorder = new EdgeHLSRecorder(path.join(dataRoot, 'hls_video'))
 const learningCollector = new EnvironmentBaselineCollector()
 const guardIPC = new GuardIPCClient(undefined, !isDemoMode)
+const mihomoSupervisor = new MihomoSupervisor(dataRoot, Number(process.env.XCPC_MIHOMO_PORT || 19532), !isDemoMode)
+let guardChild: ChildProcess | null = null
+let lastAppliedSessionProxyKey = ''
+const reportedDomMismatches = new Set<string>()
 
 let mainWindow: any = null
 let contestBrowserWindow: any = null
@@ -162,6 +173,26 @@ function isFreeMode(): boolean {
   return (bootstrap?.contest?.control_mode || '').toUpperCase() === 'FREE' || currentStage === 'FREE_MODE'
 }
 
+function focusRegistrationWindowNow(): void {
+  if (!mainWindow || mainWindow.isDestroyed() || proctorLock) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.moveTop()
+  mainWindow.focus()
+  mainWindow.webContents?.focus()
+  mainWindow.webContents?.send('exam:focus-registration')
+}
+
+function scheduleRegistrationFocusBurst(): void {
+  focusRegistrationWindowNow()
+  setTimeout(() => {
+    if (currentStage === 'SEAT_REGISTRATION') focusRegistrationWindowNow()
+  }, 120)
+  setTimeout(() => {
+    if (currentStage === 'SEAT_REGISTRATION') focusRegistrationWindowNow()
+  }, 380)
+}
+
 function applyWindowModeForStage(stage: string): void {
   if (!mainWindow || mainWindow.isDestroyed()) return
   // 锁屏期间阶段切换不得解除置顶
@@ -179,7 +210,7 @@ function applyWindowModeForStage(stage: string): void {
     mainWindow.show()
     mainWindow.setAlwaysOnTop(true, 'screen-saver')
     mainWindow.setFullScreen(true)
-    mainWindow.focus()
+    scheduleRegistrationFocusBurst()
     return
   }
 
@@ -205,9 +236,7 @@ function applyWindowModeForStage(stage: string): void {
       })
     }
     if (stage === 'SEAT_REGISTRATION') {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.show()
-      mainWindow.focus()
+      scheduleRegistrationFocusBurst()
     }
     return
   }
@@ -298,7 +327,8 @@ async function verifyExamAdminPin(value: unknown): Promise<{ verified: boolean; 
   }
   if (!cid) return { verified: false, error: '尚未获取当前赛事，请先连接服务器。' }
 
-  let expected: string
+  let expected = ''
+  let expectedSha = (bootstrap?.maintenance_pin_sha256 || '').trim().toLowerCase()
   const sequence = ++adminPinReadSequence
   try {
     // Refresh contest settings without triggering device registration or a window-mode change.
@@ -307,26 +337,38 @@ async function verifyExamAdminPin(value: unknown): Promise<{ verified: boolean; 
       return { verified: false, error: '未能读取当前赛事的维护口令，请核对服务器和赛事。' }
     }
     expected = rememberAdminPin(cid, sequence, fresh.client_admin_pin)
-    if (bootstrap?.local_server_base === serverBase && bootstrap.contest.id === cid && bootstrap.client_admin_pin !== expected) {
-      bootstrap.client_admin_pin = expected
-      configStore.saveBootstrap(bootstrap)
+    if (typeof fresh.maintenance_pin_sha256 === 'string' && fresh.maintenance_pin_sha256.trim()) {
+      expectedSha = fresh.maintenance_pin_sha256.trim().toLowerCase()
     }
-    if (!expected) return { verified: false, error: '当前赛事尚未提供维护口令，请核对后台赛事设置。' }
+    if (bootstrap?.local_server_base === serverBase && bootstrap.contest.id === cid) {
+      if (bootstrap.client_admin_pin !== expected || bootstrap.maintenance_pin_sha256 !== expectedSha) {
+        bootstrap.client_admin_pin = expected
+        bootstrap.maintenance_pin_sha256 = expectedSha
+        configStore.saveBootstrap(bootstrap)
+      }
+    }
+    if (!expected && !expectedSha) return { verified: false, error: '当前赛事尚未提供维护口令，请核对后台维护密码设置。' }
   } catch (error) {
     if ((error instanceof HttpResponseError && error.status < 500) || error instanceof SyntaxError) {
-      return { verified: false, error: '服务器未能验证当前赛事的维护口令，请核对服务器和赛事。' }
+      return { verified: false, error: '服务器未能验证当前维护口令，请核对服务器和赛事。' }
     }
     expected = latestAdminPin?.contestId === cid
       ? latestAdminPin.pin
       : (bootstrap?.local_server_base === serverBase && bootstrap.contest.id === cid ? bootstrap.client_admin_pin || '' : '')
-    if (!expected) {
-      return { verified: false, error: '服务器暂时不可用，本机还没有当前赛事的维护口令缓存。' }
+    if (!expected && !expectedSha) {
+      return { verified: false, error: '服务器暂时不可用，本机还没有维护口令缓存。' }
     }
   }
 
-  const supplied = Buffer.from(entered)
-  const saved = Buffer.from(expected)
-  if (supplied.length === saved.length && timingSafeEqual(supplied, saved)) return { verified: true }
+  if (expected) {
+    const supplied = Buffer.from(entered)
+    const saved = Buffer.from(expected)
+    if (supplied.length === saved.length && timingSafeEqual(supplied, saved)) return { verified: true }
+  }
+  if (expectedSha) {
+    const suppliedSha = createHash('sha256').update(`xcpc-maint-v1:${entered}`, 'utf-8').digest('hex')
+    if (suppliedSha === expectedSha) return { verified: true }
+  }
   return { verified: false, error: '维护口令有误，请重新输入。' }
 }
 
@@ -362,7 +404,8 @@ function flushOfflineEvents(): Promise<void> {
 async function flushOfflineAndGuardAlerts(): Promise<void> {
   try {
     const guardEvs = await guardIPC.drainAuditEvents()
-    for (const ev of guardEvs) {
+    const mihomoEvs = mihomoSupervisor.drainAuditEvents()
+    for (const ev of [...guardEvs, ...mihomoEvs]) {
       configStore.appendOfflineEvent({
         alert_type: ev.type || 'NETWORK_POLICY_BLOCKED',
         severity: 'HIGH',
@@ -376,16 +419,178 @@ async function flushOfflineAndGuardAlerts(): Promise<void> {
   }
 }
 
+function findGuardServiceBinary(): string | null {
+  const exe = process.platform === 'win32' ? 'xcpc-guard-svc.exe' : 'xcpc-guard-svc'
+  const candidates: string[] = []
+  if (process.env.XCPC_GUARD_BIN) candidates.push(process.env.XCPC_GUARD_BIN)
+  if (typeof (process as any).resourcesPath === 'string') {
+    candidates.push(path.join((process as any).resourcesPath, 'bin', exe))
+    candidates.push(path.join((process as any).resourcesPath, exe))
+  }
+  candidates.push(
+    path.join(path.dirname(process.execPath), exe),
+    path.join(path.dirname(process.execPath), 'bin', exe),
+    path.resolve(__dirname, '../../bin', exe),
+    path.resolve(__dirname, '../../../guard-service/target/release', exe)
+  )
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c
+  }
+  return null
+}
+
+async function ensureGuardServiceRunning(): Promise<void> {
+  if (isDemoMode) return
+  const ping = await guardIPC.sendCommand('STATUS', 500)
+  if (ping && guardIPC.getStatus().connected) return
+  if (guardChild && guardChild.exitCode === null) return
+
+  const bin = findGuardServiceBinary()
+  if (!bin) return
+  try {
+    const child = spawn(bin, ['--apply-os'], {
+      stdio: 'ignore',
+      windowsHide: true,
+      env: {
+        ...process.env,
+        XCPC_GUARD_BACKUP_PATH: path.join(dataRoot, 'guard_state_backup.json')
+      }
+    })
+    child.on('exit', () => {
+      if (guardChild === child) guardChild = null
+    })
+    guardChild = child
+    await new Promise((r) => setTimeout(r, 320))
+    await guardIPC.sendCommand('STATUS', 700)
+  } catch {
+    guardChild = null
+  }
+}
+
+async function applyExamSessionProxy(effectiveStage: string, np: NetworkPolicy | null): Promise<void> {
+  if (isDemoMode) return
+  try {
+    const examSession = session.fromPartition(EXAM_SESSION_PARTITION)
+    const blocking = isPolicyActivelyBlocking({
+      stage: effectiveStage,
+      learning: learningCollector.isRecording(),
+      policy: np
+    })
+    const pref = np?.enforce_backend || 'auto'
+    const gs = guardIPC.getStatus()
+    const ms = mihomoSupervisor.getStatus()
+    let hubHost = '127.0.0.1'
+    try {
+      hubHost = new URL(serverBase).hostname
+    } catch {
+      // ignore
+    }
+    if (!blocking) {
+      const key = 'direct'
+      if (lastAppliedSessionProxyKey !== key) {
+        await examSession.setProxy({ mode: 'direct' })
+        lastAppliedSessionProxyKey = key
+      }
+      return
+    }
+    const chosenProxy =
+      pref === 'firewall' && gs.connected
+        ? gs.proxy
+        : ms.active
+          ? ms.proxy_addr
+          : gs.connected
+            ? gs.proxy
+            : ms.proxy_addr
+    const bypass = `<local>;127.0.0.1;localhost;${hubHost}`
+    const key = `proxy:${chosenProxy}|${bypass}`
+    if (lastAppliedSessionProxyKey !== key) {
+      await examSession.setProxy({
+        proxyRules: `http=${chosenProxy};https=${chosenProxy}`,
+        proxyBypassRules: bypass
+      })
+      lastAppliedSessionProxyKey = key
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+function getCombinedGuardStatus(): GuardStatus {
+  const gs = guardIPC.getStatus()
+  const ms = mihomoSupervisor.getStatus()
+  const np = effectiveNetworkPolicy()
+  const pref = np?.enforce_backend || 'auto'
+  const effectiveStage = isFreeMode() ? 'FREE_MODE' : currentStage
+  const learning = learningCollector.isRecording() || gs.learning || ms.learning
+
+  let enforced = false
+  if (pref === 'firewall') {
+    enforced = gs.enforced || ms.enforcing
+  } else if (pref === 'mihomo') {
+    enforced = ms.enforcing || gs.enforced
+  } else {
+    enforced = gs.enforced || ms.enforcing
+  }
+
+  let backend = 'unavailable'
+  if (gs.enforced && ms.enforcing) {
+    backend = 'dual_firewall_mihomo'
+  } else if (gs.enforced) {
+    backend = gs.backend
+  } else if (ms.enforcing) {
+    backend = gs.apply_failed ? `${ms.engine}_fallback` : ms.engine
+  } else if (gs.connected && ms.active) {
+    backend = 'dual_ready'
+  } else if (gs.connected) {
+    backend = gs.backend
+  } else if (ms.active) {
+    backend = ms.engine
+  }
+
+  return {
+    connected: gs.connected || ms.active,
+    stage: effectiveStage,
+    enforced,
+    apply_failed: Boolean(gs.apply_failed && !ms.enforcing),
+    learning,
+    policy_version: Math.max(gs.policy_version, ms.policy_version, Number(np?.policy_version || 1)),
+    backend,
+    proxy: pref === 'firewall' && gs.connected ? gs.proxy : ms.proxy_addr,
+    blocked: gs.blocked + ms.blocked,
+    allowed: gs.allowed + ms.allowed,
+    tamper_heals: gs.tamper_heals + ms.tamper_heals
+  }
+}
+
 async function syncGuardWithCurrentState(): Promise<void> {
   if (isDemoMode) return
-  await guardIPC.syncHub(serverBase)
-  if (!guardIPC.getStatus().connected) return
-  // In FREE mode, explicitly send FREE_MODE stage so guard-service disables network blocking
-  await guardIPC.syncStage(isFreeMode() ? 'FREE_MODE' : currentStage)
+  const effectiveStage = isFreeMode() ? 'FREE_MODE' : currentStage
   const np = effectiveNetworkPolicy()
-  if (np) {
-    await guardIPC.syncNetworkPolicy(np)
+  const pref = np?.enforce_backend || 'auto'
+
+  // Scheme A: Privileged OS Firewall + SNI Gateway (when auto or firewall, or as backup)
+  await ensureGuardServiceRunning()
+  await guardIPC.syncHub(serverBase)
+  if (guardIPC.getStatus().connected) {
+    await guardIPC.syncStage(effectiveStage)
+    await guardIPC.setLearningMode(learningCollector.isRecording())
+    if (np) {
+      await guardIPC.syncNetworkPolicy(np)
+    }
   }
+
+  // Scheme B: Mihomo Core / Embedded Proxy + HKCU System Proxy Backup
+  const guardOwnsSystemProxy = pref !== 'mihomo' && guardIPC.getStatus().enforced
+  await mihomoSupervisor.updateState({
+    hubServerBase: serverBase,
+    stage: effectiveStage,
+    learning: learningCollector.isRecording(),
+    policy: np,
+    extraUrls: getAllowedUrlsForBrowser(),
+    manageSystemProxy: !guardOwnsSystemProxy
+  })
+
+  await applyExamSessionProxy(effectiveStage, np)
 }
 
 /** 与服务器同步时间和启动信息；返回本次是否成功拿到服务器数据（失败时沿用本地缓存，保证考试连续）。 */
@@ -458,6 +663,7 @@ async function syncTimeAndBootstrap(): Promise<boolean> {
   }
   await syncGuardWithCurrentState()
   if (ok) await flushOfflineAndGuardAlerts()
+  enforceActiveBrowserWhitelist()
   applyWindowModeForStage(currentStage)
   pushStateToRenderer()
   return ok
@@ -506,8 +712,7 @@ async function applyTempAllow(domains: string[], durationSec: number): Promise<s
   const sec = Math.min(Math.max(Number(durationSec) || 600, 60), 4 * 3600)
   const until = Date.now() + sec * 1000
   for (const dom of clean) tempAllow.set(dom, until)
-  const np = effectiveNetworkPolicy()
-  if (np && !isDemoMode) await guardIPC.syncNetworkPolicy(np)
+  if (!isDemoMode) await syncGuardWithCurrentState()
   if (tempAllowTimer) clearInterval(tempAllowTimer)
   tempAllowTimer = setInterval(() => {
     const now = Date.now()
@@ -518,9 +723,8 @@ async function applyTempAllow(domains: string[], durationSec: number): Promise<s
         changed = true
       }
     }
-    if (changed) {
-      const p = effectiveNetworkPolicy()
-      if (p && !isDemoMode) guardIPC.syncNetworkPolicy(p).catch(() => {})
+    if (changed && !isDemoMode) {
+      syncGuardWithCurrentState().catch(() => {})
     }
     if (!tempAllow.size && tempAllowTimer) {
       clearInterval(tempAllowTimer)
@@ -712,7 +916,7 @@ async function handleControlCommand(cmd: ControlWSCommand): Promise<string | voi
       return
     }
     if (currentStage === 'RUNNING') await ensureRecording()
-    await guardIPC.syncStage(currentStage)
+    await syncGuardWithCurrentState()
     applyWindowModeForStage(currentStage)
     pushStateToRenderer()
   } else if (action === 'REGISTRATION_SEATS_UPDATED') {
@@ -737,7 +941,7 @@ async function handleControlCommand(cmd: ControlWSCommand): Promise<string | voi
     }
     refreshCookieAudit?.()
     currentStage = 'PRE_LOCKED'
-    await guardIPC.syncStage(currentStage)
+    await syncGuardWithCurrentState()
     applyWindowModeForStage(currentStage)
     pushStateToRenderer()
   } else if (action === 'HOT_TAKEOVER_SEAT') {
@@ -755,7 +959,8 @@ async function handleControlCommand(cmd: ControlWSCommand): Promise<string | voi
     // 全场策略按赛事范围推送，但本机房可能单独设置过策略：优先重新拉取启动信息，以服务器算出的本机房生效策略为准
     try {
       if ((await syncTimeAndBootstrap()) && bootstrap?.network_policy) {
-        await guardIPC.syncNetworkPolicy(effectiveNetworkPolicy() || (bootstrap.network_policy as NetworkPolicy))
+        await syncGuardWithCurrentState()
+        enforceActiveBrowserWhitelist()
         pushStateToRenderer()
         return '已按本机房生效策略更新'
       }
@@ -767,7 +972,8 @@ async function handleControlCommand(cmd: ControlWSCommand): Promise<string | voi
       bootstrap.network_policy = np
       configStore.saveBootstrap(bootstrap)
     }
-    await guardIPC.syncNetworkPolicy(effectiveNetworkPolicy() || np)
+    await syncGuardWithCurrentState()
+    enforceActiveBrowserWhitelist()
     pushStateToRenderer()
   } else if (action === 'REQUEST_LIVE_PUSH') {
     // 有人在看本机画面：在有效期内持续上传新分片（每次有人请求画面都会续期）
@@ -843,11 +1049,61 @@ async function handleControlCommand(cmd: ControlWSCommand): Promise<string | voi
         show_contestant_info: payload.show_contestant_info !== false,
         enable_overview: Boolean(payload.enable_overview),
         enable_statements: Boolean(payload.enable_statements),
+        enable_print: payload.enable_print !== false,
+        enable_helpdesk: payload.enable_helpdesk !== false,
+        default_home_url: typeof payload.default_home_url === 'string' ? payload.default_home_url.trim() : '',
         theme: payload.theme === 'dark' ? 'dark' : 'light'
       }
       configStore.saveBootstrap(bootstrap)
     }
+    await syncGuardWithCurrentState()
     pushStateToRenderer()
+  } else if (action === 'UPDATE_MAINTENANCE_PIN') {
+    const sha = typeof payload.sha256 === 'string' ? payload.sha256.trim().toLowerCase() : ''
+    if (sha) {
+      latestAdminPin = null
+      if (bootstrap) {
+        delete bootstrap.client_admin_pin
+        bootstrap.maintenance_pin_sha256 = sha
+        configStore.saveBootstrap(bootstrap)
+      }
+    }
+    return '已同步全局维护口令'
+  } else if (action === 'START_SELF_LEARNING') {
+    if (!learningCollector.isRecording()) {
+      learningCollector.startRecording([os.homedir(), os.tmpdir()])
+    }
+    await syncGuardWithCurrentState()
+    pushStateToRenderer()
+    controlWS?.sendHelloNow()
+    return '已开启本机环境学习'
+  } else if (action === 'STOP_SELF_LEARNING') {
+    const items = learningCollector.isRecording() ? await learningCollector.stopAndExport() : []
+    const guardDomains = await guardIPC.drainLearnedDomains()
+    const mihomoDomains = mihomoSupervisor.drainLearnedDomains()
+    for (const dom of new Set([...guardDomains, ...mihomoDomains])) {
+      items.push({
+        category: 'WEB',
+        fingerprint: dom,
+        display_value: dom,
+        signer_or_parent: 'guard_proxy_passthrough_capture',
+        sha256: ''
+      })
+    }
+    await syncGuardWithCurrentState()
+    const activeCid = bootstrap?.contest?.id || contestId
+    let uploaded = items.length
+    if (activeCid && items.length > 0) {
+      const res = await fetchJSON(`${serverBase}/api/v1/contests/${encodeURIComponent(activeCid)}/learning/samples`, 'POST', {
+        room_id: bootstrap?.seat_binding?.room_id || '',
+        client_id: machineIdentity.clientId,
+        items
+      })
+      uploaded = Number(res?.merged ?? items.length)
+    }
+    pushStateToRenderer()
+    controlWS?.sendHelloNow()
+    return `已结束环境学习并上传 ${uploaded} 条样本`
   } else {
     // 未实现的指令必须如实回报失败，控制台回执才不会出现“假成功”（验收报告 B-01）
     throw new Error('考试机不支持此指令，请选择其他指令')
@@ -862,6 +1118,7 @@ function buildRendererState() {
     demo_mode: isDemoMode,
     free_mode: free,
     allow_window_controls: isDemoMode || free || currentStage === 'RUNNING',
+    can_request_exit: !proctorLock,
     is_maximized: mainWindow && !mainWindow.isDestroyed() ? mainWindow.isMaximized() : false,
     client_id: machineIdentity.clientId,
     machine_fp: machineIdentity.machineFp,
@@ -874,7 +1131,7 @@ function buildRendererState() {
     hls_url: hlsUrl,
     ws_connected: controlWS?.isConnected() || false,
     ws_last_error: controlWS?.getLastError() || { message: '', at: 0 },
-    guard_status: guardIPC.getStatus(),
+    guard_status: getCombinedGuardStatus(),
     self_learning_active: learningCollector.isRecording(),
     active_broadcast: activeBroadcast,
     proctor_notice: proctorNotices[0] ?? null,
@@ -895,11 +1152,176 @@ function pushStateToRenderer(): void {
 function getAllowedUrlsForBrowser(): string[] {
   const envUrls = (process.env.XCPC_ALLOWED_URLS || '').split(',').map((s) => s.trim()).filter(Boolean)
   const policyUrls = bootstrap?.network_policy?.allowed_urls || []
-  return Array.from(new Set([...envUrls, ...policyUrls]))
+  const homeUrl = (bootstrap?.client_ui_config?.default_home_url || '').trim()
+  const homeUrls = /^https?:\/\//i.test(homeUrl) ? [homeUrl] : []
+  return Array.from(new Set([...homeUrls, ...envUrls, ...policyUrls]))
 }
 
 function getAllowedDomainsForBrowser(): string[] {
   return effectiveNetworkPolicy()?.allowed_domains || []
+}
+
+function resolveBrowserEnforceMode(): BrowserEnforceMode {
+  const raw = String(effectiveNetworkPolicy()?.enforce_mode || 'MANDATORY').trim().toUpperCase()
+  if (raw === 'DISABLED') return 'DISABLED'
+  if (raw === 'AUDIT_ONLY') return 'AUDIT_ONLY'
+  return 'MANDATORY'
+}
+
+function normalizeConfiguredHomeUrl(raw?: string): string {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  if (/^https?:\/\//i.test(s)) return s
+  if (s.startsWith('/')) return `${serverBase}${s}`
+  return `https://${s}`
+}
+
+function resolveDefaultHomeUrl(): string {
+  const customHome = normalizeConfiguredHomeUrl(bootstrap?.client_ui_config?.default_home_url)
+  if (customHome) return customHome
+  const urls = bootstrap?.network_policy?.allowed_urls || []
+  const domains = getAllowedDomainsForBrowser()
+  if (urls.length > 0) return urls[0].replace(/\/\*$/, '/')
+  if (domains.length > 0) return `https://${domains[0].replace(/^\*\./, '')}`
+  return `${serverBase}/portal`
+}
+
+const activeBrowserGuards = new Set<SecureBrowserGuardHandle>()
+
+function enforceActiveBrowserWhitelist(): void {
+  for (const h of activeBrowserGuards) {
+    try {
+      h.enforceCurrentUrl()
+    } catch {
+      // ignore destroyed guest contents
+    }
+  }
+}
+
+function summarizeBlockedTarget(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl)
+    const p = u.pathname && u.pathname !== '/' ? u.pathname : ''
+    const shortPath = p.length > 32 ? `${p.slice(0, 32)}…` : p
+    return `${u.host}${shortPath}`
+  } catch {
+    return String(rawUrl || '').slice(0, 64)
+  }
+}
+
+function reportBlockedBrowserNavigation(url: string, reason: string, ev?: BlockedNavigationEvent): void {
+  const mode = ev?.enforceMode || (resolveBrowserEnforceMode() === 'AUDIT_ONLY' ? 'AUDIT_ONLY' : 'MANDATORY')
+  const blockedUrl = ev?.blockedUrl || url
+  const fallbackUrl = ev?.fallbackUrl || ''
+  const recoveredTo = ev?.recoveredTo || 'none'
+  const shortTarget = summarizeBlockedTarget(blockedUrl)
+
+  const title =
+    mode === 'AUDIT_ONLY'
+      ? `访问白名单外网页（仅记录）：${shortTarget}`
+      : `访问白名单外网页已拦截：${shortTarget}`
+
+  const message =
+    mode === 'AUDIT_ONLY'
+      ? `访问白名单外网页 ${blockedUrl}（仅记录模式，原因：${reason}）`
+      : recoveredTo === 'previous' && fallbackUrl
+        ? `尝试访问白名单外网页 ${blockedUrl}，已拦截并自动跳转回上一页 ${fallbackUrl}`
+        : recoveredTo === 'home' && fallbackUrl
+          ? `尝试访问白名单外网页 ${blockedUrl}，已拦截并自动跳转回默认主页 ${fallbackUrl}`
+          : `尝试访问白名单外网页 ${blockedUrl}，已被浏览器白名单拦截（${reason}）`
+
+  if (mode === 'MANDATORY' && fallbackUrl && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('exam:navigation-blocked', {
+      blocked_url: blockedUrl,
+      fallback_url: fallbackUrl,
+      recovered_to: recoveredTo,
+      reason,
+      message
+    })
+  }
+
+  const nowIso = new Date(Date.now() + clockOffsetMs).toISOString()
+  const ctx = getCookieAuditContext()
+  const severity = mode === 'AUDIT_ONLY' ? 'WARN' : 'HIGH'
+  const detail = {
+    message,
+    blocked_url: blockedUrl,
+    fallback_url: fallbackUrl,
+    recovered_to: recoveredTo,
+    reason,
+    enforce_mode: mode
+  }
+  const eventKey = `web_block_${createHash('sha256')
+    .update(`${machineIdentity.clientId}|${blockedUrl}|${Math.floor(Date.now() / 2000)}`)
+    .digest('hex')
+    .slice(0, 24)}`
+
+  const videoOffset = hlsRecorder.currentOffsetSec()
+  configStore.appendOfflineEvent({
+    event_key: eventKey,
+    alert_type: 'BROWSER_POLICY_BLOCKED',
+    severity,
+    title,
+    detail,
+    video_offset_sec: videoOffset,
+    observed_at: nowIso,
+    observed_contest_id: ctx?.contestId || contestId,
+    observed_team_id: ctx?.teamId || bootstrap?.seat_binding?.team_id || '',
+    observed_seat_id: ctx?.seatId || bootstrap?.seat_binding?.seat_id || ''
+  })
+
+  if (deviceToken() && (contestId || ctx?.contestId)) {
+    flushOfflineEvents().catch(() => {})
+  } else {
+    controlWS?.sendJSON({
+      ver: 1,
+      msg_id: eventKey,
+      kind: 'EVENT',
+      action: 'BROWSER_POLICY_BLOCKED',
+      payload: {
+        alert_type: 'BROWSER_POLICY_BLOCKED',
+        severity,
+        title,
+        team_id: bootstrap?.seat_binding?.team_id || '',
+        seat_code: bootstrap?.seat_binding?.seat_code || '',
+        video_offset_sec: videoOffset,
+        detail
+      },
+      ts: Date.now()
+    })
+  }
+}
+
+function registerGuardedWebContents(
+  contents: WebContents,
+  opts: { allowLocalFile: boolean; openNewWindowsInPlace?: boolean }
+): void {
+  const handle = attachSecureBrowserGuards(
+    contents,
+    () => ({
+      serverBase,
+      allowedPrefixes: getAllowedUrlsForBrowser(),
+      allowedDomains: getAllowedDomainsForBrowser(),
+      learningPassthrough: learningCollector.isRecording() || isFreeMode() || isDemoMode,
+      enforceMode: resolveBrowserEnforceMode(),
+      fallbackHomeUrl: resolveDefaultHomeUrl(),
+      allowLocalFile: opts.allowLocalFile,
+      openNewWindowsInPlace: opts.openNewWindowsInPlace,
+      expectedOjUsername: bootstrap?.seat_binding?.oj_username || ''
+    }),
+    (url, reason, ev) => {
+      reportBlockedBrowserNavigation(url, reason, ev)
+    },
+    (url) => {
+      learningCollector.recordVisitedUrl(url)
+    }
+  )
+  if (!opts.allowLocalFile) {
+    activeBrowserGuards.add(handle)
+    contents.once('destroyed', () => {
+      activeBrowserGuards.delete(handle)
+    })
+  }
 }
 
 function resolveAppIconPath(): string | undefined {
@@ -932,6 +1354,63 @@ function attachPageEditMenu(contents: WebContents): void {
     const owner = BrowserWindow.fromWebContents(contents.hostWebContents ?? contents)
     menu.popup({ window: owner ?? undefined, frame: frame ?? undefined, sourceType: menuSourceType })
   })
+}
+
+function attachDomIdentityAudit(contents: WebContents): void {
+  if (isDemoMode) return
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const scheduleCheck = () => {
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(async () => {
+      try {
+        if (contents.isDestroyed() || learningCollector.isRecording() || isFreeMode() || currentStage === 'SEAT_REGISTRATION') return
+        const context = getCookieAuditContext()
+        const sb = bootstrap?.seat_binding
+        const domCfg = bootstrap?.network_policy?.dom_check
+        if (!context || !sb?.team_id || domCfg?.enabled === false) return
+        const liveUrl = contents.getURL()
+        if (!/^https?:\/\//i.test(liveUrl)) return
+        if (liveUrl.startsWith(serverBase) && !getAllowedUrlsForBrowser().some((u) => u.startsWith(serverBase))) return
+
+        const script = buildDomExtractionScript(domCfg?.selectors)
+        const candidates = await contents.executeJavaScript(script, true)
+        if (!Array.isArray(candidates) || candidates.length === 0) return
+        const decision = evaluateDomIdentityMatch(sb, domCfg, candidates)
+        if (!decision.mismatch) return
+
+        const dedupKey = `${context.scope}|${decision.observedText.toLowerCase()}`
+        if (reportedDomMismatches.has(dedupKey)) return
+        reportedDomMismatches.add(dedupKey)
+
+        const observedAt = clockCalibrated ? new Date(Date.now() + clockOffsetMs).toISOString() : new Date().toISOString()
+        configStore.appendOfflineEvent({
+          event_key: `dom_mismatch_${createHash('sha256').update(dedupKey).digest('hex').slice(0, 24)}`,
+          alert_type: 'ACCOUNT_MISMATCH',
+          severity: 'HIGH',
+          title: '网页登录账号与机位绑定选手不符',
+          detail: {
+            message: `页面检测到登录元素「${decision.observedText}」（${decision.selector}），与机位绑定选手「${sb.contestant_name || sb.team_name || sb.oj_username}」不一致`,
+            observed_account: decision.observedText,
+            selector: decision.selector,
+            expected_oj_username: sb.oj_username || '',
+            expected_name: sb.contestant_name || '',
+            expected_team: sb.team_name || '',
+            url: liveUrl
+          },
+          video_offset_sec: hlsRecorder.currentOffsetSec(),
+          observed_at: observedAt,
+          observed_contest_id: context.contestId,
+          observed_team_id: context.teamId,
+          observed_seat_id: context.seatId
+        })
+        flushOfflineEvents().catch(() => {})
+      } catch {
+        // Never interrupt exam page on DOM scrape failure
+      }
+    }, 900)
+  }
+  contents.on('did-stop-loading', scheduleCheck)
+  contents.on('did-navigate-in-page', scheduleCheck)
 }
 
 function attachLocalSettingsShortcut(contents: WebContents): void {
@@ -980,29 +1459,11 @@ function openControlledContestBrowser(targetUrl?: string): void {
 
   attachPageEditMenu(contestBrowserWindow.webContents)
   attachLocalSettingsShortcut(contestBrowserWindow.webContents)
-  attachSecureBrowserGuards(
-    contestBrowserWindow.webContents,
-    () => ({
-      serverBase,
-      allowedPrefixes: getAllowedUrlsForBrowser(),
-      allowedDomains: getAllowedDomainsForBrowser(),
-      learningPassthrough: learningCollector.isRecording() || isFreeMode() || isDemoMode,
-      allowLocalFile: false,
-      openNewWindowsInPlace: true,
-      expectedOjUsername: bootstrap?.seat_binding?.oj_username || ''
-    }),
-    (url, reason) => {
-      configStore.appendOfflineEvent({
-        alert_type: 'BROWSER_POLICY_BLOCKED',
-        severity: 'HIGH',
-        detail: `${url} (${reason})`,
-        video_offset_sec: hlsRecorder.currentOffsetSec()
-      })
-    },
-    (url) => {
-      learningCollector.recordVisitedUrl(url)
-    }
-  )
+  attachDomIdentityAudit(contestBrowserWindow.webContents)
+  registerGuardedWebContents(contestBrowserWindow.webContents, {
+    allowLocalFile: false,
+    openNewWindowsInPlace: true
+  })
 
   contestBrowserWindow.on('closed', () => {
     contestBrowserWindow = null
@@ -1130,9 +1591,28 @@ async function performGracefulExamExit(): Promise<void> {
     launcherWatchdogTimer = null
   }
   try {
+    await session.fromPartition(EXAM_SESSION_PARTITION).setProxy({ mode: 'system' })
     await session.fromPartition(EXAM_SESSION_PARTITION).cookies.flushStore()
   } catch {
-    // Ignore cookie flush errors on exit
+    // Ignore cookie/proxy flush errors on exit
+  }
+  try {
+    await mihomoSupervisor.stopAndRestore()
+  } catch {
+    // Ignore
+  }
+  try {
+    await guardIPC.restore()
+  } catch {
+    // Ignore
+  }
+  if (guardChild) {
+    try {
+      guardChild.kill()
+    } catch {
+      // Ignore
+    }
+    guardChild = null
   }
   if (exitMarkerPath) {
     try {
@@ -1155,6 +1635,9 @@ function registerIpcHandlers(): void {
   })
 
   ipcMain.handle('exam:confirm-quit', async () => {
+    if (proctorLock && !isDemoMode) {
+      return { ok: false, error: '监考锁屏期间不允许退出考试' }
+    }
     await performGracefulExamExit()
     return { ok: true }
   })
@@ -1309,7 +1792,7 @@ function registerIpcHandlers(): void {
     if (checkinRank(nextStage) >= 0) localCheckinProgress = nextStage
     currentStage = configStore.resolveResilientStage(nextStage, bootstrap, Date.now())
     if (currentStage === 'RUNNING') await ensureRecording()
-    await guardIPC.syncStage(currentStage)
+    await syncGuardWithCurrentState()
     applyWindowModeForStage(currentStage)
     pushStateToRenderer()
     return buildRendererState()
@@ -1349,47 +1832,14 @@ function registerIpcHandlers(): void {
       ...payload
     })
   })
-
-  ipcMain.handle('exam:toggle-learning', async (_ev: unknown, superPassword: string) => {
-    if (!learningCollector.isRecording()) {
-      // 带上本机标识和赛事：服务器据此确认是已登记的考试机，并接受该赛事的“客户端维护口令”
-      await fetchJSON(`${serverBase}/api/v1/proctor/verify-super-pass`, 'POST', {
-        password: superPassword,
-        client_id: machineIdentity.clientId,
-        contest_id: bootstrap?.contest?.id || contestId
-      })
-      await guardIPC.setLearningMode(true)
-      learningCollector.startRecording([os.homedir(), os.tmpdir()])
-      pushStateToRenderer()
-      return { recording: true, uploaded: 0 }
-    } else {
-      const items = await learningCollector.stopAndExport()
-      const learnedDomains = await guardIPC.drainLearnedDomains()
-      for (const dom of learnedDomains) {
-        items.push({
-          category: 'WEB',
-          fingerprint: dom,
-          display_value: dom,
-          signer_or_parent: 'guard_proxy_passthrough_capture',
-          sha256: ''
-        })
-      }
-      await guardIPC.setLearningMode(false)
-      const res = await fetchJSON(`${serverBase}/api/v1/contests/${contestId}/learning/samples`, 'POST', {
-        room_id: bootstrap?.seat_binding?.room_id || '',
-        client_id: machineIdentity.clientId,
-        items
-      })
-      pushStateToRenderer()
-      return { recording: false, uploaded: res.merged || items.length }
-    }
-  })
 }
 
 app.whenReady().then(async () => {
   if (!process.env.XCPC_CLIENT_ID) {
     machineIdentity = await resolveLabMachineIdentity(serverBase)
   }
+  await mihomoSupervisor.start()
+  await ensureGuardServiceRunning()
   initPersistentCookieAudit()
   startLauncherWatchdog()
   registerIpcHandlers()
@@ -1427,7 +1877,11 @@ app.whenReady().then(async () => {
   mainWindow.on('close', (e: { preventDefault: () => void }) => {
     if (!allowQuit) {
       e.preventDefault()
-      if ((isDemoMode || isFreeMode() || currentStage === 'RUNNING') && mainWindow && !mainWindow.isDestroyed()) {
+      if (proctorLock && !isDemoMode) {
+        enforceProctorLockWindows()
+        return
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('exam:request-exit-confirm')
       }
     }
@@ -1438,6 +1892,7 @@ app.whenReady().then(async () => {
   restoreProctorLock()
   mainWindow.webContents.once('did-finish-load', () => {
     if (proctorLock) enforceProctorLockWindows()
+    else if (currentStage === 'SEAT_REGISTRATION') scheduleRegistrationFocusBurst()
   })
 
   // Configure navigation and editing for the embedded contest website.
@@ -1445,29 +1900,11 @@ app.whenReady().then(async () => {
     if (contents.getType() === 'webview') {
       attachPageEditMenu(contents)
       attachLocalSettingsShortcut(contents)
-      attachSecureBrowserGuards(
-        contents,
-        () => ({
-          serverBase,
-          allowedPrefixes: getAllowedUrlsForBrowser(),
-          allowedDomains: getAllowedDomainsForBrowser(),
-          learningPassthrough: learningCollector.isRecording() || isFreeMode() || isDemoMode,
-          allowLocalFile: false,
-          openNewWindowsInPlace: true,
-          expectedOjUsername: bootstrap?.seat_binding?.oj_username || ''
-        }),
-        (url, reason) => {
-          configStore.appendOfflineEvent({
-            alert_type: 'BROWSER_POLICY_BLOCKED',
-            severity: 'HIGH',
-            detail: `${url} (${reason})`,
-            video_offset_sec: hlsRecorder.currentOffsetSec()
-          })
-        },
-        (url) => {
-          learningCollector.recordVisitedUrl(url)
-        }
-      )
+      attachDomIdentityAudit(contents)
+      registerGuardedWebContents(contents, {
+        allowLocalFile: false,
+        openNewWindowsInPlace: true
+      })
     }
   })
 
@@ -1480,28 +1917,9 @@ app.whenReady().then(async () => {
 
   attachPageEditMenu(mainWindow.webContents)
   attachLocalSettingsShortcut(mainWindow.webContents)
-  attachSecureBrowserGuards(
-    mainWindow.webContents,
-    () => ({
-      serverBase,
-      allowedPrefixes: getAllowedUrlsForBrowser(),
-      allowedDomains: getAllowedDomainsForBrowser(),
-      learningPassthrough: learningCollector.isRecording() || isFreeMode() || isDemoMode,
-      allowLocalFile: true,
-      expectedOjUsername: bootstrap?.seat_binding?.oj_username || ''
-    }),
-    (url, reason) => {
-      configStore.appendOfflineEvent({
-        alert_type: 'BROWSER_POLICY_BLOCKED',
-        severity: 'HIGH',
-        detail: `${url} (${reason})`,
-        video_offset_sec: hlsRecorder.currentOffsetSec()
-      })
-    },
-    (url) => {
-      learningCollector.recordVisitedUrl(url)
-    }
-  )
+  registerGuardedWebContents(mainWindow.webContents, {
+    allowLocalFile: true
+  })
 
   controlWS = new ControlWSClient({
     serverBase,
@@ -1517,19 +1935,22 @@ app.whenReady().then(async () => {
       ip_addr: machineIdentity.primaryIp,
       hls_stream_url: hlsUrl,
       version: app.getVersion(),
-      telemetry: {
-        stage: currentStage,
-        firewall_enforced: guardIPC.getStatus().enforced,
-        firewall_backend: guardIPC.getStatus().backend,
-        firewall_apply_failed: guardIPC.getStatus().apply_failed,
-        network_policy_version: guardIPC.getStatus().policy_version,
-        network_blocked_count: guardIPC.getStatus().blocked,
-        self_learning_active: learningCollector.isRecording(),
-        video: hlsRecorder.healthStats()
-      }
+      telemetry: (() => {
+        const gs = getCombinedGuardStatus()
+        return {
+          stage: currentStage,
+          firewall_enforced: gs.enforced,
+          firewall_backend: gs.backend,
+          firewall_apply_failed: gs.apply_failed,
+          network_policy_version: gs.policy_version,
+          network_blocked_count: gs.blocked,
+          self_learning_active: learningCollector.isRecording(),
+          video: hlsRecorder.healthStats()
+        }
+      })()
     }),
     getTelemetryPayload: () => {
-      const gs = guardIPC.getStatus()
+      const gs = getCombinedGuardStatus()
       return {
         client_id: machineIdentity.clientId,
         contest_id: contestId,
@@ -1640,7 +2061,7 @@ app.whenReady().then(async () => {
     if (inferred !== currentStage) {
       currentStage = inferred
       if (currentStage === 'RUNNING') ensureRecording().catch(() => {})
-      guardIPC.syncStage(currentStage).catch(() => {})
+      syncGuardWithCurrentState().catch(() => {})
       applyWindowModeForStage(currentStage)
       pushStateToRenderer()
     }
@@ -1655,4 +2076,10 @@ app.on('before-quit', () => {
   runtimeMonitor?.stop()
   controlWS?.stop()
   hlsRecorder.stop()
+  mihomoSupervisor.stopAndRestore().catch(() => {})
+  guardIPC.restore().catch(() => {})
+  if (guardChild) {
+    try { guardChild.kill() } catch { /* ignore */ }
+    guardChild = null
+  }
 })

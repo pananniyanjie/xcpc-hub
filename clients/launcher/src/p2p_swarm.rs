@@ -669,9 +669,30 @@ impl SwarmEngine {
 
     /// Downloads all missing chunks using concurrent LAN-P2P-first workers.
     pub fn sync_missing_chunks(&self, missing: &[ChunkMeta]) -> Result<SwarmStats, String> {
+        self.sync_missing_chunks_with_progress(missing, |_, _, _, _| {})
+    }
+
+    /// Downloads all missing chunks using concurrent LAN-P2P-first workers and invokes
+    /// `on_progress(done_chunks, total_chunks, done_bytes, total_bytes)` after each chunk completes.
+    pub fn sync_missing_chunks_with_progress<F>(
+        &self,
+        missing: &[ChunkMeta],
+        on_progress: F,
+    ) -> Result<SwarmStats, String>
+    where
+        F: Fn(usize, usize, u64, u64) + Send + Sync + 'static,
+    {
         if missing.is_empty() {
+            on_progress(0, 0, 0, 0);
             return Ok(SwarmStats::default());
         }
+
+        let total_chunks = missing.len();
+        let total_bytes: u64 = missing.iter().map(|c| c.size as u64).sum();
+        let done_chunks = Arc::new(AtomicUsize::new(0));
+        let done_bytes = Arc::new(AtomicUsize::new(0));
+        let progress_cb = Arc::new(on_progress);
+        progress_cb(0, total_chunks, 0, total_bytes);
 
         // Broadcast WHO_HAS queries upfront so LAN neighbors reply with HAVE packets immediately
         for chunk in missing.iter().take(32) {
@@ -697,6 +718,9 @@ impl SwarmEngine {
             let oh = Arc::clone(&origin_hits);
             let r429 = Arc::clone(&retry_429);
             let r307 = Arc::clone(&redirect_307);
+            let dc = Arc::clone(&done_chunks);
+            let db = Arc::clone(&done_bytes);
+            let pcb = Arc::clone(&progress_cb);
             let cfg = self.config.clone();
             let cache = self.cache.clone();
             let my_peer_url = self.seeder.peer_url().to_string();
@@ -742,6 +766,9 @@ impl SwarmEngine {
                     &r307,
                 ) {
                     Ok(()) => {
+                        let cur_c = dc.fetch_add(1, Ordering::SeqCst) + 1;
+                        let cur_b = db.fetch_add(chunk.size, Ordering::SeqCst) + chunk.size;
+                        pcb(cur_c, total_chunks, cur_b as u64, total_bytes);
                         // Announce newly acquired chunk to central tracker so peers in same room can pull from us!
                         let _ = announce_to_tracker(
                             &cfg.server_url,

@@ -2,7 +2,6 @@ package api
 
 import (
 	"crypto/rand"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -52,11 +51,21 @@ type Server struct {
 	StartedAt time.Time
 }
 
+func resolveControlDisconnectGrace() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("XCPC_WS_DISCONNECT_GRACE_SEC")); raw != "" {
+		if sec, err := strconv.Atoi(raw); err == nil && sec >= 0 {
+			return time.Duration(sec) * time.Second
+		}
+	}
+	return 18 * time.Second
+}
+
 func NewServer(cfg *config.Config, store *storage.Store) (*Server, error) {
 	evBus := bus.NewEventBus()
 	ntpSvc := ntp.NewService(cfg.NTPAddr, cfg.UpstreamNTPServers, cfg.NTPSyncIntervalSec)
 	signer := scan.NewSigner(cfg.ScanSecret, ntpSvc.Now)
 	ctrlHub := control.NewHub(store, evBus)
+	ctrlHub.SetDisconnectGrace(resolveControlDisconnectGrace())
 	cdsEng := cds.NewEngine(store, evBus)
 	presHub := presws.NewHub(cdsEng)
 	mediaGW, err := media.NewGateway(store, cdsEng, cfg.DataDir)
@@ -187,6 +196,9 @@ func (s *Server) RegisterAllRoutes(mux *http.ServeMux) {
 	rm.HandleFunc("POST /api/v1/rooms/vector-batch", s.requirePermission("room.edit", s.handleGenerateVectorRoom))
 	rm.HandleFunc("GET /api/v1/rooms/{rid}/vector", s.requirePermission("room.view", s.handleGetRoomVector))
 	rm.HandleFunc("PUT /api/v1/rooms/{rid}/vector", s.requirePermission("room.edit", s.handleSaveRoomVector))
+	rm.HandleFunc("PUT /api/v1/rooms/{rid}/enabled", s.requirePermission("room.edit", s.handleSetRoomEnabled))
+	rm.HandleFunc("GET /api/v1/rooms/{rid}/bindings", s.requireAnyPermission([]string{"room.view", "device.view"}, s.handleExportRoomBindings))
+	rm.HandleFunc("POST /api/v1/rooms/{rid}/bindings", s.requireAnyPermission([]string{"room.edit", "device.manage"}, s.handleImportRoomBindings))
 	rm.HandleFunc("POST /api/v1/rooms/{rid}/images", s.requirePermission("room.edit", s.handleUploadRoomImage))
 	rm.HandleFunc("DELETE /api/v1/rooms/{rid}", s.requirePermission("room.edit", s.handleDeleteRoom))
 	rm.HandleFunc("GET /api/v1/contests/{cid}/seats", s.requireAnyPermission([]string{"room.view", "seat.assign", "seat.swap", "ticket.view", "proctor.wall"}, s.handleListContestSeats))
@@ -243,10 +255,16 @@ func (s *Server) RegisterAllRoutes(mux *http.ServeMux) {
 	// 10. Proctor View, 7-Stage Checkin, Super-Password Self-Learning, Anti-Cheat, Helpdesk & Broadcast
 	rm.HandleFunc("POST /api/v1/contests/{cid}/checkin/advance", s.handleAdvanceCheckin)
 	rm.HandleFunc("POST /api/v1/proctor/verify-super-pass", s.handleVerifySuperPass)
+	rm.HandleFunc("GET /api/v1/proctor/maintenance-pin-meta", s.handleGetMaintenancePinMeta)
+	rm.HandleFunc("GET /api/v1/system/maintenance-pin", s.requireAnyPermission([]string{"system.view", "distribution.manage", "policy.edit", "contest.edit", "balloon.view", "print.view"}, s.handleGetGlobalMaintenancePin))
+	rm.HandleFunc("PUT /api/v1/system/maintenance-pin", s.requireAnyPermission([]string{"distribution.manage", "policy.edit", "contest.edit"}, s.handleSetGlobalMaintenancePin))
 	rm.HandleFunc("GET /api/v1/contests/{cid}/learning/samples", s.requirePermission("policy.view", s.handleListLearningSamples))
 	rm.HandleFunc("POST /api/v1/contests/{cid}/learning/samples", s.handleIngestLearningSamples)
 	rm.HandleFunc("POST /api/v1/contests/{cid}/learning/tag", s.requirePermission("policy.edit", s.handleTagLearningSamplesP2))
+	rm.HandleFunc("POST /api/v1/contests/{cid}/learning/control", s.requirePermission("policy.edit", s.handleControlSelfLearning))
 	rm.HandleFunc("GET /api/v1/contests/{cid}/policy/overview", s.requirePermission("policy.view", s.handlePolicyOverview))
+	rm.HandleFunc("GET /api/v1/contests/{cid}/policy/export", s.requirePermission("policy.view", s.handleExportExamPolicy))
+	rm.HandleFunc("POST /api/v1/contests/{cid}/policy/import", s.requirePermission("policy.edit", s.handleImportExamPolicy))
 	rm.HandleFunc("GET /api/v1/contests/{cid}/policy/history", s.requirePermission("policy.view", s.handlePolicyHistory))
 	rm.HandleFunc("GET /api/v1/contests/{cid}/policy/rules", s.requirePermission("policy.view", s.handleListPolicyRules))
 	rm.HandleFunc("POST /api/v1/contests/{cid}/policy/rules", s.requirePermission("policy.edit", s.handleSavePolicyRule))
@@ -396,6 +414,9 @@ func (s *Server) RegisterAllRoutes(mux *http.ServeMux) {
 	rm.HandleFunc("POST /api/v1/contests/{cid}/teams/approve", s.requirePermission("team.approve", s.handleApproveOrRejectTeams))
 	rm.HandleFunc("POST /api/v1/contests/{cid}/seats/plan", s.requirePermission("seat.assign", s.handleSeatingPlanPreview))
 	rm.HandleFunc("POST /api/v1/contests/{cid}/seats/plan/{pid}/apply", s.requirePermission("seat.assign", s.handleSeatingPlanApply))
+	rm.HandleFunc("POST /api/v1/contests/{cid}/seats/sync-spares", s.requirePermission("seat.assign", s.handleSyncSpareSeats))
+	rm.HandleFunc("GET /api/v1/contests/{cid}/seats/unassigned", s.requireAnyPermission([]string{"room.view", "seat.assign", "seat.swap"}, s.handleListUnassignedTeams))
+	rm.HandleFunc("POST /api/v1/contests/{cid}/seats/manual", s.requireAnyPermission([]string{"seat.assign", "seat.swap"}, s.handleManualSeatAction))
 	rm.HandleFunc("POST /api/v1/contests/{cid}/seats/undo", s.requirePermission("seat.assign", s.handleSeatingUndo))
 	rm.HandleFunc("GET /api/v1/contests/{cid}/seats/undo", s.requirePermission("seat.assign", s.handleSeatingUndoState))
 	rm.HandleFunc("GET /api/v1/contests/{cid}/materials-status", s.requirePermission("team.view", s.handleMaterialsStatus))
@@ -403,6 +424,11 @@ func (s *Server) RegisterAllRoutes(mux *http.ServeMux) {
 
 	rm.HandleFunc("GET /api/v1/contests/{cid}/media/photos", s.requirePermission("photo.upload", s.handleMediaPhotos))
 	rm.HandleFunc("PUT /api/v1/contests/{cid}/media/photos/{pid}", s.requirePermission("photo.review", s.handleUpdateMediaPhoto))
+	rm.HandleFunc("GET /api/v1/contests/{cid}/media/team-coverage", s.requireAnyPermission([]string{"photo.upload", "photo.review", "team.view"}, s.handleMediaTeamCoverage))
+	rm.HandleFunc("GET /api/v1/contests/{cid}/media/photo-live", s.requireAnyPermission([]string{"photo.upload", "photo.review", "archive.publish"}, s.handlePhotoLiveConfig))
+	rm.HandleFunc("PUT /api/v1/contests/{cid}/media/photo-live", s.requireAnyPermission([]string{"photo.review", "archive.publish"}, s.handlePhotoLiveConfig))
+	rm.HandleFunc("POST /api/v1/contests/{cid}/media/photos/live", s.requireAnyPermission([]string{"photo.review", "archive.publish"}, s.handlePhotoLiveBatch))
+	rm.HandleFunc("GET /api/v1/contests/{cid}/photo-live", s.handlePublicPhotoLive)
 	rm.HandleFunc("GET /api/v1/contests/{cid}/media/albums", s.requirePermission("photo.review", s.handleMediaAlbums))
 	rm.HandleFunc("POST /api/v1/contests/{cid}/media/albums", s.requirePermission("photo.review", s.handleMediaAlbums))
 	rm.HandleFunc("GET /api/v1/contests/{cid}/archive", s.requirePermission("contest.view", s.handleContestArchiveConfig))
@@ -777,6 +803,9 @@ func parseClientUIConfig(localeRaw string) map[string]interface{} {
 		"show_contestant_info": true,
 		"enable_overview":      false,
 		"enable_statements":    false,
+		"enable_print":         true,
+		"enable_helpdesk":      true,
+		"default_home_url":     "",
 		"theme":                "light",
 	}
 	var parsed map[string]interface{}
@@ -833,6 +862,43 @@ func (s *Server) handleUpdateContestConfig(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
+	hasTestDataCount := false
+	if problems, ok := patch["problems"].([]interface{}); ok {
+		for _, raw := range problems {
+			problem, _ := raw.(map[string]interface{})
+			if problem["test_data_count"] == nil {
+				continue
+			}
+			if _, ok := cds.ParseProblemTestDataCount(problem["test_data_count"]); !ok {
+				respondJSON(w, http.StatusBadRequest, map[string]string{"error": "测试用例数必须是非负整数"})
+				return
+			}
+			hasTestDataCount = true
+		}
+	}
+	var startTime, durationSec, freezeSec, penaltyMinutes interface{}
+	if v, ok := patch["start_time"].(string); ok && v != "" {
+		startTime = v
+	}
+	if v, ok := patch["duration_sec"].(float64); ok && v > 0 {
+		durationSec = int(v)
+	}
+	if v, ok := patch["freeze_duration_sec"].(float64); ok && v >= 0 {
+		freezeSec = int(v)
+	}
+	if v, ok := patch["penalty_minutes"].(float64); ok && v >= 0 {
+		penaltyMinutes = int(v)
+	}
+	timingUpdated := startTime != nil || durationSec != nil || freezeSec != nil || penaltyMinutes != nil
+	if timingUpdated {
+		if _, err := s.Store.DB.Exec(`UPDATE contests SET
+			start_time = COALESCE(?, start_time), duration_sec = COALESCE(?, duration_sec),
+			freeze_duration_sec = COALESCE(?, freeze_duration_sec), penalty_minutes = COALESCE(?, penalty_minutes)
+			WHERE id = ?`, startTime, durationSec, freezeSec, penaltyMinutes, cid); err != nil {
+			respondJSON(w, http.StatusInternalServerError, map[string]string{"error": "保存赛事时间失败"})
+			return
+		}
+	}
 	if v, ok := patch["name"].(string); ok && v != "" {
 		_, _ = s.Store.DB.Exec(`UPDATE contests SET name=?, formal_name=? WHERE id=?`, v, v, cid)
 	}
@@ -850,18 +916,6 @@ func (s *Server) handleUpdateContestConfig(w http.ResponseWriter, r *http.Reques
 	}
 	if v, ok := patch["logo_url"].(string); ok {
 		_, _ = s.Store.DB.Exec(`UPDATE contests SET logo_url=? WHERE id=?`, v, cid)
-	}
-	if v, ok := patch["start_time"].(string); ok && v != "" {
-		_, _ = s.Store.DB.Exec(`UPDATE contests SET start_time=? WHERE id=?`, v, cid)
-	}
-	if v, ok := patch["duration_sec"].(float64); ok && v > 0 {
-		_, _ = s.Store.DB.Exec(`UPDATE contests SET duration_sec=? WHERE id=?`, int(v), cid)
-	}
-	if v, ok := patch["freeze_duration_sec"].(float64); ok && v >= 0 {
-		_, _ = s.Store.DB.Exec(`UPDATE contests SET freeze_duration_sec=? WHERE id=?`, int(v), cid)
-	}
-	if v, ok := patch["penalty_minutes"].(float64); ok && v >= 0 {
-		_, _ = s.Store.DB.Exec(`UPDATE contests SET penalty_minutes=? WHERE id=?`, int(v), cid)
 	}
 	if v, ok := patch["rule_type"].(string); ok {
 		_, _ = s.Store.DB.Exec(`UPDATE contests SET rule_type=? WHERE id=?`, v, cid)
@@ -911,23 +965,21 @@ func (s *Server) handleUpdateContestConfig(w http.ResponseWriter, r *http.Reques
 	if v, ok := patch["notice_read_sec"].(float64); ok {
 		_, _ = s.Store.DB.Exec(`UPDATE contests SET notice_read_sec=? WHERE id=?`, int(v), cid)
 	}
-	if v, ok := patch["client_admin_pin"].(string); ok && v != "" {
-		_, _ = s.Store.DB.Exec(`UPDATE contests SET client_admin_pin=? WHERE id=?`, v, cid)
+	if v, ok := patch["client_admin_pin"].(string); ok && strings.TrimSpace(v) != "" {
+		if _, _, err := s.setGlobalMaintenancePin(v, s.actorName(r)); err != nil {
+			respondJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 	}
 	if probs, ok := patch["problems"].([]interface{}); ok {
-		_, _ = s.Store.DB.Exec(`DELETE FROM problems WHERE contest_id=?`, cid)
-		for idx, rawP := range probs {
-			if pm, ok2 := rawP.(map[string]interface{}); ok2 {
-				lab := fmt.Sprint(pm["label"])
-				pname := fmt.Sprint(pm["name"])
-				rgb := fmt.Sprint(pm["rgb"])
-				cname := fmt.Sprint(pm["color_name"])
-				pid := fmt.Sprint(pm["id"])
-				if pid == "" || pid == "<nil>" {
-					pid = "prob_" + lab
-				}
-				_, _ = s.Store.DB.Exec(`INSERT INTO problems (id, contest_id, label, name, ordinal, rgb, color_name) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-					pid, cid, lab, pname, idx, rgb, cname)
+		if err := s.replaceContestProblems(cid, probs); err != nil {
+			respondJSON(w, http.StatusInternalServerError, map[string]string{"error": "保存题目失败"})
+			return
+		}
+		if hasTestDataCount {
+			if err := s.CDS.EnsureEventFeedMetadata(cid); err != nil {
+				respondJSON(w, http.StatusInternalServerError, map[string]string{"error": "题目已保存，更新事件流失败"})
+				return
 			}
 		}
 	}
@@ -993,7 +1045,67 @@ func (s *Server) handleUpdateContestConfig(w http.ResponseWriter, r *http.Reques
 		s.CtrlHub.DispatchCommand(cid, control.Scope{Type: "CONTEST", Target: cid}, "UPDATE_CLIENT_UI_CONFIG", full, s.actorName(r))
 		s.recordPolicyHistory(r, cid, "", "ui", 0, "修改考试端界面设置", full)
 	}
+	if timingUpdated {
+		s.Bus.PublishSystem(bus.SystemEvent{ContestID: cid, Topic: "screen", Payload: map[string]string{"event": "contest_timing_updated"}})
+	}
 	respondJSON(w, http.StatusOK, map[string]string{"contest_id": cid, "status": "updated"})
+}
+
+func (s *Server) replaceContestProblems(cid string, problems []interface{}) error {
+	tx, err := s.Store.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`SELECT id FROM problems WHERE contest_id = ?`, cid)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	removed := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		removed[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for ordinal, raw := range problems {
+		problem, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		label := fmt.Sprint(problem["label"])
+		id := fmt.Sprint(problem["id"])
+		if id == "" || id == "<nil>" {
+			id = "prob_" + label
+		}
+		var count interface{}
+		if value, ok := cds.ParseProblemTestDataCount(problem["test_data_count"]); ok {
+			count = value
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO problems (id, contest_id, label, name, ordinal, rgb, color_name, test_data_count)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(contest_id, id) DO UPDATE SET label=excluded.label, name=excluded.name,
+				ordinal=excluded.ordinal, rgb=excluded.rgb, color_name=excluded.color_name,
+				test_data_count=COALESCE(excluded.test_data_count, problems.test_data_count)
+		`, id, cid, label, fmt.Sprint(problem["name"]), ordinal, fmt.Sprint(problem["rgb"]), fmt.Sprint(problem["color_name"]), count); err != nil {
+			return err
+		}
+		delete(removed, id)
+	}
+	for id := range removed {
+		if _, err := tx.Exec(`DELETE FROM problems WHERE contest_id=? AND id=?`, cid, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Server) handleStartAdapter(w http.ResponseWriter, r *http.Request) {
@@ -1155,8 +1267,16 @@ func (s *Server) handleClientBootstrapConfig(w http.ResponseWriter, r *http.Requ
 
 	// 设备凭据（B-04）：首次拉取时签发一次，之后不再返回
 	deviceToken := ""
-	if clientID != "" && !s.deviceTokenValid(r, clientID) {
-		deviceToken = s.issueDeviceToken(clientID, cid)
+	if clientID != "" {
+		if s.deviceTokenValid(r, clientID) {
+			s.CtrlHub.TouchClientActivity(clientID)
+		} else {
+			deviceToken = s.issueDeviceToken(clientID, cid)
+		}
+	}
+	globalPin, _ := s.getGlobalMaintenancePin(cid)
+	if globalPin != "" {
+		adminPin = globalPin
 	}
 	respondJSON(w, http.StatusOK, map[string]interface{}{
 		"device_token":                 deviceToken,
@@ -1172,14 +1292,15 @@ func (s *Server) handleClientBootstrapConfig(w http.ResponseWriter, r *http.Requ
 			"verify_fields": json.RawMessage(verifyRaw),
 			"print_config":  json.RawMessage(printCfgRaw),
 		},
-		"client_admin_pin":   adminPin,
-		"seat_binding":       seatInfo,
-		"identity_warning":   identityWarning,
-		"device_screen_qr":   devQR,
-		"security_policy":    s.Proctor.GetRoomPolicyBundle(cid, roomID),
-		"network_policy":     s.Proctor.GetNetworkPolicy(cid, roomID),
-		"client_ui_config":   parseClientUIConfig(localeRaw),
-		"registration_seats": regSeats,
+		"client_admin_pin":       adminPin,
+		"maintenance_pin_sha256": HashMaintenancePin(adminPin),
+		"seat_binding":           seatInfo,
+		"identity_warning":       identityWarning,
+		"device_screen_qr":       devQR,
+		"security_policy":        s.Proctor.GetRoomPolicyBundle(cid, roomID),
+		"network_policy":         s.Proctor.GetNetworkPolicy(cid, roomID),
+		"client_ui_config":       parseClientUIConfig(localeRaw),
+		"registration_seats":     regSeats,
 	})
 }
 
@@ -1485,7 +1606,7 @@ func (s *Server) handleListRooms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cid := strings.TrimSpace(r.URL.Query().Get("contest_id"))
-	rows, _ := s.Store.DB.Query(`SELECT id, building_id, name, floor_z, width_px, height_px, rows_hint, cols_hint, vector_elements, print_paused FROM rooms ORDER BY id`)
+	rows, _ := s.Store.DB.Query(`SELECT id, building_id, name, floor_z, width_px, height_px, rows_hint, cols_hint, vector_elements, print_paused, COALESCE(enabled, 1) FROM rooms ORDER BY id`)
 	defer func() {
 		if rows != nil {
 			rows.Close()
@@ -1494,12 +1615,13 @@ func (s *Server) handleListRooms(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]interface{}{}
 	for rows != nil && rows.Next() {
 		var id, bid, name, vec string
-		var fz, wp, hp, rh, ch, pp int
-		if rows.Scan(&id, &bid, &name, &fz, &wp, &hp, &rh, &ch, &vec, &pp) == nil && subj.AllowsRoom(id) {
+		var fz, wp, hp, rh, ch, pp, en int
+		if rows.Scan(&id, &bid, &name, &fz, &wp, &hp, &rh, &ch, &vec, &pp, &en) == nil && subj.AllowsRoom(id) {
 			item := map[string]interface{}{
 				"id": id, "building_id": bid, "name": name, "floor_z": fz,
 				"width_px": wp, "height_px": hp, "rows_hint": rh, "cols_hint": ch,
 				"vector_elements": json.RawMessage(vec), "print_paused": pp == 1,
+				"enabled": en == 1,
 			}
 			out = append(out, item)
 		}
@@ -1538,7 +1660,7 @@ func (s *Server) handleListContestSeats(w http.ResponseWriter, r *http.Request) 
 	cid := r.PathValue("cid")
 	roomFilter := r.URL.Query().Get("room_id")
 	q := `
-		SELECT st.id, st.room_id, r.name, st.seat_code, st.row_idx, st.col_idx, st.pos_x, st.pos_y, st.bound_ip, st.status,
+		SELECT st.id, st.room_id, r.name, COALESCE(r.enabled, 1), st.seat_code, st.row_idx, st.col_idx, st.pos_x, st.pos_y, st.bound_ip, st.status,
 		       COALESCE(sa.team_id, ''), COALESCE(t.name, ''), COALESCE(o.name, ''), COALESCE(t.checkin_stage, ''),
 		       COALESCE(d.client_id, ''), COALESCE(d.status, 'offline')
 		FROM seats st
@@ -1552,6 +1674,8 @@ func (s *Server) handleListContestSeats(w http.ResponseWriter, r *http.Request) 
 	if roomFilter != "" {
 		q += ` WHERE st.room_id = ?`
 		args = append(args, roomFilter)
+	} else if r.URL.Query().Get("include_disabled_rooms") != "1" {
+		q += ` WHERE COALESCE(r.enabled, 1) = 1`
 	}
 	q += ` ORDER BY st.room_id, st.seat_code`
 
@@ -1564,11 +1688,11 @@ func (s *Server) handleListContestSeats(w http.ResponseWriter, r *http.Request) 
 	out := []map[string]interface{}{}
 	for rows != nil && rows.Next() {
 		var sid, rid, rname, scode, bip, stStatus, tid, tname, oname, cstage, devID, devStatus string
-		var rIdx, cIdx int
+		var rEnabled, rIdx, cIdx int
 		var px, py float64
-		if rows.Scan(&sid, &rid, &rname, &scode, &rIdx, &cIdx, &px, &py, &bip, &stStatus, &tid, &tname, &oname, &cstage, &devID, &devStatus) == nil && (subj == nil || subj.AllowsRoom(rid)) {
+		if rows.Scan(&sid, &rid, &rname, &rEnabled, &scode, &rIdx, &cIdx, &px, &py, &bip, &stStatus, &tid, &tname, &oname, &cstage, &devID, &devStatus) == nil && (subj == nil || subj.AllowsRoom(rid)) {
 			out = append(out, map[string]interface{}{
-				"seat_id": sid, "room_id": rid, "room_name": rname, "seat_code": scode,
+				"seat_id": sid, "room_id": rid, "room_name": rname, "room_enabled": rEnabled == 1, "seat_code": scode,
 				"row_idx": rIdx, "col_idx": cIdx, "pos_x": px, "pos_y": py,
 				"bound_ip": bip, "status": stStatus, "team_id": tid, "team_name": tname,
 				"organization": oname, "checkin_stage": cstage, "device_id": devID, "device_status": devStatus,
@@ -1981,6 +2105,39 @@ func (s *Server) handlePhotoChecklist(w http.ResponseWriter, r *http.Request) {
 		rq.Close()
 	}
 
+	// 统计每支队伍的有效照片数量与最新照片（避免仅上传候选图但未设为主图时显示为“未拍”）
+	photoCntMap := map[string]int{}
+	latestPhotoMap := map[string]string{}
+	if pr, err := s.Store.DB.Query(`
+		SELECT team_id, photo_url, is_primary FROM team_photos
+		WHERE contest_id = ? AND team_id != '' AND COALESCE(status,'approved') != 'rejected'
+		ORDER BY is_primary DESC, created_at DESC`, cid); err == nil {
+		for pr.Next() {
+			var tid, purl string
+			var prim int
+			if pr.Scan(&tid, &purl, &prim) == nil {
+				photoCntMap[tid]++
+				if latestPhotoMap[tid] == "" {
+					latestPhotoMap[tid] = purl
+				}
+			}
+		}
+		pr.Close()
+	}
+
+	membersMap := map[string][]string{}
+	if cds.IsPrivilegedRole(role) {
+		if mr, err := s.Store.DB.Query(`SELECT team_id, name FROM persons WHERE contest_id = ? AND role = 'contestant' ORDER BY id`, cid); err == nil {
+			for mr.Next() {
+				var tid, nm string
+				if mr.Scan(&tid, &nm) == nil && nm != "" {
+					membersMap[tid] = append(membersMap[tid], nm)
+				}
+			}
+			mr.Close()
+		}
+	}
+
 	rows, _ := s.Store.DB.Query(`
 		SELECT t.id, t.name, COALESCE(o.name, ''), t.avatar_url, t.photo_url,
 		       COALESCE(st.seat_code, ''), COALESCE(r.id, ''), COALESCE(r.name, ''), COALESCE(st.pos_x, 0), COALESCE(st.pos_y, 0)
@@ -1989,7 +2146,7 @@ func (s *Server) handlePhotoChecklist(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN seat_assignments sa ON sa.contest_id=t.contest_id AND sa.team_id=t.id
 		LEFT JOIN seats st ON st.id=sa.seat_id
 		LEFT JOIN rooms r ON r.id=st.room_id
-		WHERE t.contest_id=?
+		WHERE t.contest_id=? AND COALESCE(t.hidden,0)=0
 	`, cid)
 	defer func() {
 		if rows != nil {
@@ -2002,12 +2159,25 @@ func (s *Server) handlePhotoChecklist(w http.ResponseWriter, r *http.Request) {
 		var px, py float64
 		if rows.Scan(&tid, &tname, &oname, &avatar, &photo, &scode, &rid, &rname, &px, &py) == nil {
 			reason, requested := requests[tid]
+			pcnt := photoCntMap[tid]
+			dispPhoto := photo
+			if dispPhoto == "" {
+				dispPhoto = latestPhotoMap[tid]
+			}
+			if dispPhoto != "" && pcnt == 0 {
+				pcnt = 1
+			}
+			mems := membersMap[tid]
+			if mems == nil {
+				mems = []string{}
+			}
 			out = append(out, map[string]interface{}{
 				"requested":      requested,
 				"request_reason": reason,
 				"team_id":        tid,
 				"team_name":      tname,
 				"organization":   oname,
+				"members":        mems,
 				"unfrozen_rank":  rankMap[tid],
 				"solved_count":   solvedMap[tid],
 				"seat_code":      scode,
@@ -2016,8 +2186,9 @@ func (s *Server) handlePhotoChecklist(w http.ResponseWriter, r *http.Request) {
 				"pos_x":          px,
 				"pos_y":          py,
 				"avatar_url":     avatar,
-				"photo_url":      photo,
-				"has_photo":      photo != "",
+				"photo_url":      dispPhoto,
+				"photo_count":    pcnt,
+				"has_photo":      dispPhoto != "" || pcnt > 0,
 			})
 		}
 	}
@@ -2157,28 +2328,31 @@ func (s *Server) handleVerifySuperPass(w http.ResponseWriter, r *http.Request) {
 		Password  string `json:"password"`
 		ClientID  string `json:"client_id"`
 		ContestID string `json:"contest_id"`
+		ScreenID  string `json:"screen_id"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	subj := s.resolveRequestSubject(r)
 	machineFP := strings.TrimSpace(r.Header.Get("X-Machine-FP"))
-	if (subj == nil || !subj.HasPerm("policy.edit")) && machineFP == "" && strings.TrimSpace(req.ClientID) == "" {
-		respondJSON(w, http.StatusUnauthorized, map[string]string{"error": "仅允许已注册考试机或技术支持验证维护口令"})
+	screenTok := strings.TrimSpace(r.Header.Get("X-Screen-Token"))
+	if subj == nil && machineFP == "" && strings.TrimSpace(req.ClientID) == "" && strings.TrimSpace(req.ScreenID) == "" && screenTok == "" {
+		respondJSON(w, http.StatusUnauthorized, map[string]string{"error": "仅允许已注册终端设备或工作人员验证维护密码"})
 		return
 	}
-	// 考试端上的两处“维护口令”（本机设置、环境学习）都接受赛事的客户端维护口令；技术支持的超级口令仍然有效
-	ok := s.Proctor.VerifySuperPassword(req.Password)
-	if !ok && strings.TrimSpace(req.ContestID) != "" && strings.TrimSpace(req.Password) != "" {
-		var pin string
-		if s.Store.DB.QueryRow(`SELECT COALESCE(client_admin_pin,'') FROM contests WHERE id = ?`, strings.TrimSpace(req.ContestID)).Scan(&pin) == nil && pin != "" {
-			ok = subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.Password)), []byte(pin)) == 1
-		}
-	}
+	ok, pinHash := s.verifyMaintenancePinInput(req.Password, req.ContestID)
 	if !ok {
-		respondJSON(w, http.StatusUnauthorized, map[string]string{"error": "维护口令有误（在后台“赛事设置 → 客户端维护口令”中设置）"})
+		respondJSON(w, http.StatusUnauthorized, map[string]string{"error": "维护密码有误（可在控制中心“客户端分发”或“系统状态”中查看和统一修改）"})
 		return
 	}
-	s.auditFromReq(r, strings.TrimSpace(req.ContestID), "验证环境学习维护口令", "device", req.ClientID, "开启环境学习", "medium")
-	respondJSON(w, http.StatusOK, map[string]bool{"verified": true, "self_learning_enabled": true})
+	targetID := strings.TrimSpace(req.ClientID)
+	if targetID == "" {
+		targetID = strings.TrimSpace(req.ScreenID)
+	}
+	s.auditFromReq(r, strings.TrimSpace(req.ContestID), "验证全局维护密码", "device", targetID, "通过维护密码核验", "low")
+	respondJSON(w, http.StatusOK, map[string]interface{}{
+		"verified":              true,
+		"self_learning_enabled": true,
+		"pin_sha256":            pinHash,
+	})
 }
 
 func (s *Server) handleListLearningSamples(w http.ResponseWriter, r *http.Request) {
@@ -2649,6 +2823,7 @@ func (s *Server) handleFlushOfflineAlerts(w http.ResponseWriter, r *http.Request
 		respondJSON(w, http.StatusUnauthorized, map[string]string{"error": "设备凭据无效"})
 		return
 	}
+	s.CtrlHub.TouchClientActivity(req.ClientID)
 	if len(req.Items) > 500 {
 		req.Items = req.Items[:500]
 	}

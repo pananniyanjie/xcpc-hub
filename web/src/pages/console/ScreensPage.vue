@@ -5,6 +5,7 @@ import { NDrawer, NDrawerContent, NModal, NSelect, NSwitch } from 'naive-ui'
 import { Check, ChevronDown, ChevronRight, ChevronUp, ExternalLink, GripVertical, Layers, Megaphone, Pause, Play, Plus, RefreshCw, Trash2, Upload, X } from 'lucide-vue-next'
 import { api, apiRequest } from '@/app/api/client'
 import { useContestStore } from '@/app/stores/contest'
+import { useRealtimeStore } from '@/app/stores/realtime'
 import { useToast } from '@/app/ui/toast'
 import { formatNumber } from '@/app/i18n/enums'
 import { useTerms } from '@/app/i18n/useTerms'
@@ -23,14 +24,18 @@ interface RdItem { scene: string; asset_id?: string; dur: number }
 interface Showing { scene: string; asset?: Asset; idx: number; total: number; until: number }
 interface Group {
   id: string; name: string; visibility: string; mode: string; paused: boolean; rundown: Record<string, RdItem[]>; events: Record<string, boolean>
-  data_source?: string; event_calc?: string; source_name?: string
+  data_source?: string; event_calc?: string; theme_style?: 'classic' | 'icpc_live'; source_name?: string
   showing: Showing; insert: { mode: string; until: number; asset: Asset } | null; screens: number; online: number
+}
+interface HighlightEvent {
+  id: string; kind: string; team_id: string; team_name: string; org: string; problem_id?: string; label?: string; rgb?: string; count?: number; prev_team_name?: string; minute: number
 }
 interface Screen { id: string; name: string; screen_type: string; group_id: string; current_scene: string; resolution: string; last_seen_at: string; online: boolean; showing: Showing }
 
 const route = useRoute()
 const router = useRouter()
 const contest = useContestStore()
+const realtime = useRealtimeStore()
 const toast = useToast()
 const { terms } = useTerms()
 const cid = computed(() => contest.currentContestId)
@@ -63,6 +68,7 @@ const stage = ref('idle')
 const groups = ref<Group[]>([])
 const screens = ref<Screen[]>([])
 const assets = ref<Asset[]>([])
+const highlights = ref<HighlightEvent[]>([])
 const emergency = ref('')
 const loaded = ref(false)
 const assetById = computed(() => new Map(assets.value.map((a) => [a.id, a])))
@@ -75,6 +81,7 @@ async function load() {
     groups.value = r.groups || []
     screens.value = r.screens || []
     assets.value = r.assets || []
+    highlights.value = [...(r.highlights || [])].reverse()
     emergency.value = r.emergency || ''
     if (!selected.value.length || !selected.value.every((id) => groups.value.some((g) => g.id === id))) {
       selected.value = groups.value.length ? [groups.value[0].id] : []
@@ -179,6 +186,34 @@ async function doInsert() {
   await act({ group_ids: selected.value, action: 'insert', asset_id: ins.asset, mode: ins.mode, seconds: Number(ins.dur) }, '插播开始，结束后回到节目单')
 }
 const clearInsert = () => act({ group_ids: selected.value, action: 'clear_insert' }, '已撤下插播')
+
+const HL_KIND_LABEL: Record<string, string> = {
+  first_blood: '一血',
+  first_solve: '破零',
+  multi_kill: '连杀',
+  ak: '全场全解 (AK)',
+  persist: '坚持不懈',
+  take_lead: '登顶榜首',
+}
+function hlSummary(h: HighlightEvent) {
+  const kind = HL_KIND_LABEL[h.kind] || h.kind
+  const prob = h.label ? ` · ${h.label} 题` : ''
+  const cnt = h.kind === 'multi_kill' && h.count ? `（${h.count} 连）` : ''
+  return `[${kind}${cnt}] ${h.team_name}${prob} · 第 ${h.minute} 分钟`
+}
+async function replayHighlight(h: HighlightEvent) {
+  if (!selGroups.value.length) return toast.info('请先选择要重播的屏组')
+  await act({ group_ids: selected.value, action: 'replay_event', highlight_id: h.id, highlight: h }, `已向所选屏组下发重播：${hlSummary(h)}`)
+}
+async function setGroupTheme(gid: string, style: string) {
+  try {
+    await api.put(base(`/screen-groups/${gid}`), { theme_style: style })
+    toast.ok(style === 'icpc_live' ? '已切换为 ICPC-Live 赛事转播样式' : '已切换为经典科技样式')
+    await load()
+  } catch (e: any) {
+    toast.error(e?.message || '切换样式失败')
+  }
+}
 const insState = computed(() => {
   const i = first.value?.insert
   if (!i) return '正在插播：无'
@@ -250,6 +285,8 @@ async function resetRundown() {
 interface SourceOpt { value: string; label: string; group: string; count: number }
 const sources = ref<SourceOpt[]>([])
 const sourcesLoading = ref(false)
+let sourceRequest = 0
+let sourceRefreshTimer: ReturnType<typeof setTimeout> | undefined
 const CALC_OPTS = [{ value: 'separate', label: '单独计算' }, { value: 'merged', label: '合并计算' }]
 const sourceOptions = computed(() => {
   const out: any[] = []
@@ -264,15 +301,27 @@ const sourceOptions = computed(() => {
   return out
 })
 async function loadSources() {
-  if (!cid.value) return
+  const contestId = cid.value
+  if (!contestId) return
+  const request = ++sourceRequest
   sourcesLoading.value = true
   try {
-    sources.value = await api.get<SourceOpt[]>(base('/screen/sources'))
+    const options = await api.get<SourceOpt[]>(base('/screen/sources'))
+    if (request === sourceRequest && contestId === cid.value) sources.value = options
   } catch {
-    sources.value = [{ value: '', label: '全部', group: '', count: 0 }]
+    if (request === sourceRequest && contestId === cid.value && !sources.value.length) {
+      sources.value = [{ value: '', label: '全部', group: '', count: 0 }]
+    }
   } finally {
-    sourcesLoading.value = false
+    if (request === sourceRequest) sourcesLoading.value = false
   }
+}
+function refreshVisibleSources() {
+  if (tab.value === 'rundown' && !document.hidden) void loadSources()
+}
+function scheduleSourceRefresh() {
+  clearTimeout(sourceRefreshTimer)
+  sourceRefreshTimer = setTimeout(refreshVisibleSources, 300)
 }
 async function setSource(body: { data_source?: string; event_calc?: string }) {
   if (!rdG.value) return
@@ -527,9 +576,33 @@ async function doPair() {
     pair.busy = false
   }
 }
-function previewScreen() { window.open(`/screen/venue?preview=1&contest_id=${encodeURIComponent(cid.value)}`, '_blank', 'noopener') }
+function previewScreen() {
+  const group = tab.value === 'rundown' ? rdG.value : first.value
+  const query = new URLSearchParams({ preview: '1', contest_id: cid.value, style: group?.theme_style || 'classic' })
+  if (group?.data_source) {
+    query.set('src', group.data_source)
+    query.set('calc', group.event_calc || 'separate')
+  }
+  window.open(`/screen/venue?${query}`, '_blank', 'noopener')
+}
 // 放在最后：立即执行的侦听器会用到上面声明的状态
-watch(cid, () => { selected.value = []; load(); loadSources() }, { immediate: true })
+watch(cid, () => { selected.value = []; sources.value = []; load() }, { immediate: true })
+watch([cid, tab], refreshVisibleSources, { immediate: true })
+const stopScreenEvents = realtime.on('screen', (payload, event) => {
+  if (event?.contest_id !== cid.value || payload?.event !== 'contest_timing_updated') return
+  load()
+  scheduleSourceRefresh()
+})
+const stopTeamEvents = realtime.on('teams', (_payload, event) => {
+  if (event?.contest_id === cid.value && tab.value === 'rundown') scheduleSourceRefresh()
+})
+onMounted(() => document.addEventListener('visibilitychange', refreshVisibleSources))
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', refreshVisibleSources)
+  clearTimeout(sourceRefreshTimer)
+  stopScreenEvents()
+  stopTeamEvents()
+})
 </script>
 
 <template>
@@ -638,6 +711,45 @@ watch(cid, () => { selected.value = []; load(); loadSources() }, { immediate: tr
               <button type="button" class="btn btn-text btn-sm mt-1" @click="rdGroup = first?.id || ''; tab = 'rundown'">编辑节目单</button>
             </div>
           </div>
+
+          <div class="ops mt-4">
+            <div class="card card-pad">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="section-title m-0">高光事件重播</h3>
+                <span class="text-xs text-ink-3">向所选屏组立即重播历史高光特效（{{ highlights.length }} 条）</span>
+              </div>
+              <div v-if="highlights.length" class="mt-3 max-h-[210px] overflow-y-auto divide-y divide-[var(--border)]">
+                <div v-for="h in highlights.slice(0, 20)" :key="h.id" class="flex items-center justify-between gap-3 py-2 text-[13px]">
+                  <div class="min-w-0 truncate">
+                    <span class="font-medium text-ink-1">{{ hlSummary(h) }}</span>
+                    <span v-if="h.org" class="ml-2 text-xs text-ink-3">{{ h.org }}</span>
+                  </div>
+                  <button type="button" class="btn btn-sm shrink-0" :disabled="!selected.length" @click="replayHighlight(h)">
+                    <Play :size="13" />重播
+                  </button>
+                </div>
+              </div>
+              <div v-else class="mt-3 py-5 text-center text-xs text-ink-3">开赛产生一血、连杀、坚持不懈或登顶事件后，可在此一键重播</div>
+            </div>
+            <div class="card card-pad">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="section-title m-0">大屏视觉样式</h3>
+                <span class="text-xs text-ink-3">{{ first?.name || '未选屏组' }}</span>
+              </div>
+              <div v-if="first" class="mt-3 flex flex-wrap items-center gap-3">
+                <Segmented
+                  :model-value="first.theme_style || 'classic'"
+                  :options="[
+                    { value: 'classic', label: '现有经典样式' },
+                    { value: 'icpc_live', label: 'ICPC-Live 转播样式' },
+                  ]"
+                  aria-label="大屏视觉样式"
+                  @update:model-value="(v: string) => setGroupTheme(first!.id, v)"
+                />
+              </div>
+              <div class="mt-2 text-xs text-ink-3">支持在深空科技经典大屏与高对比度 ICPC-Live 赛事转播包装样式之间实时切换，所选屏组内大屏同步生效。</div>
+            </div>
+          </div>
         </div>
 
         <!-- ================= 节目单 ================= -->
@@ -669,10 +781,21 @@ watch(cid, () => { selected.value = []; load(); loadSources() }, { immediate: tr
             </table>
           </div>
           <div v-if="rdG" class="card card-pad mt-4">
-            <h3 class="section-title">数据来源（本屏组）</h3>
+            <h3 class="section-title">视觉样式与数据来源（本屏组）</h3>
             <div class="flex flex-wrap items-center gap-6">
+              <label class="flex items-center gap-2">大屏样式
+                <Segmented
+                  :model-value="rdG.theme_style || 'classic'"
+                  :options="[
+                    { value: 'classic', label: '现有经典样式' },
+                    { value: 'icpc_live', label: 'ICPC-Live 转播样式' },
+                  ]"
+                  aria-label="大屏视觉样式"
+                  @update:model-value="(v: string) => setGroupTheme(rdG!.id, v)"
+                />
+              </label>
               <label class="flex items-center gap-2">显示范围
-                <NSelect class="w-[260px]!" :value="rdG.data_source || ''" :options="sourceOptions" :loading="sourcesLoading" filterable aria-label="数据来源" @update:value="(v: string) => setSource({ data_source: v })" />
+                <NSelect class="w-[260px]!" :value="rdG.data_source || ''" :options="sourceOptions" :loading="sourcesLoading" filterable aria-label="数据来源" @update:show="(open: boolean) => { if (open) loadSources() }" @update:value="(v: string) => setSource({ data_source: v })" />
               </label>
               <label v-if="rdG.data_source" class="flex items-center gap-2">排名与事件
                 <Segmented :model-value="rdG.event_calc || 'separate'" :options="CALC_OPTS" aria-label="事件计算方式" @update:model-value="(v: string) => setSource({ event_calc: v })" />

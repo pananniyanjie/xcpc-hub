@@ -33,6 +33,7 @@ type roomVector struct {
 	VectorElements json.RawMessage  `json:"vector_elements"`
 	Name           *string          `json:"name,omitempty"`
 	FloorZ         *int             `json:"floor_z,omitempty"`
+	Enabled        *bool            `json:"enabled,omitempty"`
 	Seats          []roomVectorSeat `json:"seats"`
 	DeleteSeatIDs  []string         `json:"delete_seat_ids,omitempty"`
 }
@@ -53,10 +54,13 @@ func (s *Server) handleGetRoomVector(w http.ResponseWriter, r *http.Request) {
 	query := func(q string) string { return storage.TranslateQueryForDriver(s.Store.Driver, q) }
 	layout := roomVector{Seats: []roomVectorSeat{}}
 	var elements string
+	var enabledInt int
 	db := s.Store.DB
 	err := db.QueryRowContext(r.Context(), query(`
-		SELECT width_px,height_px,rows_hint,cols_hint,vector_elements FROM rooms WHERE id=?
-	`), rid).Scan(&layout.WidthPx, &layout.HeightPx, &layout.RowsHint, &layout.ColsHint, &elements)
+		SELECT width_px,height_px,rows_hint,cols_hint,vector_elements,COALESCE(enabled,1) FROM rooms WHERE id=?
+	`), rid).Scan(&layout.WidthPx, &layout.HeightPx, &layout.RowsHint, &layout.ColsHint, &elements, &enabledInt)
+	enabledBool := enabledInt == 1
+	layout.Enabled = &enabledBool
 	if errors.Is(err, sql.ErrNoRows) {
 		respondJSON(w, http.StatusNotFound, map[string]string{"error": "机房已不存在，请刷新页面"})
 		return
@@ -183,6 +187,15 @@ func (s *Server) saveRoomVector(r *http.Request, layout roomVector) (int, error)
 	}
 	if layout.FloorZ != nil && *layout.FloorZ > 0 {
 		if _, err := tx.ExecContext(ctx, query(`UPDATE rooms SET floor_z=? WHERE id=?`), *layout.FloorZ, rid); err != nil {
+			return http.StatusInternalServerError, failed
+		}
+	}
+	if layout.Enabled != nil {
+		en := 0
+		if *layout.Enabled {
+			en = 1
+		}
+		if _, err := tx.ExecContext(ctx, query(`UPDATE rooms SET enabled=? WHERE id=?`), en, rid); err != nil {
 			return http.StatusInternalServerError, failed
 		}
 	}

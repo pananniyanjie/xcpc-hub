@@ -154,7 +154,11 @@ fn handle_ipc_client(stream: TcpStream, rt: Arc<Mutex<ServiceRuntime>>) {
                 need_reapply = true;
             } else if trimmed == "RESTORE" {
                 gate.policy.enforce_mode = EnforceMode::Disabled;
-                need_reapply = true;
+                if srv.apply_os {
+                    let _ = firewall::restore_os_state(&srv.proxy_addr);
+                }
+                srv.os_policy_result = None;
+                need_reapply = false;
             }
 
             if trimmed == "DRAIN_EVENTS" {
@@ -197,6 +201,7 @@ fn main() {
     let mut ipc_addr = "127.0.0.1:19528".to_string();
     let mut proxy_bind = "127.0.0.1:19530".to_string();
     let mut apply_os = env::var("XCPC_GUARD_APPLY_OS").map(|v| v == "1").unwrap_or(false);
+    let mut restore_only = false;
 
     let args: Vec<String> = env::args().collect();
     for i in 0..args.len() {
@@ -206,7 +211,14 @@ fn main() {
             proxy_bind = args[i + 1].clone();
         } else if args[i] == "--apply-os" {
             apply_os = true;
+        } else if args[i] == "--restore-only" {
+            restore_only = true;
         }
+    }
+
+    if restore_only {
+        let _ = firewall::restore_os_state(&proxy_bind);
+        return;
     }
 
     let gate = Arc::new(Mutex::new(GateSharedState {

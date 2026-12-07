@@ -394,8 +394,34 @@ func (s *Service) HandleClientControlEvent(client control.HelloPayload, frame co
 			if ev.Severity == "" {
 				ev.Severity = "HIGH"
 			}
-			s.RecordAlert(client.ContestID, client.RoomID, ev.SeatCode, ev.TeamID, client.ClientID,
-				ev.Severity, ev.AlertType, ev.Title, ev.Detail, ev.ScreenshotURL, ev.VideoOffsetSec)
+			roomID := client.RoomID
+			seatCode := strings.TrimSpace(ev.SeatCode)
+			teamID := strings.TrimSpace(ev.TeamID)
+			if client.ClientID != "" && (roomID == "" || seatCode == "" || teamID == "") {
+				var dbRoom, dbSeatCode, dbTeam string
+				_ = s.Store.DB.QueryRow(`
+					SELECT COALESCE(st.room_id, d.room_id, ''), COALESCE(st.seat_code, ''), COALESCE(sa.team_id, '')
+					FROM devices d
+					LEFT JOIN seats st ON st.id = d.seat_id
+					LEFT JOIN seat_assignments sa ON sa.seat_id = d.seat_id AND sa.contest_id = COALESCE(NULLIF(?, ''), d.contest_id)
+					WHERE d.client_id = ?
+				`, client.ContestID, client.ClientID).Scan(&dbRoom, &dbSeatCode, &dbTeam)
+				if roomID == "" {
+					roomID = dbRoom
+				}
+				if seatCode == "" {
+					seatCode = dbSeatCode
+				}
+				if teamID == "" {
+					teamID = dbTeam
+				}
+			}
+			title := strings.TrimSpace(ev.Title)
+			if title == "" {
+				title = ev.AlertType
+			}
+			s.RecordAlert(client.ContestID, roomID, seatCode, teamID, client.ClientID,
+				ev.Severity, ev.AlertType, title, ev.Detail, ev.ScreenshotURL, ev.VideoOffsetSec)
 		}
 	}
 }

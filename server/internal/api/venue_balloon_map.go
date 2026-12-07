@@ -62,7 +62,7 @@ func (s *Server) handleVenueBalloonMap(w http.ResponseWriter, r *http.Request) {
 		JOIN rooms r ON r.id = st.room_id
 		JOIN teams t ON t.contest_id = sa.contest_id AND t.id = sa.team_id
 		LEFT JOIN organizations o ON o.contest_id = t.contest_id AND o.id = t.org_id
-		WHERE sa.contest_id = ? AND COALESCE(t.hidden,0) = 0
+		WHERE sa.contest_id = ? AND COALESCE(t.hidden,0) = 0 AND COALESCE(r.enabled, 1) = 1
 		ORDER BY r.name, st.seat_code`, cid)
 	if err != nil {
 		respondJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

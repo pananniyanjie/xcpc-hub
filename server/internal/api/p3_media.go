@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"xcpc-hub/server/internal/bus"
 	"xcpc-hub/server/internal/cds"
 )
 
@@ -120,6 +121,7 @@ func (s *Server) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		uploaded++
 		res["id"] = id
+		res["photo_url"] = url
 		if tid != "" {
 			matched++
 			res["team_id"], res["team_name"], res["matched_by"] = tid, tname, by
@@ -205,6 +207,56 @@ func (s *Server) handleAwardPhotos(w http.ResponseWriter, r *http.Request) {
 			if len(g.Teams) > 0 {
 				groups = append(groups, g)
 			}
+		}
+		// 特别奖 / 自定义混合奖项获奖队伍同样纳入获奖照片核查（不重复计入已存在的主档位队伍）
+		seenAwardTeam := map[string]bool{}
+		for _, g := range groups {
+			for _, t := range g.Teams {
+				seenAwardTeam[t.TeamID] = true
+			}
+		}
+		specialTeams := []awardPhotoTeam{}
+		for _, sp := range res.Specials {
+			for _, tid := range sp.TeamIDs {
+				if seenAwardTeam[tid] {
+					continue
+				}
+				seenAwardTeam[tid] = true
+				var nm, og string
+				var rk int
+				for _, rw := range res.Rows {
+					if rw.TeamID == tid {
+						nm, og, rk = rw.Name, rw.Org, rw.Rank
+						break
+					}
+				}
+				at := awardPhotoTeam{TeamID: tid, Name: nm, Org: og, Rank: rk, Crops: json.RawMessage("{}")}
+				_ = s.Store.DB.QueryRow(`SELECT COALESCE(st.seat_code,'') FROM seat_assignments sa JOIN seats st ON st.id = sa.seat_id WHERE sa.contest_id = ? AND sa.team_id = ?`, cid, tid).Scan(&at.SeatCode)
+				var crops string
+				if s.Store.DB.QueryRow(`SELECT id, photo_url, COALESCE(crops,'{}') FROM team_photos WHERE contest_id = ? AND team_id = ? AND is_primary = 1 AND COALESCE(status,'approved') = 'approved' LIMIT 1`, cid, tid).Scan(&at.PrimaryID, &at.PrimaryURL, &crops) == nil && json.Valid([]byte(crops)) {
+					at.Crops = json.RawMessage(crops)
+				}
+				_ = s.Store.DB.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN COALESCE(status,'approved')='pending' THEN 1 ELSE 0 END),0) FROM team_photos WHERE contest_id = ? AND team_id = ? AND COALESCE(status,'approved') != 'rejected'`, cid, tid).Scan(&at.Candidates, &at.Pending)
+				var reqCnt int
+				_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM photo_requests WHERE contest_id = ? AND team_id = ? AND done = 0`, cid, tid).Scan(&reqCnt)
+				at.Requested = reqCnt > 0
+				switch {
+				case at.PrimaryURL != "":
+					at.Status = "ok"
+					done++
+				case at.Candidates > 0:
+					at.Status = "pending"
+					pending++
+				default:
+					at.Status = "missing"
+					missing++
+				}
+				need++
+				specialTeams = append(specialTeams, at)
+			}
+		}
+		if len(specialTeams) > 0 {
+			groups = append(groups, group{Tier: "special", Title: "单项与自定义奖项", Teams: specialTeams})
 		}
 		outPools = append(outPools, map[string]interface{}{"id": p.ID, "name": p.Name, "groups": groups})
 	}
@@ -462,15 +514,407 @@ func (s *Server) handlePublicArchiveP3(w http.ResponseWriter, r *http.Request) {
 // mediaPendingTakedowns 统计待处理撤图申请（供页签角标）。
 func (s *Server) mediaCounts(cid string) map[string]int {
 	out := map[string]int{}
-	var all, pend, albums, td int
-	_ = s.Store.DB.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN COALESCE(status,'approved')='pending' THEN 1 ELSE 0 END),0) FROM team_photos WHERE contest_id = ?`, cid).Scan(&all, &pend)
+	var all, pend, live, albums, td, totalTeams, shotTeams int
+	_ = s.Store.DB.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN COALESCE(status,'approved')='pending' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(is_live,0)=1 AND COALESCE(status,'approved')!='rejected' AND COALESCE(is_public,1)=1 THEN 1 ELSE 0 END),0) FROM team_photos WHERE contest_id = ?`, cid).Scan(&all, &pend, &live)
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM albums WHERE contest_id = ?`, cid).Scan(&albums)
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM takedown_requests WHERE contest_id = ? AND status = 'pending'`, cid).Scan(&td)
-	out["photos"], out["pending"], out["albums"], out["takedowns"] = all, pend, albums, td
+	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM teams WHERE contest_id = ? AND COALESCE(hidden,0) = 0`, cid).Scan(&totalTeams)
+	_ = s.Store.DB.QueryRow(`SELECT COUNT(DISTINCT t.id) FROM teams t WHERE t.contest_id = ? AND COALESCE(t.hidden,0) = 0 AND (COALESCE(t.photo_url,'') != '' OR EXISTS (SELECT 1 FROM team_photos tp WHERE tp.contest_id = t.contest_id AND tp.team_id = t.id AND COALESCE(tp.status,'approved') != 'rejected'))`, cid).Scan(&shotTeams)
+	out["photos"], out["pending"], out["live"], out["albums"], out["takedowns"] = all, pend, live, albums, td
+	out["total_teams"], out["shot_teams"], out["unshot_teams"] = totalTeams, shotTeams, max0(totalTeams-shotTeams)
 	return out
 }
 
 // handleMediaCounts GET /contests/{cid}/media/counts
 func (s *Server) handleMediaCounts(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, s.mediaCounts(r.PathValue("cid")))
+}
+
+type photoLiveConfig struct {
+	Enabled             bool   `json:"enabled"`
+	Title               string `json:"title"`
+	Subtitle            string `json:"subtitle"`
+	AutoPublishApproved bool   `json:"auto_publish_approved"`
+	AllowDownload       bool   `json:"allow_download"`
+	ShowTeamInfo        bool   `json:"show_team_info"`
+}
+
+func (s *Server) loadPhotoLiveConfig(cid string) photoLiveConfig {
+	cfg := photoLiveConfig{
+		Enabled:             false,
+		AutoPublishApproved: true,
+		AllowDownload:       true,
+		ShowTeamInfo:        true,
+	}
+	var raw string
+	if s.Store.DB.QueryRow(`SELECT COALESCE(photo_live_config,'{}') FROM contests WHERE id = ?`, cid).Scan(&raw) == nil && strings.TrimSpace(raw) != "" && raw != "{}" {
+		_ = json.Unmarshal([]byte(raw), &cfg)
+	}
+	return cfg
+}
+
+// handleMediaTeamCoverage GET /contests/{cid}/media/team-coverage —— 按队伍/选手维度查看拍摄情况、照片数量、主图与直播状态
+func (s *Server) handleMediaTeamCoverage(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	sb, _ := s.CDS.ComputeScoreboard(cid, true)
+	rankMap := map[string]int{}
+	solvedMap := map[string]int{}
+	if rows, ok := sb["rows"].([]cds.ScoreboardRow); ok {
+		for _, rw := range rows {
+			rankMap[rw.TeamID] = rw.Rank
+			solvedMap[rw.TeamID] = intOf(rw.Score["num_solved"])
+		}
+	}
+
+	membersByTeam := map[string][]string{}
+	if pRows, err := s.Store.DB.Query(`SELECT team_id, name FROM persons WHERE contest_id = ? AND role = 'contestant' ORDER BY id`, cid); err == nil {
+		for pRows.Next() {
+			var tid, nm string
+			if pRows.Scan(&tid, &nm) == nil && nm != "" {
+				membersByTeam[tid] = append(membersByTeam[tid], nm)
+			}
+		}
+		pRows.Close()
+	}
+
+	type photoStat struct {
+		count, approved, pending, live int
+		primaryURL, latestURL          string
+	}
+	pStats := map[string]*photoStat{}
+	if phRows, err := s.Store.DB.Query(`
+		SELECT team_id, photo_url, is_primary, COALESCE(status,'approved'), COALESCE(is_live,0)
+		FROM team_photos
+		WHERE contest_id = ? AND team_id != '' AND COALESCE(status,'approved') != 'rejected'
+		ORDER BY created_at DESC`, cid); err == nil {
+		for phRows.Next() {
+			var tid, purl, st string
+			var prim, live int
+			if phRows.Scan(&tid, &purl, &prim, &st, &live) != nil {
+				continue
+			}
+			ps := pStats[tid]
+			if ps == nil {
+				ps = &photoStat{}
+				pStats[tid] = ps
+			}
+			ps.count++
+			if ps.latestURL == "" {
+				ps.latestURL = purl
+			}
+			if prim == 1 {
+				ps.primaryURL = purl
+			}
+			if st == "pending" {
+				ps.pending++
+			} else {
+				ps.approved++
+			}
+			if live == 1 {
+				ps.live++
+			}
+		}
+		phRows.Close()
+	}
+
+	reqReason := map[string]string{}
+	if rqRows, err := s.Store.DB.Query(`SELECT team_id, reason FROM photo_requests WHERE contest_id = ? AND done = 0 ORDER BY created_at DESC`, cid); err == nil {
+		for rqRows.Next() {
+			var tid, rsn string
+			if rqRows.Scan(&tid, &rsn) == nil {
+				if _, exists := reqReason[tid]; !exists {
+					reqReason[tid] = rsn
+				}
+			}
+		}
+		rqRows.Close()
+	}
+
+	type teamItem struct {
+		TeamID        string   `json:"team_id"`
+		IcpcID        string   `json:"icpc_id"`
+		Name          string   `json:"name"`
+		Org           string   `json:"org"`
+		Members       []string `json:"members"`
+		RoomID        string   `json:"room_id"`
+		RoomName      string   `json:"room_name"`
+		SeatCode      string   `json:"seat_code"`
+		Rank          int      `json:"rank"`
+		Solved        int      `json:"solved"`
+		PhotoCount    int      `json:"photo_count"`
+		ApprovedCount int      `json:"approved_count"`
+		PendingCount  int      `json:"pending_count"`
+		LiveCount     int      `json:"live_count"`
+		PrimaryURL    string   `json:"primary_url"`
+		ThumbURL      string   `json:"thumb_url"`
+		HasPhoto      bool     `json:"has_photo"`
+		Requested     bool     `json:"requested"`
+		RequestReason string   `json:"request_reason,omitempty"`
+	}
+	teams := []teamItem{}
+	rooms := []map[string]string{}
+	seenRooms := map[string]bool{}
+	shotCnt := 0
+
+	rows, err := s.Store.DB.Query(`
+		SELECT t.id, COALESCE(t.icpc_id,''), t.name, COALESCE(o.name, t.department_name, ''), COALESCE(t.photo_url,''),
+		       COALESCE(r.id,''), COALESCE(r.name,''), COALESCE(st.seat_code,'')
+		FROM teams t
+		LEFT JOIN organizations o ON o.contest_id = t.contest_id AND o.id = t.org_id
+		LEFT JOIN seat_assignments sa ON sa.contest_id = t.contest_id AND sa.team_id = t.id
+		LEFT JOIN seats st ON st.id = sa.seat_id
+		LEFT JOIN rooms r ON r.id = st.room_id
+		WHERE t.contest_id = ? AND COALESCE(t.hidden,0) = 0
+		ORDER BY CASE WHEN st.seat_code IS NULL OR st.seat_code = '' THEN 1 ELSE 0 END, r.name, st.seat_code, t.name`, cid)
+	if err == nil {
+		for rows.Next() {
+			var it teamItem
+			var tPhoto string
+			if rows.Scan(&it.TeamID, &it.IcpcID, &it.Name, &it.Org, &tPhoto, &it.RoomID, &it.RoomName, &it.SeatCode) != nil {
+				continue
+			}
+			it.Members = membersByTeam[it.TeamID]
+			if it.Members == nil {
+				it.Members = []string{}
+			}
+			it.Rank = rankMap[it.TeamID]
+			it.Solved = solvedMap[it.TeamID]
+			if ps := pStats[it.TeamID]; ps != nil {
+				it.PhotoCount = ps.count
+				it.ApprovedCount = ps.approved
+				it.PendingCount = ps.pending
+				it.LiveCount = ps.live
+				it.PrimaryURL = ps.primaryURL
+				it.ThumbURL = ps.primaryURL
+				if it.ThumbURL == "" {
+					it.ThumbURL = ps.latestURL
+				}
+			}
+			if it.ThumbURL == "" && tPhoto != "" {
+				it.ThumbURL = tPhoto
+				if it.PhotoCount == 0 {
+					it.PhotoCount = 1
+					it.ApprovedCount = 1
+				}
+			}
+			it.HasPhoto = it.PhotoCount > 0
+			if it.HasPhoto {
+				shotCnt++
+			}
+			if rsn, ok := reqReason[it.TeamID]; ok {
+				it.Requested = true
+				it.RequestReason = rsn
+			}
+			if it.RoomID != "" && !seenRooms[it.RoomID] {
+				seenRooms[it.RoomID] = true
+				rooms = append(rooms, map[string]string{"id": it.RoomID, "name": it.RoomName})
+			}
+			teams = append(teams, it)
+		}
+		rows.Close()
+	}
+
+	respondJSON(w, http.StatusOK, map[string]interface{}{
+		"teams": teams,
+		"rooms": rooms,
+		"totals": map[string]int{
+			"total":  len(teams),
+			"shot":   shotCnt,
+			"unshot": max0(len(teams) - shotCnt),
+		},
+	})
+}
+
+// handlePhotoLiveConfig GET / PUT /contests/{cid}/media/photo-live
+func (s *Server) handlePhotoLiveConfig(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	if r.Method == http.MethodGet {
+		cfg := s.loadPhotoLiveConfig(cid)
+		counts := s.mediaCounts(cid)
+		respondJSON(w, http.StatusOK, map[string]interface{}{
+			"config": cfg,
+			"live":   counts["live"],
+			"total":  counts["photos"],
+		})
+		return
+	}
+	var cfg photoLiveConfig
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		respondJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式错误"})
+		return
+	}
+	cfg.Title = strings.TrimSpace(cfg.Title)
+	cfg.Subtitle = strings.TrimSpace(cfg.Subtitle)
+	b, _ := json.Marshal(cfg)
+	_, _ = s.Store.DB.Exec(`UPDATE contests SET photo_live_config = ? WHERE id = ?`, string(b), cid)
+	if cfg.Enabled && cfg.AutoPublishApproved {
+		nowStr := s.NTP.Now().Format(time.RFC3339)
+		_, _ = s.Store.DB.Exec(`
+			UPDATE team_photos
+			SET is_live = 1, live_published_at = CASE WHEN COALESCE(live_published_at,'') = '' THEN ? ELSE live_published_at END
+			WHERE contest_id = ? AND COALESCE(status,'approved') = 'approved' AND COALESCE(is_public,1) = 1`, nowStr, cid)
+	}
+	s.Bus.PublishSystem(bus.SystemEvent{ContestID: cid, Topic: "photo_live", Payload: map[string]interface{}{"event": "config_updated", "enabled": cfg.Enabled}})
+	s.auditFromReq(r, cid, "更新照片直播配置", "photo_live", cid, fmt.Sprintf("enabled=%v", cfg.Enabled), "low")
+	counts := s.mediaCounts(cid)
+	respondJSON(w, http.StatusOK, map[string]interface{}{"saved": true, "config": cfg, "live": counts["live"]})
+}
+
+// handlePhotoLiveBatch POST /contests/{cid}/media/photos/live {photo_ids, is_live, publish_all_approved}
+func (s *Server) handlePhotoLiveBatch(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	var req struct {
+		PhotoIDs           []string `json:"photo_ids"`
+		IsLive             bool     `json:"is_live"`
+		PublishAllApproved bool     `json:"publish_all_approved"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式错误"})
+		return
+	}
+	nowStr := s.NTP.Now().Format(time.RFC3339)
+	updated := 0
+	if req.PublishAllApproved {
+		res, err := s.Store.DB.Exec(`
+			UPDATE team_photos
+			SET is_live = 1, live_published_at = CASE WHEN COALESCE(live_published_at,'') = '' THEN ? ELSE live_published_at END
+			WHERE contest_id = ? AND COALESCE(status,'approved') = 'approved' AND COALESCE(is_public,1) = 1`, nowStr, cid)
+		if err == nil {
+			n, _ := res.RowsAffected()
+			updated = int(n)
+		}
+	} else {
+		for _, pid := range req.PhotoIDs {
+			pid = strings.TrimSpace(pid)
+			if pid == "" {
+				continue
+			}
+			if req.IsLive {
+				if res, err := s.Store.DB.Exec(`
+					UPDATE team_photos
+					SET is_live = 1, is_public = 1, status = CASE WHEN COALESCE(status,'pending') = 'pending' THEN 'approved' ELSE status END, live_published_at = ?
+					WHERE id = ? AND contest_id = ? AND COALESCE(status,'approved') != 'rejected'`, nowStr, pid, cid); err == nil {
+					n, _ := res.RowsAffected()
+					updated += int(n)
+				}
+			} else {
+				if res, err := s.Store.DB.Exec(`UPDATE team_photos SET is_live = 0 WHERE id = ? AND contest_id = ?`, pid, cid); err == nil {
+					n, _ := res.RowsAffected()
+					updated += int(n)
+				}
+			}
+		}
+	}
+	// 发布照片直播时若直播总开关尚未打开且是正向发布，自动开启照片直播以便立即访问
+	if (req.IsLive || req.PublishAllApproved) && updated > 0 {
+		cfg := s.loadPhotoLiveConfig(cid)
+		if !cfg.Enabled {
+			cfg.Enabled = true
+			b, _ := json.Marshal(cfg)
+			_, _ = s.Store.DB.Exec(`UPDATE contests SET photo_live_config = ? WHERE id = ?`, string(b), cid)
+		}
+	}
+	s.Bus.PublishSystem(bus.SystemEvent{ContestID: cid, Topic: "photo_live", Payload: map[string]interface{}{"event": "batch_updated", "count": updated}})
+	s.auditFromReq(r, cid, "批量更新照片直播", "photo_live", cid, fmt.Sprintf("is_live=%v count=%d", req.IsLive || req.PublishAllApproved, updated), "low")
+	counts := s.mediaCounts(cid)
+	respondJSON(w, http.StatusOK, map[string]interface{}{"updated": updated, "live": counts["live"]})
+}
+
+// handlePublicPhotoLive GET /contests/{cid}/photo-live —— 公众端照片直播接口（严格过滤未上墙、不公开、退回照片，绝不返回学号等隐私字段）
+func (s *Server) handlePublicPhotoLive(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	var cname, formal, loc, stime, banner string
+	if err := s.Store.DB.QueryRow(`
+		SELECT name, COALESCE(formal_name,''), COALESCE(location,''), COALESCE(start_time,''), COALESCE(banner_url,'')
+		FROM contests WHERE id = ?`, cid).Scan(&cname, &formal, &loc, &stime, &banner); err != nil {
+		respondJSON(w, http.StatusNotFound, map[string]string{"error": "赛事不存在"})
+		return
+	}
+	cfg := s.loadPhotoLiveConfig(cid)
+	title := cfg.Title
+	if title == "" {
+		if formal != "" {
+			title = formal + " · 照片直播"
+		} else {
+			title = cname + " · 照片直播"
+		}
+	}
+	if !cfg.Enabled {
+		respondJSON(w, http.StatusOK, map[string]interface{}{
+			"enabled":            false,
+			"title":              title,
+			"subtitle":           cfg.Subtitle,
+			"contest_name":       cname,
+			"banner_url":         banner,
+			"location":           loc,
+			"start_time":         stime,
+			"participation_mode": s.participationMode(cid),
+			"total":              0,
+			"rooms":              []string{},
+			"photos":             []interface{}{},
+		})
+		return
+	}
+
+	type livePhoto struct {
+		ID          string `json:"id"`
+		PhotoURL    string `json:"photo_url"`
+		Tag         string `json:"tag"`
+		TeamName    string `json:"team_name,omitempty"`
+		OrgName     string `json:"org_name,omitempty"`
+		SeatCode    string `json:"seat_code,omitempty"`
+		RoomName    string `json:"room_name,omitempty"`
+		PublishedAt string `json:"published_at"`
+		CreatedAt   string `json:"created_at"`
+	}
+	photos := []livePhoto{}
+	roomSet := map[string]bool{}
+	rooms := []string{}
+	rows, err := s.Store.DB.Query(`
+		SELECT p.id, p.photo_url, COALESCE(p.tag,'desk'),
+		       CASE WHEN COALESCE(t.hidden,0)=0 THEN COALESCE(t.name,'') ELSE '' END,
+		       CASE WHEN COALESCE(t.hidden,0)=0 THEN COALESCE(o.name, t.department_name, '') ELSE '' END,
+		       COALESCE(p.seat_code,''), COALESCE(rm.name,''),
+		       COALESCE(NULLIF(p.live_published_at,''), p.created_at), p.created_at
+		FROM team_photos p
+		LEFT JOIN teams t ON t.contest_id = p.contest_id AND t.id = p.team_id
+		LEFT JOIN organizations o ON o.contest_id = t.contest_id AND o.id = t.org_id
+		LEFT JOIN rooms rm ON rm.id = p.room_id
+		WHERE p.contest_id = ? AND COALESCE(p.is_live,0) = 1
+		  AND COALESCE(p.status,'approved') != 'rejected' AND COALESCE(p.is_public,1) = 1
+		ORDER BY COALESCE(NULLIF(p.live_published_at,''), p.created_at) DESC, p.created_at DESC
+		LIMIT 500`, cid)
+	if err == nil {
+		for rows.Next() {
+			var lp livePhoto
+			if rows.Scan(&lp.ID, &lp.PhotoURL, &lp.Tag, &lp.TeamName, &lp.OrgName, &lp.SeatCode, &lp.RoomName, &lp.PublishedAt, &lp.CreatedAt) != nil {
+				continue
+			}
+			if !cfg.ShowTeamInfo {
+				lp.TeamName, lp.OrgName, lp.SeatCode = "", "", ""
+			}
+			if lp.RoomName != "" && !roomSet[lp.RoomName] {
+				roomSet[lp.RoomName] = true
+				rooms = append(rooms, lp.RoomName)
+			}
+			photos = append(photos, lp)
+		}
+		rows.Close()
+	}
+
+	respondJSON(w, http.StatusOK, map[string]interface{}{
+		"enabled":            true,
+		"title":              title,
+		"subtitle":           cfg.Subtitle,
+		"allow_download":     cfg.AllowDownload,
+		"show_team_info":     cfg.ShowTeamInfo,
+		"contest_name":       cname,
+		"banner_url":         banner,
+		"location":           loc,
+		"start_time":         stime,
+		"participation_mode": s.participationMode(cid),
+		"total":              len(photos),
+		"rooms":              rooms,
+		"photos":             photos,
+	})
 }

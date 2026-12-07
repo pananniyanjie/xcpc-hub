@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { NCheckbox, NCheckboxGroup, NInput, NModal, NPopover, NSelect } from 'naive-ui'
-import { ChevronDown, History, Info, Pencil, Plus, Search, Send, Trash2, X } from 'lucide-vue-next'
+import { ChevronDown, Download, History, Info, Pencil, Play, Plus, Search, Send, Square, Trash2, Upload, X } from 'lucide-vue-next'
 import { api } from '@/app/api/client'
 import { useContestStore } from '@/app/stores/contest'
 import { useTerms } from '@/app/i18n/useTerms'
@@ -19,7 +19,8 @@ import BulkBar from '@/components/BulkBar.vue'
  */
 type Action = 'IGNORE' | 'WATCH' | 'BLOCK'
 type Cat = 'PROCESS' | 'WEB' | 'FILE'
-interface NetDraft { enforce_mode: string; allowed_domains: string[]; allowed_urls: string[]; allowed_cidrs: string[] }
+interface DomCheckDraft { enabled: boolean; selectors: string[]; match_fields: string[] }
+interface NetDraft { enforce_mode: string; enforce_backend: string; allowed_domains: string[]; allowed_urls: string[]; allowed_cidrs: string[]; dom_check: DomCheckDraft }
 interface Rule { id: string; room_id: string; category: Cat; pattern: string; match_type: string; action: Action; severity: string; note: string; updated_at: string; seen_devices: number }
 interface Sample { id: string; room_id: string; category: Cat; fingerprint: string; display_value: string; signer_or_parent: string; hit_count: number; device_count: number; tag_status: 'UNTAGGED' | Action; last_seen_at: string }
 interface Room { id: string; name: string; seat_count?: number }
@@ -37,6 +38,12 @@ const MODES = [
   { v: 'AUDIT_ONLY', t: '仅记录', d: '不拦截，记录所有访问供事后核查' },
   { v: 'DISABLED', t: '不限制', d: '适合装机调试，正式比赛请勿使用' },
 ]
+const BACKEND_MODES = [
+  { v: 'auto', t: '双套互备（推荐）', d: 'Windows 防火墙快照强启 + Mihomo 强制代理同时互备接管' },
+  { v: 'firewall', t: '优先系统防火墙', d: '优先使用系统防火墙拦截，权限受阻时自动回退代理内核' },
+  { v: 'mihomo', t: '优先 Mihomo 代理', d: '优先通过本地 Mihomo 规则核心与浏览器强制代理管控' },
+]
+const DEFAULT_SELECTORS = ['[data-oj-user]', '[data-user-name]', '.navbar-user', '.header-user', '.user-name', '.username', '.current-user', '.profile-name', '.account-name', '#user-menu']
 
 const contest = useContestStore()
 const { terms, isIndividual } = useTerms()
@@ -60,7 +67,14 @@ const scopeRoom = ref('')
 const scopeRoomId = computed(() => (scope.value === 'room' ? scopeRoom.value : ''))
 const overview = ref<any>(null)
 const netBase = ref<NetDraft | null>(null)
-const net = reactive<NetDraft>({ enforce_mode: 'MANDATORY', allowed_domains: [], allowed_urls: [], allowed_cidrs: [] })
+const net = reactive<NetDraft>({
+  enforce_mode: 'MANDATORY',
+  enforce_backend: 'auto',
+  allowed_domains: [],
+  allowed_urls: [],
+  allowed_cidrs: [],
+  dom_check: { enabled: true, selectors: [...DEFAULT_SELECTORS], match_fields: ['oj_username', 'contestant_name', 'team_name', 'student_no'] },
+})
 
 const DOMAIN_RE = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:\d{1,5})?$/i
 const URL_RE = /^(https?:\/\/)?(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?\/\S*$/i
@@ -82,7 +96,15 @@ const sameList = (a: string[], b: string[]) => a.length === b.length && a.every(
 const netDirty = computed(() => {
   const b = netBase.value
   if (!b) return false
-  return b.enforce_mode !== net.enforce_mode || !sameList(b.allowed_domains, net.allowed_domains) || !sameList(b.allowed_urls, net.allowed_urls) || !sameList(b.allowed_cidrs, net.allowed_cidrs)
+  return (
+    b.enforce_mode !== net.enforce_mode ||
+    b.enforce_backend !== net.enforce_backend ||
+    b.dom_check.enabled !== net.dom_check.enabled ||
+    !sameList(b.dom_check.selectors, net.dom_check.selectors) ||
+    !sameList(b.allowed_domains, net.allowed_domains) ||
+    !sameList(b.allowed_urls, net.allowed_urls) ||
+    !sameList(b.allowed_cidrs, net.allowed_cidrs)
+  )
 })
 
 async function loadOverview() {
@@ -92,14 +114,21 @@ async function loadOverview() {
     const ov = await api.get<any>(base(`/policy/overview${q}`))
     overview.value = ov
     const p = ov.network || {}
+    const dc = p.dom_check || {}
     const d: NetDraft = {
       enforce_mode: p.enforce_mode || 'MANDATORY',
+      enforce_backend: p.enforce_backend || 'auto',
       allowed_domains: [...(p.allowed_domains || [])],
       allowed_urls: [...(p.allowed_urls || [])],
       allowed_cidrs: [...(p.allowed_cidrs || [])],
+      dom_check: {
+        enabled: dc.enabled !== false,
+        selectors: Array.isArray(dc.selectors) && dc.selectors.length ? [...dc.selectors] : [...DEFAULT_SELECTORS],
+        match_fields: Array.isArray(dc.match_fields) && dc.match_fields.length ? [...dc.match_fields] : ['oj_username', 'contestant_name', 'team_name', 'student_no'],
+      },
     }
-    netBase.value = { ...d, allowed_domains: [...d.allowed_domains], allowed_urls: [...d.allowed_urls], allowed_cidrs: [...d.allowed_cidrs] }
-    Object.assign(net, d)
+    netBase.value = JSON.parse(JSON.stringify(d))
+    Object.assign(net, JSON.parse(JSON.stringify(d)))
   } catch (e: any) {
     toast.error(e?.message || '读取策略失败')
   }
@@ -138,10 +167,30 @@ async function removeRoomOverride() {
 }
 
 /* ================= 考试端界面 ================= */
-const UI_KEYS = ['show_contestant_info', 'show_avatar', 'show_qr', 'enable_statements', 'enable_overview', 'theme'] as const
-type UiCfg = { show_contestant_info: boolean; show_avatar: boolean; show_qr: boolean; enable_statements: boolean; enable_overview: boolean; theme: 'light' | 'dark' }
+const UI_KEYS = ['show_contestant_info', 'show_avatar', 'show_qr', 'enable_statements', 'enable_overview', 'enable_print', 'enable_helpdesk', 'default_home_url', 'theme'] as const
+type UiCfg = {
+  show_contestant_info: boolean
+  show_avatar: boolean
+  show_qr: boolean
+  enable_statements: boolean
+  enable_overview: boolean
+  enable_print: boolean
+  enable_helpdesk: boolean
+  default_home_url: string
+  theme: 'light' | 'dark'
+}
 const uiBase = ref<UiCfg | null>(null)
-const ui = reactive<UiCfg>({ show_contestant_info: true, show_avatar: true, show_qr: true, enable_statements: false, enable_overview: false, theme: 'light' })
+const ui = reactive<UiCfg>({
+  show_contestant_info: true,
+  show_avatar: true,
+  show_qr: true,
+  enable_statements: false,
+  enable_overview: false,
+  enable_print: true,
+  enable_helpdesk: true,
+  default_home_url: '',
+  theme: 'light',
+})
 function loadUi() {
   const c = (contest.currentContest as any)?.client_ui_config || {}
   const v: UiCfg = {
@@ -150,6 +199,9 @@ function loadUi() {
     show_qr: c.show_qr !== false,
     enable_statements: !!c.enable_statements,
     enable_overview: !!c.enable_overview,
+    enable_print: c.enable_print !== false,
+    enable_helpdesk: c.enable_helpdesk !== false,
+    default_home_url: String(c.default_home_url || ''),
     theme: c.theme === 'dark' ? 'dark' : 'light',
   }
   uiBase.value = { ...v }
@@ -162,6 +214,8 @@ const UI_SHOW = computed(() => [
   { k: 'show_qr', t: '机位二维码' },
 ] as const)
 const UI_FEAT = [
+  { k: 'enable_print', t: '代码打印', d: '关闭后考试端隐藏代码打印入口' },
+  { k: 'enable_helpdesk', t: '呼叫监考', d: '关闭后考试端隐藏呼叫监考入口' },
   { k: 'enable_statements', t: '电子题面', d: '题面 PDF 在“赛事设置”中上传' },
   { k: 'enable_overview', t: '本机房概览' },
 ] as const
@@ -170,7 +224,7 @@ const UI_FEAT = [
 const saving = ref(false)
 const changeCount = computed(() => (netDirty.value ? 1 : 0) + (uiDirty.value ? 1 : 0))
 function discard() {
-  if (netBase.value) Object.assign(net, { ...netBase.value, allowed_domains: [...netBase.value.allowed_domains], allowed_urls: [...netBase.value.allowed_urls], allowed_cidrs: [...netBase.value.allowed_cidrs] })
+  if (netBase.value) Object.assign(net, JSON.parse(JSON.stringify(netBase.value)))
   if (uiBase.value) Object.assign(ui, uiBase.value)
 }
 async function saveAll() {
@@ -441,6 +495,78 @@ async function deletePreset(p: NetPreset) {
   }
 }
 
+/* ================= 环境学习统一控制 & 策略导入导出 ================= */
+const learnScopeRoom = ref('')
+const learnBusy = ref(false)
+async function controlLearning(action: 'start' | 'stop') {
+  if (!cid.value || learnBusy.value) return
+  const targetText = learnScopeRoom.value ? roomName(learnScopeRoom.value) : '全部机房'
+  if (action === 'start' && !window.confirm(`确定对「${targetText}」在线考试机开启环境学习吗？学习期间将临时放行外部访问以采集样本。`)) return
+  learnBusy.value = true
+  try {
+    const res = await api.post<any>(base('/learning/control'), { action, room_id: learnScopeRoom.value })
+    toast.ok(action === 'start'
+      ? `已向 ${res.delivered_devices ?? 0} 台在线考试机下发开启环境学习指令`
+      : `已向 ${res.delivered_devices ?? 0} 台在线考试机下发结束学习指令，样本将自动回收`)
+    setTimeout(() => { void Promise.all([loadOverview(), loadSamples(), loadHistory()]) }, 1200)
+  } catch (e: any) {
+    toast.error(e?.message || '操作失败')
+  } finally {
+    learnBusy.value = false
+  }
+}
+
+const policyFileInput = ref<HTMLInputElement | null>(null)
+const policyIOBusy = ref(false)
+async function exportPolicyBundle() {
+  if (!cid.value || policyIOBusy.value) return
+  policyIOBusy.value = true
+  try {
+    const q = scopeRoomId.value ? `?room_id=${encodeURIComponent(scopeRoomId.value)}` : ''
+    const data = await api.get<any>(base(`/policy/export${q}`))
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `考试端策略-${contest.currentContest?.short_code || cid.value}${scopeRoomId.value ? `-${roomName(scopeRoomId.value)}` : ''}.json`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    toast.ok('已导出考试端完整策略包（含网络白名单、监控规则与界面设置）')
+  } catch (e: any) {
+    toast.error(e?.message || '导出策略失败')
+  } finally {
+    policyIOBusy.value = false
+  }
+}
+async function onPickPolicyFile(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const f = input.files?.[0]
+  input.value = ''
+  if (!f || !cid.value) return
+  policyIOBusy.value = true
+  try {
+    const parsed = JSON.parse(await f.text())
+    if (!parsed || (!parsed.network_policy && !parsed.rules && !parsed.client_ui_config)) {
+      throw new Error('不是有效的考试端策略文件')
+    }
+    const targetLabel = scopeRoomId.value ? roomName(scopeRoomId.value) : '全部机房'
+    if (!window.confirm(`确定将「${f.name}」导入到「${targetLabel}」并立即推送到在线考试机吗？`)) return
+    const res = await api.post<any>(base('/policy/import'), {
+      room_id: scopeRoomId.value,
+      network_policy: parsed.network_policy,
+      rules: parsed.rules || [],
+      client_ui_config: parsed.client_ui_config || undefined,
+    })
+    toast.ok(`策略导入成功（规则 ${res.imported_rules ?? 0} 条，已推送 ${res.delivered_devices ?? 0} 台在线设备）`)
+    await contest.refreshContests()
+    await loadAll()
+  } catch (e: any) {
+    toast.error(e instanceof SyntaxError ? 'JSON 文件格式错误' : e?.message || '导入策略失败')
+  } finally {
+    policyIOBusy.value = false
+  }
+}
+
 async function loadAll() {
   if (!cid.value) return
   loadUi()
@@ -472,6 +598,9 @@ const learnFilters = computed(() => [
           当前版本 <span class="num">v{{ overview.last_push.version }}</span> · {{ fmtTime(overview.last_push.at) }} 由 {{ overview.last_push.actor }} 推送
         </span>
         <span v-else-if="overview && !overview.network_saved" class="text-[13px] text-ink-3">网络访问策略尚未推送过</span>
+        <input ref="policyFileInput" type="file" accept=".json,application/json" class="hidden" @change="onPickPolicyFile" />
+        <button type="button" class="btn" :disabled="!cid || policyIOBusy" @click="exportPolicyBundle"><Download :size="15" />导出策略</button>
+        <button v-if="canEdit" type="button" class="btn" :disabled="!cid || policyIOBusy" @click="policyFileInput?.click()"><Upload :size="15" />导入策略</button>
         <button type="button" class="btn" @click="historyOpen = true"><History :size="15" />版本记录</button>
       </template>
     </PageHeader>
@@ -537,6 +666,14 @@ const learnFilters = computed(() => [
           </div>
         </div>
         <div class="form-row">
+          <div class="label">管控内核<small>防火墙与代理双保险</small></div>
+          <div class="grid grid-cols-3 gap-2.5 max-[900px]:grid-cols-1">
+            <button v-for="bm in BACKEND_MODES" :key="bm.v" type="button" class="option-card" :class="{ active: net.enforce_backend === bm.v }" :disabled="!canEdit" @click="net.enforce_backend = bm.v">
+              <span class="radio" /><span class="text-left"><span class="block font-medium">{{ bm.t }}</span><span class="block text-[13px] text-ink-3">{{ bm.d }}</span></span>
+            </button>
+          </div>
+        </div>
+        <div class="form-row">
           <div class="label">允许访问的网站<small>支持 *.example.com</small></div>
           <div class="field">
             <ChipInput v-model="net.allowed_domains" :validate="validDomain" :disabled="!canEdit" placeholder="输入网址后回车，或粘贴多行" />
@@ -558,6 +695,19 @@ const learnFilters = computed(() => [
           <div class="field">
             <ChipInput v-model="net.allowed_cidrs" :validate="validCidr" :disabled="!canEdit" placeholder="如 10.30.2.10 或 10.30.2.0/24" />
             <span v-if="badNet.some((b) => b[0] === '内网地址')" class="error">格式不正确：{{ badNet.filter((b) => b[0] === '内网地址').map((b) => b[1]).join('、') }}</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="label">账号一致性核验<small>页面元素姓名匹配</small></div>
+          <div class="flex flex-col gap-2">
+            <label class="check">
+              <input v-model="net.dom_check.enabled" type="checkbox" :disabled="!canEdit" />
+              自动提取评测页面登录用户信息并与机位绑定选手/OJ账号比对（检录前仅记录，检录后不一致立即告警）
+            </label>
+            <div v-if="net.dom_check.enabled" class="field">
+              <ChipInput v-model="net.dom_check.selectors" :disabled="!canEdit" placeholder="输入页面用户名称元素的 CSS 选择器后回车，如 .navbar-user" />
+              <span class="hint">考试端加载网页后只读匹配以上选择器中的姓名、名称、学号或评测账号，不修改原网页内容。</span>
+            </div>
           </div>
         </div>
         <div class="form-row">
@@ -644,6 +794,13 @@ const learnFilters = computed(() => [
               </div>
             </div>
             <div class="form-row">
+              <div class="label">默认主页地址</div>
+              <div class="field">
+                <input v-model="ui.default_home_url" class="input mono" :disabled="!canEdit" placeholder="如 https://acm.creative3605.com/contest/1001（留空则取网络白名单首个地址）" />
+                <span class="hint">考试端打开时默认加载该地址，点击浏览器工具栏「主页」按钮也会跳转至此地址。</span>
+              </div>
+            </div>
+            <div class="form-row">
               <div class="label">主题</div>
               <Segmented v-model="ui.theme" :options="[{ value: 'light', label: '浅色' }, { value: 'dark', label: '深色' }]" aria-label="主题" />
             </div>
@@ -675,12 +832,19 @@ const learnFilters = computed(() => [
         <div class="card-body border-b border-line">
           <div class="flex flex-wrap items-center gap-6">
             <div class="min-w-0 grow">
-              <div class="font-semibold">环境学习</div>
-              <div class="mt-0.5 text-[13px] text-ink-3">比赛前在干净的考试机上运行一段时间，自动收集正常出现的程序、网站和文件，再决定哪些需要监控。</div>
-              <div class="mt-1 text-[13px] text-ink-3">开启方法：在考试机上输入维护口令进入学习模式，学习结果会自动上传到这里。</div>
+              <div class="font-semibold">环境学习（控制中心统一开启与结束）</div>
+              <div class="mt-0.5 text-[13px] text-ink-3">赛前由控制中心统一开启干净样机的环境学习，自动收集正常出现的程序、网站和文件；考试端不再提供手动开启学习入口。</div>
             </div>
-            <span v-if="samples.length" class="status info">已收集 <b class="num">{{ samples.length }}</b> 项 · 最近上传 {{ fmtTime(lastSeen) }}</span>
-            <span v-else class="status">还没有学习结果</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <span v-if="overview?.learning_active_devices" class="status warn">学习中 <b class="num">{{ overview.learning_active_devices }}</b> 台</span>
+              <span v-else-if="samples.length" class="status info">已收集 <b class="num">{{ samples.length }}</b> 项 · 最近上传 {{ fmtTime(lastSeen) }}</span>
+              <span v-else class="status">还没有学习结果</span>
+              <template v-if="canEdit">
+                <NSelect class="w-[160px]!" v-model:value="learnScopeRoom" :options="[{ value: '', label: '全部机房' }, ...roomOpts]" size="small" />
+                <button type="button" class="btn btn-primary btn-sm" :disabled="learnBusy" @click="controlLearning('start')"><Play :size="14" />开启环境学习</button>
+                <button type="button" class="btn btn-sm" :disabled="learnBusy" @click="controlLearning('stop')"><Square :size="14" />结束学习并回收</button>
+              </template>
+            </div>
           </div>
         </div>
         <div class="toolbar">

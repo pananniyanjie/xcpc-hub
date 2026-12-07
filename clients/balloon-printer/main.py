@@ -157,6 +157,8 @@ def main(argv: list[str] | None = None) -> int:
     exit_code = qt_app.exec()
     agent.stop()
     store.close()
+    if getattr(win, "exit_code_override", 0) == 42:
+        return 42
     return int(exit_code)
 
 

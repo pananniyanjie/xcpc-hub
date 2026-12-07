@@ -286,7 +286,13 @@ func (p *resolverPlan) rows(k int) []rsRow {
 
 /* ---------------- 颁奖批次与奖项信息 ---------------- */
 
-var awardTierGroup = map[string]string{"GOLD": "t1", "FIRST_PRIZE": "t1", "SILVER": "t2", "SECOND_PRIZE": "t2", "BRONZE": "t3", "THIRD_PRIZE": "t3", "HONORABLE": "hm", "CHAMPION": "champion"}
+var awardTierGroup = map[string]string{
+	"GOLD": "t1", "FIRST_PRIZE": "t1",
+	"SILVER": "t2", "SECOND_PRIZE": "t2",
+	"BRONZE": "t3", "THIRD_PRIZE": "t3",
+	"HONORABLE": "hm", "SOLVE_AWARD": "hm",
+	"CHAMPION": "champion", "RUNNER_UP": "runner_up", "THIRD_PLACE": "third_place",
+}
 
 type cerAward struct {
 	ID, Citation, Tier string
@@ -374,10 +380,14 @@ func (s *Server) buildCeremonyBatches(cid string, size int, finalRank map[string
 			return 3
 		case "t1":
 			return 4
-		case "champion":
+		case "third_place":
 			return 5
+		case "runner_up":
+			return 6
+		case "champion":
+			return 7
 		}
-		return 0 // 特别奖
+		return 0 // 特别奖 / 指定奖
 	}
 	awards := s.loadAwardsTable(cid)
 	sort.SliceStable(awards, func(i, j int) bool {
@@ -435,12 +445,12 @@ func (s *Server) saveCerState(cid string, st cerState) string {
 
 func (s *Server) teamAwardMap(cid string) (map[string][]string, map[string]string) {
 	cits, tier := map[string][]string{}, map[string]string{}
-	rank := map[string]int{"champion": 0, "t1": 1, "t2": 2, "t3": 3, "hm": 4}
+	rank := map[string]int{"champion": 0, "runner_up": 0, "third_place": 0, "t1": 1, "t2": 2, "t3": 3, "hm": 4}
 	for _, a := range s.loadAwardsTable(cid) {
 		g := awardTierGroup[a.Tier]
 		for _, t := range a.TeamIDs {
 			cits[t] = append(cits[t], a.Citation)
-			if g != "" && g != "champion" {
+			if g != "" && g != "champion" && g != "runner_up" && g != "third_place" {
 				if cur, ok := tier[t]; !ok || rank[g] < rank[cur] {
 					tier[t] = g
 				}

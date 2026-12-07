@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"xcpc-hub/server/internal/bus"
 	"xcpc-hub/server/internal/cds"
 )
 
@@ -41,6 +42,8 @@ type screenGroup struct {
 	SortOrder   int                 `json:"sort_order"`
 	DataSource  string              `json:"data_source"` // 空=全部 | group:<分组值> | scope:<范围>
 	EventCalc   string              `json:"event_calc"`  // separate 在筛选范围内单独计算 | merged 全部队伍合并计算
+	ThemeStyle  string              `json:"theme_style"` // classic | icpc_live
+	Replay      map[string]any      `json:"replay,omitempty"`
 }
 
 type screenAsset struct {
@@ -77,7 +80,7 @@ func defaultEvents() map[string]bool {
 func (s *Server) loadScreenGroups(cid string) []*screenGroup {
 	out := []*screenGroup{}
 	rows, err := s.Store.DB.Query(`SELECT id, name, visibility, mode, manual_scene, manual_asset, paused, paused_idx, rot_epoch, rundown_json, events_json, insert_json, sort_order,
-		COALESCE(data_source,''), COALESCE(event_calc,'separate')
+		COALESCE(data_source,''), COALESCE(event_calc,'separate'), COALESCE(theme_style,'classic'), COALESCE(replay_json,'')
 		FROM screen_groups WHERE contest_id = ? ORDER BY sort_order, created_at`, cid)
 	if err != nil {
 		return out
@@ -86,9 +89,12 @@ func (s *Server) loadScreenGroups(cid string) []*screenGroup {
 	for rows.Next() {
 		g := &screenGroup{}
 		var paused int
-		var rd, ev, ins string
-		if rows.Scan(&g.ID, &g.Name, &g.Visibility, &g.Mode, &g.ManualScene, &g.ManualAsset, &paused, &g.PausedIdx, &g.RotEpoch, &rd, &ev, &ins, &g.SortOrder, &g.DataSource, &g.EventCalc) != nil {
+		var rd, ev, ins, rpl string
+		if rows.Scan(&g.ID, &g.Name, &g.Visibility, &g.Mode, &g.ManualScene, &g.ManualAsset, &paused, &g.PausedIdx, &g.RotEpoch, &rd, &ev, &ins, &g.SortOrder, &g.DataSource, &g.EventCalc, &g.ThemeStyle, &rpl) != nil {
 			continue
+		}
+		if g.ThemeStyle != "icpc_live" {
+			g.ThemeStyle = "classic"
 		}
 		g.Paused = paused == 1
 		if json.Unmarshal([]byte(rd), &g.Rundown) != nil || g.Rundown == nil {
@@ -97,6 +103,9 @@ func (s *Server) loadScreenGroups(cid string) []*screenGroup {
 		g.Events = defaultEvents()
 		_ = json.Unmarshal([]byte(ev), &g.Events)
 		_ = json.Unmarshal([]byte(ins), &g.Insert)
+		if rpl != "" {
+			_ = json.Unmarshal([]byte(rpl), &g.Replay)
+		}
 		out = append(out, g)
 	}
 	return out
@@ -247,6 +256,19 @@ func (s *Server) activeInsert(g *screenGroup, assets map[string]screenAsset) map
 	return map[string]any{"mode": g.Insert["mode"], "until": g.Insert["until"], "asset": a}
 }
 
+func (s *Server) activeReplay(g *screenGroup) map[string]any {
+	if g == nil || g.Replay == nil {
+		return nil
+	}
+	if u, _ := g.Replay["until"].(float64); u > 0 && float64(s.NTP.Now().Unix()) > u {
+		return nil
+	}
+	if id, _ := g.Replay["replay_id"].(string); id == "" {
+		return nil
+	}
+	return g.Replay
+}
+
 func (s *Server) screenEmergency(cid string) string {
 	var t string
 	_ = s.Store.DB.QueryRow(`SELECT COALESCE(screen_emergency,'') FROM contests WHERE id = ?`, cid).Scan(&t)
@@ -257,7 +279,11 @@ func (s *Server) screenEmergency(cid string) string {
 func (s *Server) screenPollExtras(cid, sid string) map[string]any {
 	var gid, cur string
 	_ = s.Store.DB.QueryRow(`SELECT COALESCE(group_id,''), current_scene FROM paired_screens WHERE id = ?`, sid).Scan(&gid, &cur)
-	out := map[string]any{"emergency": s.screenEmergency(cid)}
+	pin, _ := s.getGlobalMaintenancePin(cid)
+	out := map[string]any{
+		"emergency":              s.screenEmergency(cid),
+		"maintenance_pin_sha256": HashMaintenancePin(pin),
+	}
 	if gid == "" {
 		return out
 	}
@@ -273,9 +299,10 @@ func (s *Server) screenPollExtras(cid, sid string) map[string]any {
 		sh = showing{Scene: cur, Total: 1}
 	}
 	out["group"] = map[string]any{"id": g.ID, "name": g.Name, "visibility": g.Visibility, "events": g.Events,
-		"data_source": g.DataSource, "event_calc": g.EventCalc}
+		"data_source": g.DataSource, "event_calc": g.EventCalc, "theme_style": g.ThemeStyle}
 	out["showing"] = sh
 	out["insert"] = s.activeInsert(g, assets)
+	out["replay"] = s.activeReplay(g)
 	if g.Visibility != "public" {
 		out["emergency"] = ""
 	}
@@ -343,8 +370,8 @@ func (s *Server) handleScreenControl(w http.ResponseWriter, r *http.Request) {
 	for _, g := range s.loadScreenGroups(cid) {
 		c := counts[g.ID]
 		groups = append(groups, map[string]any{"id": g.ID, "name": g.Name, "visibility": g.Visibility, "mode": g.Mode, "paused": g.Paused, "rundown": g.Rundown, "events": g.Events,
-			"data_source": g.DataSource, "event_calc": g.EventCalc, "source_name": s.venueSourceName(cid, g.DataSource),
-			"showing": s.groupShowing(g, stage, assets), "insert": s.activeInsert(g, assets), "screens": c[0], "online": c[1]})
+			"data_source": g.DataSource, "event_calc": g.EventCalc, "theme_style": g.ThemeStyle, "source_name": s.venueSourceName(cid, g.DataSource),
+			"showing": s.groupShowing(g, stage, assets), "insert": s.activeInsert(g, assets), "replay": s.activeReplay(g), "screens": c[0], "online": c[1]})
 	}
 	// 未分组大屏按单屏场景显示；分组大屏按屏组节目单（滚榜 / 颁奖场景优先）
 	byID := map[string]map[string]any{}
@@ -363,7 +390,8 @@ func (s *Server) handleScreenControl(w http.ResponseWriter, r *http.Request) {
 			sc["showing"] = g["showing"]
 		}
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"stage": stage, "groups": groups, "screens": screens, "assets": assetsList, "emergency": s.screenEmergency(cid)})
+	highlights := s.listContestHighlights(cid, true)
+	respondJSON(w, http.StatusOK, map[string]any{"stage": stage, "groups": groups, "screens": screens, "assets": assetsList, "highlights": highlights, "emergency": s.screenEmergency(cid)})
 }
 
 func (s *Server) touchScreens(cid string) {
@@ -407,6 +435,7 @@ func (s *Server) handleSaveScreenGroup(w http.ResponseWriter, r *http.Request) {
 		Events     map[string]bool     `json:"events"`
 		DataSource *string             `json:"data_source"`
 		EventCalc  *string             `json:"event_calc"`
+		ThemeStyle *string             `json:"theme_style"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式错误"})
@@ -426,6 +455,10 @@ func (s *Server) handleSaveScreenGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.EventCalc != nil && *req.EventCalc != "separate" && *req.EventCalc != "merged" {
 		respondJSON(w, http.StatusBadRequest, map[string]string{"error": "事件计算方式无效"})
+		return
+	}
+	if req.ThemeStyle != nil && *req.ThemeStyle != "classic" && *req.ThemeStyle != "icpc_live" {
+		respondJSON(w, http.StatusBadRequest, map[string]string{"error": "大屏样式无效"})
 		return
 	}
 	if req.Rundown != nil {
@@ -502,6 +535,11 @@ func (s *Server) handleSaveScreenGroup(w http.ResponseWriter, r *http.Request) {
 		s.auditFromReq(r, cid, "修改大屏数据来源", "screen_group", gid,
 			fmt.Sprintf("%s · %s", s.venueSourceName(cid, src), map[string]string{"separate": "单独计算", "merged": "合并计算"}[calc]), "low")
 	}
+	if req.ThemeStyle != nil {
+		_, _ = s.Store.DB.Exec(`UPDATE screen_groups SET theme_style = ? WHERE id = ?`, *req.ThemeStyle, gid)
+		s.Bus.PublishSystem(bus.SystemEvent{ContestID: cid, Topic: "screen", Payload: map[string]any{"group_id": gid, "theme_style": *req.ThemeStyle}})
+		s.auditFromReq(r, cid, "修改大屏样式", "screen_group", gid, *req.ThemeStyle, "low")
+	}
 	s.touchScreens(cid)
 	respondJSON(w, http.StatusOK, map[string]string{"id": gid})
 }
@@ -521,12 +559,14 @@ func (s *Server) handleDeleteScreenGroup(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleScreenGroupAction(w http.ResponseWriter, r *http.Request) {
 	cid := r.PathValue("cid")
 	var req struct {
-		GroupIDs []string `json:"group_ids"`
-		Action   string   `json:"action"`
-		Scene    string   `json:"scene"`
-		AssetID  string   `json:"asset_id"`
-		Mode     string   `json:"mode"`
-		Seconds  int      `json:"seconds"`
+		GroupIDs    []string       `json:"group_ids"`
+		Action      string         `json:"action"`
+		Scene       string         `json:"scene"`
+		AssetID     string         `json:"asset_id"`
+		Mode        string         `json:"mode"`
+		Seconds     int            `json:"seconds"`
+		HighlightID string         `json:"highlight_id"`
+		Highlight   map[string]any `json:"highlight"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式错误"})
@@ -636,6 +676,40 @@ func (s *Server) handleScreenGroupAction(w http.ResponseWriter, r *http.Request)
 		for _, g := range targets {
 			_, _ = s.Store.DB.Exec(`UPDATE screen_groups SET insert_json = '' WHERE id = ?`, g.ID)
 		}
+	case "replay_event":
+		var hlPayload any
+		if strings.TrimSpace(req.HighlightID) != "" {
+			anyPublic := false
+			for _, g := range targets {
+				if g.Visibility != "internal" {
+					anyPublic = true
+				}
+			}
+			for _, h := range s.listContestHighlights(cid, anyPublic) {
+				if h.ID == req.HighlightID {
+					hlPayload = h
+					break
+				}
+			}
+		}
+		if hlPayload == nil && len(req.Highlight) > 0 {
+			hlPayload = req.Highlight
+		}
+		if hlPayload == nil {
+			respondJSON(w, http.StatusBadRequest, map[string]string{"error": "未找到要重播的高光事件"})
+			return
+		}
+		rpl := map[string]any{
+			"replay_id": cds.UniqID("rpl"),
+			"highlight": hlPayload,
+			"until":     now + 20,
+		}
+		b, _ := json.Marshal(rpl)
+		for _, g := range targets {
+			_, _ = s.Store.DB.Exec(`UPDATE screen_groups SET replay_json = ? WHERE id = ?`, string(b), g.ID)
+		}
+		s.Bus.PublishSystem(bus.SystemEvent{ContestID: cid, Topic: "screen", Payload: map[string]any{"group_ids": req.GroupIDs, "replay": rpl}})
+		s.auditFromReq(r, cid, "高光事件重播", "screen_group", strings.Join(req.GroupIDs, ","), req.HighlightID, "low")
 	default:
 		respondJSON(w, http.StatusBadRequest, map[string]string{"error": "未知操作"})
 		return

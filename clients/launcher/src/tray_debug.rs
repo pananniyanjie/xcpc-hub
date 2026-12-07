@@ -1,10 +1,10 @@
-//! Native Windows System Tray & Password-Protected Debug Console for `xcpc-launcher.exe`.
+//! Native Windows System Tray, Startup/Download Progress Window & Password-Protected Debug Console for `xcpc-launcher.exe`.
 //!
-//! - Runs silently in the background with a system tray icon.
-//! - Holding `Shift` + double-clicking the tray icon prompts for the client unlock password
-//!   (verified against `POST /api/v1/proctor/verify-super-pass` with offline fallback).
-//! - Unlocking opens a native Debug & Operations window showing live logs and common actions:
-//!   Restart Client, Stop Client, NTP Sync, Open Data Dir, Hide to Tray, Exit Launcher.
+//! - Shows a clean centered Win32 Startup & Chunk Download Progress window while connecting,
+//!   downloading delta chunks (`X / Y 分片 · Z%`), and assembling the client executable.
+//! - Once the target client spawns, automatically hides to the Windows system tray.
+//! - Holding `Shift` + double-clicking the tray icon prompts for the unified global maintenance password
+//!   (verified against `POST /api/v1/proctor/verify-super-pass` with offline salted SHA-256 fallback).
 
 use std::sync::{Arc, Mutex};
 
@@ -49,17 +49,98 @@ impl SharedLogBuffer {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ProgressSnapshot {
+    pub visible: bool,
+    pub percent: u32,
+    pub stage_text: String,
+    pub detail_text: String,
+    pub is_error: bool,
+    pub rev: u64,
+}
+
+#[derive(Clone)]
+pub struct SharedProgress {
+    inner: Arc<Mutex<ProgressSnapshot>>,
+}
+
+impl SharedProgress {
+    pub fn new(initial_visible: bool, role_cn: &str, server: &str) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(ProgressSnapshot {
+                visible: initial_visible,
+                percent: 5,
+                stage_text: format!("正在准备 {}…", role_cn),
+                detail_text: format!("控制中心：{}", server),
+                is_error: false,
+                rev: 1,
+            })),
+        }
+    }
+
+    pub fn update(&self, percent: u32, stage: impl Into<String>, detail: impl Into<String>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.visible = true;
+            g.percent = percent.min(100);
+            g.stage_text = stage.into();
+            g.detail_text = detail.into();
+            g.is_error = false;
+            g.rev = g.rev.wrapping_add(1);
+        }
+        notify_progress_changed();
+    }
+
+    pub fn set_error(&self, err_msg: impl Into<String>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.visible = true;
+            g.stage_text = "启动或下载客户端受阻".to_string();
+            g.detail_text = err_msg.into();
+            g.is_error = true;
+            g.rev = g.rev.wrapping_add(1);
+        }
+        notify_progress_changed();
+    }
+
+    pub fn hide(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.visible = false;
+            g.is_error = false;
+            g.percent = 100;
+            g.rev = g.rev.wrapping_add(1);
+        }
+        notify_progress_changed();
+    }
+
+    pub fn snapshot(&self) -> ProgressSnapshot {
+        self.inner
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or(ProgressSnapshot {
+                visible: false,
+                percent: 0,
+                stage_text: String::new(),
+                detail_text: String::new(),
+                is_error: false,
+                rev: 0,
+            })
+    }
+}
+
 pub struct TrayCallbacks {
     pub title: String,
     pub role: String,
+    pub role_cn: String,
     pub logs: SharedLogBuffer,
+    pub progress: SharedProgress,
     pub verify_password: Box<dyn Fn(&str) -> bool + Send + Sync>,
     pub on_action: Box<dyn Fn(DebugAction) + Send + Sync>,
 }
 
 #[cfg(not(windows))]
+fn notify_progress_changed() {}
+
+#[cfg(not(windows))]
 pub fn run_tray_event_loop(_cb: TrayCallbacks) {
-    // Non-Windows platforms stay running until SIGTERM/SIGINT
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
     }
@@ -68,6 +149,11 @@ pub fn run_tray_event_loop(_cb: TrayCallbacks) {
 #[cfg(not(windows))]
 pub fn request_exit_tray() {
     std::process::exit(0);
+}
+
+#[cfg(windows)]
+fn notify_progress_changed() {
+    win32_impl::post_progress_refresh();
 }
 
 #[cfg(windows)]
@@ -88,6 +174,7 @@ mod win32_impl {
     use std::sync::OnceLock;
 
     type HWND = *mut c_void;
+    type HDC = *mut c_void;
     type HINSTANCE = *mut c_void;
     type HICON = *mut c_void;
     type HCURSOR = *mut c_void;
@@ -103,14 +190,18 @@ mod win32_impl {
     type WNDPROC = unsafe extern "system" fn(HWND, UINT, WPARAM, LPARAM) -> LRESULT;
 
     const WM_DESTROY: UINT = 0x0002;
+    const WM_PAINT: UINT = 0x000F;
     const WM_CLOSE: UINT = 0x0010;
     const WM_COMMAND: UINT = 0x0111;
     const WM_TIMER: UINT = 0x0113;
     const WM_LBUTTONDBLCLK: UINT = 0x0203;
     const WM_APP_TRAY: UINT = 0x8001;
     const WM_APP_FORCE_EXIT: UINT = 0x8002;
+    const WM_APP_PROGRESS: UINT = 0x8003;
 
     const VK_SHIFT: i32 = 0x10;
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
 
     const SW_HIDE: i32 = 0;
     const SW_SHOW: i32 = 5;
@@ -124,6 +215,7 @@ mod win32_impl {
     const WS_BORDER: DWORD = 0x00800000;
     const WS_VSCROLL: DWORD = 0x00200000;
     const WS_TABSTOP: DWORD = 0x00010000;
+    const WS_EX_TOPMOST: DWORD = 0x00000008;
 
     const ES_MULTILINE: DWORD = 0x0004;
     const ES_PASSWORD: DWORD = 0x0020;
@@ -160,6 +252,27 @@ mod win32_impl {
     const ID_PASS_EDIT: usize = 2001;
     const ID_PASS_OK: usize = 2002;
     const ID_PASS_CANCEL: usize = 2003;
+
+    const ID_PROG_RETRY: usize = 3001;
+    const ID_PROG_UNLOCK: usize = 3002;
+
+    #[repr(C)]
+    struct RECT {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct PAINTSTRUCT {
+        hdc: HDC,
+        f_erase: BOOL,
+        rc_paint: RECT,
+        f_restore: BOOL,
+        f_inc_update: BOOL,
+        rgb_reserved: [u8; 32],
+    }
 
     #[repr(C)]
     struct WNDCLASSW {
@@ -213,6 +326,12 @@ mod win32_impl {
         fn GetModuleHandleW(lp_module_name: *const u16) -> HINSTANCE;
     }
 
+    #[link(name = "gdi32", kind = "raw-dylib")]
+    extern "system" {
+        fn CreateSolidBrush(color: DWORD) -> HBRUSH;
+        fn DeleteObject(ho: *mut c_void) -> BOOL;
+    }
+
     #[link(name = "user32", kind = "raw-dylib")]
     extern "system" {
         fn RegisterClassW(lp_wnd_class: *const WNDCLASSW) -> ATOM;
@@ -248,11 +367,20 @@ mod win32_impl {
         fn LoadCursorW(h_instance: HINSTANCE, lp_cursor_name: *const u16) -> HCURSOR;
         fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, u_type: UINT) -> i32;
         fn SetFocus(hwnd: HWND) -> HWND;
+        fn GetSystemMetrics(n_index: i32) -> i32;
+        fn BeginPaint(hwnd: HWND, lp_paint: *mut PAINTSTRUCT) -> HDC;
+        fn EndPaint(hwnd: HWND, lp_paint: *const PAINTSTRUCT) -> BOOL;
+        fn FillRect(hdc: HDC, lprc: *const RECT, hbr: HBRUSH) -> i32;
+        fn InvalidateRect(hwnd: HWND, lp_rect: *const RECT, b_erase: BOOL) -> BOOL;
     }
 
     #[link(name = "shell32", kind = "raw-dylib")]
     extern "system" {
         fn Shell_NotifyIconW(dw_message: DWORD, lp_data: *mut NOTIFYICONDATAW) -> BOOL;
+    }
+
+    const fn rgb(r: u8, g: u8, b: u8) -> DWORD {
+        (r as DWORD) | ((g as DWORD) << 8) | ((b as DWORD) << 16)
     }
 
     struct GlobalUi {
@@ -261,7 +389,16 @@ mod win32_impl {
         log_edit_hwnd: usize,
         pass_hwnd: usize,
         pass_edit_hwnd: usize,
+        prog_hwnd: usize,
+        prog_stage_hwnd: usize,
+        prog_detail_hwnd: usize,
+        prog_pct_hwnd: usize,
+        prog_retry_hwnd: usize,
+        prog_unlock_hwnd: usize,
         last_log_len: usize,
+        last_prog_rev: u64,
+        cached_percent: u32,
+        cached_is_error: bool,
     }
 
     static UI: OnceLock<std::sync::Mutex<GlobalUi>> = OnceLock::new();
@@ -280,6 +417,71 @@ mod win32_impl {
             i += 1;
         }
         dst[i] = 0;
+    }
+
+    pub fn post_progress_refresh() {
+        if let Some(lock) = UI.get() {
+            if let Ok(g) = lock.lock() {
+                if g.debug_hwnd != 0 {
+                    unsafe {
+                        PostMessageW(g.debug_hwnd as HWND, WM_APP_PROGRESS, 0, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    fn refresh_progress_in_ui() {
+        if let Some(lock) = UI.get() {
+            if let Ok(mut g) = lock.lock() {
+                let snap = g.cb.progress.snapshot();
+                if snap.rev == g.last_prog_rev {
+                    return;
+                }
+                g.last_prog_rev = snap.rev;
+                g.cached_percent = snap.percent;
+                g.cached_is_error = snap.is_error;
+
+                if g.prog_hwnd == 0 {
+                    return;
+                }
+                let prog = g.prog_hwnd as HWND;
+                unsafe {
+                    if !snap.visible {
+                        ShowWindow(prog, SW_HIDE);
+                        return;
+                    }
+                    if g.prog_stage_hwnd != 0 {
+                        SetWindowTextW(g.prog_stage_hwnd as HWND, wide(&snap.stage_text).as_ptr());
+                    }
+                    if g.prog_detail_hwnd != 0 {
+                        SetWindowTextW(g.prog_detail_hwnd as HWND, wide(&snap.detail_text).as_ptr());
+                    }
+                    if g.prog_pct_hwnd != 0 {
+                        let pct_str = if snap.is_error {
+                            "等待重试".to_string()
+                        } else {
+                            format!("{}%", snap.percent)
+                        };
+                        SetWindowTextW(g.prog_pct_hwnd as HWND, wide(&pct_str).as_ptr());
+                    }
+                    if g.prog_retry_hwnd != 0 {
+                        ShowWindow(
+                            g.prog_retry_hwnd as HWND,
+                            if snap.is_error { SW_SHOW } else { SW_HIDE },
+                        );
+                    }
+                    if g.prog_unlock_hwnd != 0 {
+                        ShowWindow(
+                            g.prog_unlock_hwnd as HWND,
+                            if snap.is_error { SW_SHOW } else { SW_HIDE },
+                        );
+                    }
+                    ShowWindow(prog, SW_SHOW);
+                    InvalidateRect(prog, null(), 1);
+                }
+            }
+        }
     }
 
     fn refresh_logs_in_ui() {
@@ -312,15 +514,17 @@ mod win32_impl {
                     }
                     return;
                 }
+                let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
+                let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
                 let cls = wide("XcpcPassDlgClass");
                 let title = wide("XCPC 启动器安全解锁");
                 let hwnd = CreateWindowExW(
-                    0,
+                    WS_EX_TOPMOST,
                     cls.as_ptr(),
                     title.as_ptr(),
                     WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                    480,
-                    320,
+                    (sw - 380) / 2,
+                    (sh - 165) / 2,
                     380,
                     165,
                     owner,
@@ -332,7 +536,7 @@ mod win32_impl {
                     return;
                 }
                 let static_cls = wide("STATIC");
-                let lbl = wide("请输入客户端解锁密码（超级密码）以打开调试窗口：");
+                let lbl = wide("请输入全局维护密码以打开启动器运维控制台：");
                 CreateWindowExW(
                     0,
                     static_cls.as_ptr(),
@@ -366,7 +570,7 @@ mod win32_impl {
                 CreateWindowExW(
                     0,
                     btn_cls.as_ptr(),
-                    wide("解锁并打开调试窗口").as_ptr(),
+                    wide("验证并打开控制台").as_ptr(),
                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
                     82,
                     82,
@@ -400,6 +604,83 @@ mod win32_impl {
         }
     }
 
+    unsafe extern "system" fn prog_wnd_proc(
+        hwnd: HWND,
+        msg: UINT,
+        w_param: WPARAM,
+        l_param: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let (pct, is_err) = if let Some(lock) = UI.get() {
+                    if let Ok(g) = lock.lock() {
+                        (g.cached_percent, g.cached_is_error)
+                    } else {
+                        (0, false)
+                    }
+                } else {
+                    (0, false)
+                };
+
+                // Draw progress track (x=20..440, y=94..114)
+                let track = RECT {
+                    left: 20,
+                    top: 94,
+                    right: 440,
+                    bottom: 114,
+                };
+                let track_br = CreateSolidBrush(rgb(226, 232, 240));
+                FillRect(hdc, &track, track_br);
+                DeleteObject(track_br as *mut c_void);
+
+                let fill_w = ((420_u32 * pct.min(100)) / 100) as i32;
+                if fill_w > 0 || is_err {
+                    let fill = RECT {
+                        left: 20,
+                        top: 94,
+                        right: if is_err { 440 } else { 20 + fill_w.max(6) },
+                        bottom: 114,
+                    };
+                    let color = if is_err {
+                        rgb(220, 38, 38)
+                    } else {
+                        rgb(37, 99, 235)
+                    };
+                    let fill_br = CreateSolidBrush(color);
+                    FillRect(hdc, &fill, fill_br);
+                    DeleteObject(fill_br as *mut c_void);
+                }
+
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            WM_COMMAND => {
+                let id = w_param & 0xFFFF;
+                if id == ID_PROG_RETRY {
+                    if let Some(lock) = UI.get() {
+                        if let Ok(g) = lock.lock() {
+                            (g.cb.on_action)(DebugAction::RestartClient);
+                        }
+                    }
+                    return 0;
+                } else if id == ID_PROG_UNLOCK {
+                    let hinst = GetModuleHandleW(null());
+                    open_password_dialog(hinst, hwnd);
+                    return 0;
+                }
+            }
+            WM_CLOSE => {
+                // Allow minimizing/hiding progress window to tray without killing background sync
+                ShowWindow(hwnd, SW_HIDE);
+                return 0;
+            }
+            _ => {}
+        }
+        DefWindowProcW(hwnd, msg, w_param, l_param)
+    }
+
     unsafe extern "system" fn pass_wnd_proc(
         hwnd: HWND,
         msg: UINT,
@@ -431,8 +712,8 @@ mod win32_impl {
                             SetForegroundWindow(debug_to_show as HWND);
                         }
                     } else {
-                        let m = wide("解锁密码错误，请重试！");
-                        let c = wide("鉴权失败");
+                        let m = wide("全局维护密码错误，请核对控制中心设置的维护密码后重试！");
+                        let c = wide("口令验证未通过");
                         MessageBoxW(hwnd, m.as_ptr(), c.as_ptr(), MB_ICONWARNING);
                     }
                     return 0;
@@ -485,8 +766,13 @@ mod win32_impl {
                 }
                 return 0;
             }
+            WM_APP_PROGRESS => {
+                refresh_progress_in_ui();
+                return 0;
+            }
             WM_TIMER => {
                 refresh_logs_in_ui();
+                refresh_progress_in_ui();
                 return 0;
             }
             WM_COMMAND => {
@@ -531,7 +817,6 @@ mod win32_impl {
                 return 0;
             }
             WM_CLOSE => {
-                // Closing the debug window only hides it back to tray (never kills background launcher!)
                 ShowWindow(hwnd, SW_HIDE);
                 return 0;
             }
@@ -594,6 +879,21 @@ mod win32_impl {
             };
             RegisterClassW(&pwc);
 
+            let prog_cls = wide("XcpcProgressWndClass");
+            let prwc = WNDCLASSW {
+                style: 0,
+                lpfn_wnd_proc: prog_wnd_proc,
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance: hinst,
+                h_icon: icon,
+                h_cursor: cursor,
+                hbr_background: (COLOR_BTNFACE + 1) as HBRUSH,
+                lpsz_menu_name: null(),
+                lpsz_class_name: prog_cls.as_ptr(),
+            };
+            RegisterClassW(&prwc);
+
             let win_title = wide(&format!("{} — 调试与运维控制台", cb.title));
             let hwnd = CreateWindowExW(
                 0,
@@ -640,7 +940,6 @@ mod win32_impl {
                 );
             }
 
-            // Live Log Viewer Edit Box
             let edit_cls = wide("EDIT");
             let log_edit = CreateWindowExW(
                 0,
@@ -657,6 +956,98 @@ mod win32_impl {
                 null_mut(),
             );
 
+            // Create Centered Startup & Download Progress Window (#15b)
+            let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
+            let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
+            let snap0 = cb.progress.snapshot();
+            let prog_title = wide(&format!("XCPC 竞赛助手 · {}启动同步", cb.role_cn));
+            let prog_hwnd = CreateWindowExW(
+                WS_EX_TOPMOST,
+                prog_cls.as_ptr(),
+                prog_title.as_ptr(),
+                WS_CAPTION | WS_SYSMENU,
+                (sw - 476) / 2,
+                (sh - 220) / 2,
+                476,
+                220,
+                null_mut(),
+                null_mut(),
+                hinst,
+                null_mut(),
+            );
+
+            let static_cls = wide("STATIC");
+            let prog_stage = CreateWindowExW(
+                0,
+                static_cls.as_ptr(),
+                wide(&snap0.stage_text).as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                20,
+                20,
+                350,
+                24,
+                prog_hwnd,
+                null_mut(),
+                hinst,
+                null_mut(),
+            );
+            let prog_pct = CreateWindowExW(
+                0,
+                static_cls.as_ptr(),
+                wide(&format!("{}%", snap0.percent)).as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                380,
+                20,
+                64,
+                24,
+                prog_hwnd,
+                null_mut(),
+                hinst,
+                null_mut(),
+            );
+            let prog_detail = CreateWindowExW(
+                0,
+                static_cls.as_ptr(),
+                wide(&snap0.detail_text).as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                20,
+                52,
+                420,
+                34,
+                prog_hwnd,
+                null_mut(),
+                hinst,
+                null_mut(),
+            );
+            let prog_retry = CreateWindowExW(
+                0,
+                btn_cls.as_ptr(),
+                wide("立即重试").as_ptr(),
+                WS_CHILD | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                220,
+                132,
+                96,
+                30,
+                prog_hwnd,
+                ID_PROG_RETRY as HMENU,
+                hinst,
+                null_mut(),
+            );
+            let prog_unlock = CreateWindowExW(
+                0,
+                btn_cls.as_ptr(),
+                wide("运维控制台").as_ptr(),
+                WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+                328,
+                132,
+                112,
+                30,
+                prog_hwnd,
+                ID_PROG_UNLOCK as HMENU,
+                hinst,
+                null_mut(),
+            );
+
             // Register System Tray Icon
             let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
             nid.cb_size = std::mem::size_of::<NOTIFYICONDATAW>() as DWORD;
@@ -667,12 +1058,12 @@ mod win32_impl {
             nid.h_icon = icon;
             copy_wide_fixed(
                 &mut nid.sz_tip,
-                &format!("XCPC 启动器 ({}) · 按住 Shift 双击打开调试", cb.role),
+                &format!("XCPC 启动器 ({}) · 按住 Shift 双击输入维护密码", cb.role_cn),
             );
-            copy_wide_fixed(&mut nid.sz_info_title, "XCPC-Hub 启动器后台运行中");
+            copy_wide_fixed(&mut nid.sz_info_title, "XCPC 竞赛助手启动器运行中");
             copy_wide_fixed(
                 &mut nid.sz_info,
-                &format!("角色: {} · 按住 Shift 双击托盘图标输入解锁密码可打开调试窗口", cb.role),
+                &format!("{} · 按住 Shift 双击托盘图标输入全局维护密码可打开调试控制台", cb.role_cn),
             );
             nid.dw_info_flags = MB_ICONINFORMATION;
             Shell_NotifyIconW(NIM_ADD, &mut nid);
@@ -683,12 +1074,25 @@ mod win32_impl {
                 log_edit_hwnd: log_edit as usize,
                 pass_hwnd: 0,
                 pass_edit_hwnd: 0,
+                prog_hwnd: prog_hwnd as usize,
+                prog_stage_hwnd: prog_stage as usize,
+                prog_detail_hwnd: prog_detail as usize,
+                prog_pct_hwnd: prog_pct as usize,
+                prog_retry_hwnd: prog_retry as usize,
+                prog_unlock_hwnd: prog_unlock as usize,
                 last_log_len: 0,
+                last_prog_rev: 0,
+                cached_percent: snap0.percent,
+                cached_is_error: snap0.is_error,
             }));
 
-            // Keep hidden initially; refresh logs every 1000ms
             ShowWindow(hwnd, SW_HIDE);
-            SetTimer(hwnd, 1, 1000, null());
+            if snap0.visible && !prog_hwnd.is_null() {
+                ShowWindow(prog_hwnd, SW_SHOW);
+                SetForegroundWindow(prog_hwnd);
+            }
+            refresh_progress_in_ui();
+            SetTimer(hwnd, 1, 600, null());
 
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

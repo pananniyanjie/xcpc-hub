@@ -8,9 +8,15 @@ const OFFLINE_BATCH_LIMIT = 500
 
 export interface NetworkPolicy {
   enforce_mode: 'MANDATORY' | 'AUDIT_ONLY' | 'DISABLED'
+  enforce_backend?: 'auto' | 'firewall' | 'mihomo'
   allowed_domains: string[]
   allowed_urls: string[]
   allowed_cidrs: string[]
+  dom_check?: {
+    enabled?: boolean
+    selectors?: string[]
+    match_fields?: string[]
+  }
   policy_version: number
 }
 
@@ -42,6 +48,9 @@ export interface ClientUIConfig {
   show_contestant_info: boolean
   enable_overview?: boolean
   enable_statements?: boolean
+  enable_print?: boolean
+  enable_helpdesk?: boolean
+  default_home_url?: string
   theme?: 'light' | 'dark'
 }
 
@@ -52,6 +61,7 @@ export interface BootstrapBundle {
   local_clock_offset_ms?: number
   local_server_base?: string
   client_admin_pin?: string
+  maintenance_pin_sha256?: string
   effective_stage?: string
   contest: {
     id: string

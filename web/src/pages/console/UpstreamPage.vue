@@ -19,7 +19,7 @@ interface MapRow { team_id: string; team_name: string; org: string; seat_code: s
 interface State {
   type: string; state: 'ok' | 'lag' | 'down' | 'off'
   config: { base_url: string; ext_contest_id: string; username: string; has_password: boolean; interval_ms: number; enabled: boolean }
-  status: { upstream_type: string; running: boolean; events_synced: number; last_sync_at: string; last_error?: string; replay_speed?: number } | null
+  status: { upstream_type: string; running: boolean; events_synced: number; last_sync_at: string; last_error?: string; replay_speed?: number; feed_mode?: 'stream' | 'poll' } | null
   last_sync_age_sec: number; submissions: number; judged: number; teams: MapRow[]; upstream_unmatched: { id: string; name: string }[]; upstream_team_count: number
 }
 
@@ -48,6 +48,15 @@ onBeforeUnmount(() => clearInterval(timer))
 const TYPE_LABEL: Record<string, string> = { zjyycoj: 'ZJYYCOJ', domjudge: 'DOMjudge 等标准接口', manual: '未对接' }
 const STATE: Record<string, { t: string; cls: string }> = { ok: { t: '正常', cls: 'status ok pulse' }, lag: { t: '延迟', cls: 'status warn' }, down: { t: '中断', cls: 'status danger' }, off: { t: '未开启', cls: 'status' } }
 const replaying = computed(() => !!st.value?.status?.running && st.value.status.upstream_type === 'replay')
+const syncMode = computed(() => {
+  const state = st.value
+  if (replaying.value) return '文件回放'
+  if (!state?.config.enabled) return '同步已关闭'
+  if (state.status?.last_error) return '等待重试'
+  if (state.status?.feed_mode === 'stream') return '长连接'
+  if (state.status?.feed_mode === 'poll') return `每 ${state.config.interval_ms / 1000} 秒增量拉取`
+  return '正在连接'
+})
 const ageText = computed(() => {
   const a = st.value?.last_sync_age_sec ?? -1
   if (a < 0) return '—'
@@ -241,12 +250,12 @@ async function stopSync() {
         <div class="card-body stat-row">
           <div class="it"><div class="k">系统类型</div><div class="v">{{ TYPE_LABEL[st.type] || st.type }}</div><div class="s truncate" :title="st.config.base_url">{{ st.config.base_url || '尚未设置地址' }}</div></div>
           <div class="it"><div class="k">同步状态</div><div class="v"><span :class="replaying ? 'status warn pulse' : STATE[st.state].cls">{{ replaying ? '回放中' : STATE[st.state].t }}</span></div>
-            <div class="s flex items-center gap-2">{{ st.config.enabled ? `每 ${st.config.interval_ms / 1000} 秒` : '同步已关闭' }}<NSwitch v-if="canEdit && !replaying" size="small" :value="st.config.enabled" @update:value="toggleSync" /></div></div>
-          <div class="it"><div class="k">最近一次同步</div><div class="v num">{{ ageText }}</div><div class="s">{{ st.status?.last_sync_at && !st.status.last_sync_at.startsWith('0001') ? formatDateTimeCN(st.status.last_sync_at) : '—' }}</div></div>
+            <div class="s flex items-center gap-2">{{ syncMode }}<NSwitch v-if="canEdit && !replaying" size="small" :value="st.config.enabled" @update:value="toggleSync" /></div></div>
+          <div class="it"><div class="k">最近一次接收</div><div class="v num">{{ ageText }}</div><div class="s">{{ st.status?.last_sync_at && !st.status.last_sync_at.startsWith('0001') ? formatDateTimeCN(st.status.last_sync_at) : '—' }}</div></div>
           <div class="it"><div class="k">已同步提交</div><div class="v num">{{ formatNumber(st.submissions) }}</div><div class="s">已评测 {{ formatNumber(st.judged) }} · 事件 {{ formatNumber(st.status?.events_synced || 0) }}</div></div>
         </div>
-        <div v-if="st.status?.last_error" class="alert alert-danger mx-4 mb-4"><PlugZap :size="16" /><div><b>同步出错：</b>{{ st.status.last_error }}<div class="text-xs opacity-80">检查网络、地址和账号；系统会按同步间隔自动重试。</div></div></div>
-        <div v-else-if="st.state === 'lag'" class="alert alert-warn mx-4 mb-4"><RefreshCw :size="16" /><div>超过 {{ Math.round(st.last_sync_age_sec) }} 秒没有收到新数据。比赛进行中通常意味着评测系统繁忙或网络不稳。</div></div>
+        <div v-if="st.status?.last_error" class="alert alert-danger mx-4 mb-4"><PlugZap :size="16" /><div><b>同步出错</b> {{ st.status.last_error }}<div class="text-xs opacity-80">检查网络、地址和账号。系统会按重试间隔重新连接。</div></div></div>
+        <div v-else-if="st.state === 'lag'" class="alert alert-warn mx-4 mb-4"><RefreshCw :size="16" /><div>已超过 {{ Math.round(st.last_sync_age_sec) }} 秒未收到评测系统响应。</div></div>
       </div>
 
       <div class="card">
@@ -301,7 +310,7 @@ async function stopSync() {
             <template v-if="!form.resetPw"><div class="flex items-center gap-2"><input class="input flex-1" value="••••••••" disabled /><button type="button" class="btn" @click="form.resetPw = true; form.password = ''"><KeyRound :size="14" />重置</button></div><span class="hint">已保存的口令不能查看，只能重置</span></template>
             <input v-else v-model="form.password" class="input" type="password" autocomplete="new-password" placeholder="输入新口令" />
           </div>
-          <div class="field"><label>同步间隔</label><Segmented v-model="form.interval" :options="[{ value: '1000', label: '1 秒' }, { value: '2000', label: '2 秒' }, { value: '5000', label: '5 秒' }]" aria-label="同步间隔" /></div>
+          <div class="field"><label>轮询与重试间隔</label><Segmented v-model="form.interval" :options="[{ value: '1000', label: '1 秒' }, { value: '2000', label: '2 秒' }, { value: '5000', label: '5 秒' }]" aria-label="轮询与重试间隔" /></div>
           <div class="field"><label class="flex items-center justify-between">保存后开始同步 <NSwitch v-model:value="form.enabled" /></label></div>
           <div class="flex items-center gap-2">
             <button type="button" class="btn" :disabled="form.testing || !form.base_url.trim()" @click="testConn"><PlugZap :size="14" />{{ form.testing ? '测试中…' : '测试连接' }}</button>

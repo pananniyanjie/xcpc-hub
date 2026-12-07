@@ -25,7 +25,8 @@ type distApp struct {
 
 var distApps = []distApp{
 	{"exam-client", "考试端", "exam"},
-	{"print-client", "打印端", "code_printer"},
+	{"balloon-client", "气球端", "balloon_printer"},
+	{"print-client", "代码打印端", "code_printer"},
 	{"launcher", "启动器", ""},
 }
 

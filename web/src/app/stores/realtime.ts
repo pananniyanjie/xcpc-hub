@@ -173,6 +173,22 @@ export const useRealtimeStore = defineStore('realtime', () => {
             severity: 'warn',
           })
         }
+        if (
+          topic === 'balloon' &&
+          (payload?.status === 'PENDING' || payload?.action === 'created') &&
+          session.hasPerm(['balloon.view', 'balloon.deliver', 'balloon.manage']) &&
+          session.allowsRoom(payload.room_id)
+        ) {
+          notify.playBeep('order')
+        }
+        if (
+          topic === 'print' &&
+          (payload?.status === 'QUEUED' || payload?.action === 'created') &&
+          session.hasPerm(['print.view', 'print.manage']) &&
+          session.allowsRoom(payload.room_id)
+        ) {
+          notify.playBeep('order')
+        }
         if (topic === 'broadcast' && payload) {
           notify.pushNotification({
             category: 'broadcast',

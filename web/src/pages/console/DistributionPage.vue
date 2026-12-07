@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { NDrawer, NDrawerContent, NModal, NSelect } from 'naive-ui'
-import { Download, History, Monitor, Printer, Rocket, Share2, Upload } from 'lucide-vue-next'
+import { Download, Eye, EyeOff, History, KeyRound, Monitor, Printer, Rocket, Send, Share2, Upload } from 'lucide-vue-next'
 import { api, apiRequest } from '@/app/api/client'
 import { useContestStore } from '@/app/stores/contest'
 import { useToast } from '@/app/ui/toast'
@@ -36,14 +36,48 @@ async function load() {
   }
 }
 let timer: number | undefined
-onMounted(() => { load(); timer = window.setInterval(load, 10000) })
+onMounted(() => { load(); loadMaintPin(); timer = window.setInterval(load, 10000) })
 onBeforeUnmount(() => window.clearInterval(timer))
 
-const ICONS: Record<string, any> = { 'exam-client': Monitor, 'print-client': Printer, launcher: Rocket }
+const ICONS: Record<string, any> = { 'exam-client': Monitor, 'balloon-client': Send, 'print-client': Printer, launcher: Rocket }
 const DESC: Record<string, string> = {
   'exam-client': '安装在全部比赛机和备用机上：机位登记、阶段锁屏、代码打印、求助和监考录像。',
-  'print-client': '代码打印站：自动接收选手提交的代码并打印到所在机房的打印机。',
-  launcher: '装机时预装的小程序，开机校时并自动下载、更新上面的客户端。',
+  'balloon-client': '独立气球客户端：实时接收通过记录并播放来单提示音，支持热敏小票打印与现场派送核销。',
+  'print-client': '代码打印端：自动接收选手提交的源代码并输出带封面的 A4 打印件。',
+  launcher: '装机预装守护程序：显示分片下载进度，自动更新并守护上述客户端，合法退出时同步结束。',
+}
+
+/* 全局统一维护密码 (#2, #15) */
+const maint = reactive({ pin: '', draft: '', updatedAt: '', show: false, editing: false, saving: false })
+async function loadMaintPin() {
+  try {
+    const r = await api.get<{ maintenance_pin: string; updated_at: string }>('/api/v1/system/maintenance-pin')
+    maint.pin = r.maintenance_pin || ''
+    maint.draft = maint.pin
+    maint.updatedAt = r.updated_at || ''
+  } catch {
+    // 无权限时保持隐藏
+  }
+}
+async function saveMaintPin() {
+  const next = maint.draft.trim()
+  if (next.length < 4 || next.length > 64) {
+    toast.warn('维护密码长度需在 4 到 64 位之间')
+    return
+  }
+  maint.saving = true
+  try {
+    const r = await api.put<{ maintenance_pin: string; updated_at: string; delivered_devices: number }>('/api/v1/system/maintenance-pin', { maintenance_pin: next })
+    maint.pin = r.maintenance_pin
+    maint.draft = r.maintenance_pin
+    maint.updatedAt = r.updated_at || ''
+    maint.editing = false
+    toast.ok(`全局维护密码已更新，已实时同步至 ${r.delivered_devices ?? 0} 台在线设备`)
+  } catch (e: any) {
+    toast.error(e?.message || '保存维护密码失败')
+  } finally {
+    maint.saving = false
+  }
 }
 const roomName = (id: string) => contest.rooms.find((r) => r.id === id)?.name || id
 function size(n: number) {
@@ -126,6 +160,32 @@ async function submitPublish() {
         <button type="button" class="btn btn-primary" @click="openPublish()"><Upload :size="14" />发布新版本</button>
       </template>
     </PageHeader>
+
+    <div class="card mb-4">
+      <div class="card-header">
+        <h3><KeyRound :size="16" />全局统一维护密码</h3>
+        <span v-if="maint.updatedAt" class="ml-auto text-xs text-ink-3">最近更新：{{ formatDateTimeCN(maint.updatedAt) }}</span>
+      </div>
+      <div class="card-body flex flex-wrap items-center gap-3">
+        <p class="hint m-0 flex-1 min-w-[260px]">
+          统一控制<strong>启动器解锁、考试端本机设置、气球客户端、代码打印端及赛场大屏</strong>的维护口令。修改后立即推送至全部在线设备，无需逐台重启。
+        </p>
+        <template v-if="!maint.editing">
+          <code class="mono rounded bg-gray-100 px-3 py-1.5 text-sm font-semibold text-ink-1">
+            {{ maint.show ? (maint.pin || '—') : '••••••••' }}
+          </code>
+          <button type="button" class="btn btn-sm" @click="maint.show = !maint.show">
+            <EyeOff v-if="maint.show" :size="14" /><Eye v-else :size="14" />{{ maint.show ? '隐藏' : '查看' }}
+          </button>
+          <button type="button" class="btn btn-sm btn-primary" @click="maint.draft = maint.pin; maint.editing = true">修改密码</button>
+        </template>
+        <template v-else>
+          <input v-model="maint.draft" type="text" class="input mono w-[220px]!" placeholder="输入 4~64 位新维护密码" @keydown.enter="saveMaintPin" />
+          <button type="button" class="btn btn-sm" :disabled="maint.saving" @click="maint.editing = false">取消</button>
+          <button type="button" class="btn btn-sm btn-primary" :disabled="maint.saving" @click="saveMaintPin">{{ maint.saving ? '正在同步…' : '保存并全网同步' }}</button>
+        </template>
+      </div>
+    </div>
 
     <div class="app-grid mb-4">
       <div v-for="a in apps" :key="a.id" class="card app">

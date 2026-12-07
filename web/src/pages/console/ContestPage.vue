@@ -34,7 +34,7 @@ const SECTIONS = [
 ] as const
 type SectionId = (typeof SECTIONS)[number]['id']
 
-interface Problem { id: string; label: string; name: string; rgb: string; color_name: string }
+interface Problem { id: string; label: string; name: string; rgb: string; color_name: string; test_data_count: number | null }
 interface Draft {
   name: string; short_code: string; location: string; organizer: string; banner_url: string
   start_ts: number | null; duration_sec: number; freeze_duration_sec: number
@@ -92,6 +92,7 @@ function toDraft(): Draft | null {
       name: p.name || p.title || '',
       rgb: p.rgb || p.color || PALETTE[i % PALETTE.length].rgb,
       color_name: (p as any).color_name || colorNameOf(p.rgb || p.color || ''),
+      test_data_count: p.test_data_count ?? null,
     })),
     ui: {
       show_avatar: ui.show_avatar !== false,
@@ -281,7 +282,7 @@ function addProblem() {
   const label = String.fromCharCode(code)
   const used = new Set(ps.map((p) => p.rgb.toLowerCase()))
   const pal = PALETTE.find((c) => !used.has(c.rgb.toLowerCase())) || PALETTE[ps.length % PALETTE.length]
-  ps.push({ id: `prob_${label}`, label, name: '', rgb: pal.rgb, color_name: pal.name })
+  ps.push({ id: `prob_${label}`, label, name: '', rgb: pal.rgb, color_name: pal.name, test_data_count: null })
 }
 function removeProblem(i: number) {
   draft.value!.problems.splice(i, 1)
@@ -628,9 +629,9 @@ onBeforeRouteLeave(() => {
           </div>
           <div class="card-body p-0">
             <table class="table prob">
-              <thead><tr><th class="w-[36px]!" /><th class="w-[80px]!">题号</th><th>名称</th><th class="w-[260px]!">气球颜色</th><th class="w-[96px]!" /></tr></thead>
+              <thead><tr><th class="w-[36px]!" /><th class="w-[80px]!">题号</th><th>名称</th><th class="w-[112px]!">测试用例数</th><th class="w-[260px]!">气球颜色</th><th class="w-[96px]!" /></tr></thead>
               <tbody>
-                <tr v-if="!draft.problems.length"><td colspan="5" class="text-center text-ink-3">暂无题目。可从评测系统同步，或手动添加。</td></tr>
+                <tr v-if="!draft.problems.length"><td colspan="6" class="text-center text-ink-3">暂无题目。可从评测系统同步，或手动添加。</td></tr>
                 <tr
                   v-for="(p, i) in draft.problems"
                   :key="p.id"
@@ -643,6 +644,9 @@ onBeforeRouteLeave(() => {
                   <td class="drag" title="拖动调整顺序"><GripVertical :size="16" /></td>
                   <td><input v-model="p.label" class="input input-sm w-[56px]!" maxlength="3" /></td>
                   <td><input v-model="p.name" class="input input-sm" maxlength="80" placeholder="题目名称" /></td>
+                  <td>
+                    <NInputNumber v-model:value="p.test_data_count" :min="0" :max="2147483647" :precision="0" :show-button="false" :disabled="!canEdit" size="small" :aria-label="`${p.label} 题测试用例数`" />
+                  </td>
                   <td>
                     <div class="flex items-center gap-2">
                       <BalloonDot :label="p.label || '?'" :color="p.rgb" :size="26" />

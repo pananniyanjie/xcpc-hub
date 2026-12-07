@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
@@ -1303,6 +1304,49 @@ func (s *Server) handleApproveOrRejectTeams(w http.ResponseWriter, r *http.Reque
 	respondJSON(w, http.StatusOK, map[string]int{"updated": len(req.TeamIDs)})
 }
 
+func cryptoRandIntn(n int) int {
+	if n <= 1 {
+		return 0
+	}
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	v := int(uint32(b[0])<<24|uint32(b[1])<<16|uint32(b[2])<<8|uint32(b[3])) & 0x7fffffff
+	return v % n
+}
+
+func stratifiedSelectIndices(total, k int) []int {
+	if k <= 0 || total <= 0 {
+		return nil
+	}
+	if k >= total {
+		out := make([]int, total)
+		for i := 0; i < total; i++ {
+			out[i] = i
+		}
+		return out
+	}
+	out := make([]int, 0, k)
+	used := map[int]bool{}
+	for i := 0; i < k; i++ {
+		lo := (i * total) / k
+		hi := ((i + 1) * total) / k
+		if hi <= lo {
+			hi = lo + 1
+		}
+		if hi > total {
+			hi = total
+		}
+		pick := lo + cryptoRandIntn(hi-lo)
+		for used[pick] && pick+1 < total {
+			pick++
+		}
+		used[pick] = true
+		out = append(out, pick)
+	}
+	sort.Ints(out)
+	return out
+}
+
 // handleSeatingPlanPreview generates a non-destructive seating preview with anti-cheat metrics (S4-04, F-ST-01).
 func (s *Server) handleSeatingPlanPreview(w http.ResponseWriter, r *http.Request) {
 	cid := r.PathValue("cid")
@@ -1348,13 +1392,25 @@ func (s *Server) handleSeatingPlanPreview(w http.ResponseWriter, r *http.Request
 		PosX     float64 `json:"pos_x"`
 		PosY     float64 `json:"pos_y"`
 	}
-	sRows, _ := s.Store.DB.Query(`SELECT id, seat_code, room_id, row_idx, col_idx, pos_x, pos_y FROM seats WHERE status = 'normal' ORDER BY room_id ASC, row_idx ASC, col_idx ASC, seat_code ASC`)
+	sRows, _ := s.Store.DB.Query(`
+		SELECT st.id, st.seat_code, st.room_id, st.row_idx, st.col_idx, st.pos_x, st.pos_y, st.status
+		FROM seats st
+		JOIN rooms r ON r.id = st.room_id
+		WHERE st.status IN ('normal', 'spare') AND COALESCE(r.enabled, 1) = 1
+		ORDER BY st.room_id ASC, st.row_idx ASC, st.col_idx ASC, st.seat_code ASC
+	`)
 	byRoom := map[string][]seatSlot{}
+	spareByRoom := map[string]int{}
 	if sRows != nil {
 		for sRows.Next() {
 			var sl seatSlot
-			if sRows.Scan(&sl.SeatID, &sl.SeatCode, &sl.RoomID, &sl.RowIdx, &sl.ColIdx, &sl.PosX, &sl.PosY) == nil {
+			var stStatus string
+			if sRows.Scan(&sl.SeatID, &sl.SeatCode, &sl.RoomID, &sl.RowIdx, &sl.ColIdx, &sl.PosX, &sl.PosY, &stStatus) == nil {
 				if len(roomFilter) > 0 && !roomFilter[sl.RoomID] {
+					continue
+				}
+				if stStatus == "spare" {
+					spareByRoom[sl.RoomID]++
 					continue
 				}
 				byRoom[sl.RoomID] = append(byRoom[sl.RoomID], sl)
@@ -1371,8 +1427,9 @@ func (s *Server) handleSeatingPlanPreview(w http.ResponseWriter, r *http.Request
 	sort.Strings(roomKeys)
 	for _, rk := range roomKeys {
 		list := byRoom[rk]
-		if req.SparePerRoom > 0 && len(list) > req.SparePerRoom {
-			list = list[:len(list)-req.SparePerRoom]
+		extraSpare := req.SparePerRoom - spareByRoom[rk]
+		if extraSpare > 0 && len(list) > extraSpare {
+			list = list[:len(list)-extraSpare]
 		}
 		availSeats = append(availSeats, list...)
 	}
@@ -1505,20 +1562,48 @@ func (s *Server) handleSeatingPlanPreview(w http.ResponseWriter, r *http.Request
 	if len(availSeats) < limit {
 		limit = len(availSeats)
 	}
-	// 每个位置分到的参赛方下标
-	order := make([]int, len(availSeats))
-	for i := range order {
-		order[i] = -1
-		if i < limit {
-			order[i] = i
+	// 当参赛队伍少于可用正常机位时，采用分层随机采样将空余座位均匀随机打散在全机房，不挤在末尾！
+	selectedSeats := availSeats
+	if limit > 0 && limit < len(availSeats) {
+		nStar := 0
+		if req.StarPlacement == "separate" {
+			for _, t := range teams[:limit] {
+				if t.IsStar {
+					nStar++
+				}
+			}
 		}
+		if nStar > 0 && nStar < limit && len(availSeats) > nStar {
+			mainIdx := stratifiedSelectIndices(len(availSeats)-nStar, limit-nStar)
+			picked := make([]seatSlot, 0, limit)
+			for _, idx := range mainIdx {
+				picked = append(picked, availSeats[idx])
+			}
+			picked = append(picked, availSeats[len(availSeats)-nStar:]...)
+			selectedSeats = picked
+		} else {
+			idxs := stratifiedSelectIndices(len(availSeats), limit)
+			picked := make([]seatSlot, 0, limit)
+			for _, idx := range idxs {
+				picked = append(picked, availSeats[idx])
+			}
+			selectedSeats = picked
+		}
+	} else if limit == 0 {
+		selectedSeats = nil
 	}
-	points := make([]seatPoint, len(availSeats))
-	for i, sl := range availSeats {
+
+	order := make([]int, len(selectedSeats))
+	for i := range order {
+		order[i] = i
+	}
+	points := make([]seatPoint, len(selectedSeats))
+	for i, sl := range selectedSeats {
 		points[i] = seatPoint{Room: sl.RoomID, X: sl.PosX, Y: sl.PosY}
 	}
-	people := make([]seatPerson, len(teams))
-	for i, t := range teams {
+	people := make([]seatPerson, limit)
+	for i := 0; i < limit; i++ {
+		t := teams[i]
 		people[i] = seatPerson{School: t.OrgKey, Class: t.Class, Gender: t.Gender}
 		if t.OrgKey == "" {
 			people[i].School = t.OrgName
@@ -1526,7 +1611,7 @@ func (s *Server) handleSeatingPlanPreview(w http.ResponseWriter, r *http.Request
 	}
 	if (req.Strategy == "disperse_school" || req.Strategy == "disperse_class") && limit > 0 {
 		chosen := teams[:limit]
-		pp := people[:limit]
+		pp := people
 		// 打星单独区域：最后若干机位单独成区
 		if req.StarPlacement == "separate" {
 			nStar := 0
@@ -1550,14 +1635,14 @@ func (s *Server) handleSeatingPlanPreview(w http.ResponseWriter, r *http.Request
 		if sepBy["gender"] {
 			w.Gender = 1
 		}
-		got := distributeSeats(points[:limit], pp, req.Gap, w)
+		got := distributeSeats(points, pp, req.Gap, w)
 		copy(order, got)
 	}
-	for i := 0; i < len(availSeats); i++ {
-		if order[i] < 0 {
+	for i := 0; i < len(selectedSeats); i++ {
+		if order[i] < 0 || order[i] >= len(teams) {
 			continue
 		}
-		sl := availSeats[i]
+		sl := selectedSeats[i]
 		tm := teams[order[i]]
 		assignments = append(assignments, planEntry{
 			SeatID: sl.SeatID, SeatCode: sl.SeatCode, RoomID: sl.RoomID,
@@ -1751,7 +1836,8 @@ func (s *Server) handleMediaPhotos(w http.ResponseWriter, r *http.Request) {
 	rows, _ := s.Store.DB.Query(`
 		SELECT p.id, p.team_id, COALESCE(t.name,''), COALESCE(o.name,''), p.seat_code, p.photo_url, p.tag, p.is_primary,
 		       p.photographer, COALESCE(p.status,'approved'), COALESCE(p.reject_reason,''),
-		       COALESCE(p.crops,'{}'), COALESCE(p.is_public,1), COALESCE(p.album_id,''), p.created_at
+		       COALESCE(p.crops,'{}'), COALESCE(p.is_public,1), COALESCE(p.album_id,''), p.created_at,
+		       COALESCE(p.is_live,0), COALESCE(p.live_published_at,'')
 		FROM team_photos p
 		LEFT JOIN teams t ON t.contest_id = p.contest_id AND t.id = p.team_id
 		LEFT JOIN organizations o ON o.contest_id = t.contest_id AND o.id = t.org_id
@@ -1761,14 +1847,15 @@ func (s *Server) handleMediaPhotos(w http.ResponseWriter, r *http.Request) {
 	var out []map[string]interface{}
 	if rows != nil {
 		for rows.Next() {
-			var id, tid, tname, oname, sc, purl, tag, ph, st, rrsn, crops, aid, cat string
-			var prim, pub int
-			if rows.Scan(&id, &tid, &tname, &oname, &sc, &purl, &tag, &prim, &ph, &st, &rrsn, &crops, &pub, &aid, &cat) == nil {
+			var id, tid, tname, oname, sc, purl, tag, ph, st, rrsn, crops, aid, cat, liveAt string
+			var prim, pub, live int
+			if rows.Scan(&id, &tid, &tname, &oname, &sc, &purl, &tag, &prim, &ph, &st, &rrsn, &crops, &pub, &aid, &cat, &live, &liveAt) == nil {
 				out = append(out, map[string]interface{}{
 					"id": id, "team_id": tid, "team_name": tname, "org_name": oname, "seat_code": sc,
 					"photo_url": purl, "tag": tag, "is_primary": prim == 1, "photographer": ph,
 					"status": st, "reject_reason": rrsn, "crops": json.RawMessage(crops),
 					"is_public": pub == 1, "album_id": aid, "created_at": cat,
+					"is_live": live == 1, "live_published_at": liveAt,
 				})
 			}
 		}
@@ -1785,6 +1872,7 @@ func (s *Server) handleUpdateMediaPhoto(w http.ResponseWriter, r *http.Request) 
 		RejectReason string          `json:"reject_reason"`
 		SetPrimary   *bool           `json:"set_primary"`
 		IsPublic     *bool           `json:"is_public"`
+		IsLive       *bool           `json:"is_live"`
 		AlbumID      *string         `json:"album_id"`
 		Crops        json.RawMessage `json:"crops"` // {"16:9":...,"4:3":...,"1:1":...}
 		TeamID       *string         `json:"team_id"`
@@ -1832,7 +1920,16 @@ func (s *Server) handleUpdateMediaPhoto(w http.ResponseWriter, r *http.Request) 
 
 	if req.Status != "" {
 		_, _ = s.Store.DB.Exec(`UPDATE team_photos SET status = ?, reject_reason = ? WHERE id = ?`, req.Status, req.RejectReason, pid)
+		if req.Status == "approved" {
+			liveCfg := s.loadPhotoLiveConfig(cid)
+			if liveCfg.Enabled && liveCfg.AutoPublishApproved {
+				nowStr := s.NTP.Now().Format(time.RFC3339)
+				_, _ = s.Store.DB.Exec(`UPDATE team_photos SET is_live = 1, live_published_at = CASE WHEN COALESCE(live_published_at,'') = '' THEN ? ELSE live_published_at END WHERE id = ?`, nowStr, pid)
+				s.Bus.PublishSystem(bus.SystemEvent{ContestID: cid, Topic: "photo_live", Payload: map[string]string{"event": "published", "photo_id": pid}})
+			}
+		}
 		if req.Status == "rejected" {
+			_, _ = s.Store.DB.Exec(`UPDATE team_photos SET is_live = 0 WHERE id = ?`, pid)
 			if wasPrimary == 1 && teamID != "" {
 				_, _ = s.Store.DB.Exec(`UPDATE team_photos SET is_primary = 0 WHERE id = ?`, pid)
 				_, _ = s.Store.DB.Exec(`UPDATE teams SET photo_url = '' WHERE contest_id = ? AND id = ? AND photo_url = ?`, cid, teamID, photoURL)
@@ -1857,6 +1954,19 @@ func (s *Server) handleUpdateMediaPhoto(w http.ResponseWriter, r *http.Request) 
 			v = 1
 		}
 		_, _ = s.Store.DB.Exec(`UPDATE team_photos SET is_public = ? WHERE id = ?`, v, pid)
+		if v == 0 {
+			_, _ = s.Store.DB.Exec(`UPDATE team_photos SET is_live = 0 WHERE id = ?`, pid)
+		}
+	}
+	if req.IsLive != nil {
+		if *req.IsLive {
+			nowStr := s.NTP.Now().Format(time.RFC3339)
+			_, _ = s.Store.DB.Exec(`UPDATE team_photos SET is_live = 1, is_public = 1, status = CASE WHEN COALESCE(status,'pending') = 'pending' THEN 'approved' ELSE status END, live_published_at = ? WHERE id = ?`, nowStr, pid)
+			s.Bus.PublishSystem(bus.SystemEvent{ContestID: cid, Topic: "photo_live", Payload: map[string]string{"event": "published", "photo_id": pid}})
+		} else {
+			_, _ = s.Store.DB.Exec(`UPDATE team_photos SET is_live = 0 WHERE id = ?`, pid)
+			s.Bus.PublishSystem(bus.SystemEvent{ContestID: cid, Topic: "photo_live", Payload: map[string]string{"event": "unpublished", "photo_id": pid}})
+		}
 	}
 	if req.AlbumID != nil {
 		_, _ = s.Store.DB.Exec(`UPDATE team_photos SET album_id = ? WHERE id = ?`, *req.AlbumID, pid)
@@ -2200,7 +2310,7 @@ func (s *Server) handleManageTakedownRequests(w http.ResponseWriter, r *http.Req
 		_ = s.Store.DB.QueryRow(`SELECT photo_id FROM takedown_requests WHERE id = ? AND contest_id = ?`, req.ID, cid).Scan(&pid)
 		if pid != "" {
 			// Immediately hide photo from public archive (< 1s, satisfying F-MD-14)
-			_, _ = s.Store.DB.Exec(`UPDATE team_photos SET is_public = 0 WHERE id = ?`, pid)
+			_, _ = s.Store.DB.Exec(`UPDATE team_photos SET is_public = 0, is_live = 0 WHERE id = ?`, pid)
 		}
 	}
 	subj := s.resolveRequestSubject(r)
@@ -2584,8 +2694,15 @@ func (s *Server) handleIntegrationAccounts(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleResolverReadinessCheck(w http.ResponseWriter, r *http.Request) {
 	cid := r.PathValue("cid")
-	var thawedAt string
-	_ = s.Store.DB.QueryRow(`SELECT COALESCE(thawed_at,'') FROM contests WHERE id = ?`, cid).Scan(&thawedAt)
+	state, err := s.CDS.GetContestState(cid)
+	if err == sql.ErrNoRows {
+		respondJSON(w, http.StatusNotFound, map[string]string{"error": "赛事不存在"})
+		return
+	}
+	if err != nil {
+		respondJSON(w, http.StatusInternalServerError, map[string]string{"error": "读取赛事状态失败"})
+		return
+	}
 	var pubPools, orgTotal, orgWithLogo, orgWithEn, awardTeamCnt, photoTeamCnt int
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM award_pools WHERE contest_id = ? AND status = 'published'`, cid).Scan(&pubPools)
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM organizations WHERE contest_id = ?`, cid).Scan(&orgTotal)
@@ -2596,7 +2713,7 @@ func (s *Server) handleResolverReadinessCheck(w http.ResponseWriter, r *http.Req
 
 	respondJSON(w, http.StatusOK, map[string]interface{}{
 		"contest_id":       cid,
-		"finalized":        thawedAt != "",
+		"finalized":        state["finalized"] != nil,
 		"awards_published": pubPools > 0,
 		"orgs_total":       orgTotal,
 		"orgs_with_logo":   orgWithLogo,

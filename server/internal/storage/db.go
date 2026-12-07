@@ -146,6 +146,8 @@ func (s *Store) migrate() error {
 		`ALTER TABLE policy_profiles ADD COLUMN allowed_domains TEXT NOT NULL DEFAULT '["acm.creative3605.com"]'`,
 		`ALTER TABLE policy_profiles ADD COLUMN policy_version INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE contests ADD COLUMN control_mode TEXT NOT NULL DEFAULT 'AUTO'`,
+		`ALTER TABLE contests ADD COLUMN end_of_updates_at TEXT DEFAULT NULL`,
+		`ALTER TABLE problems ADD COLUMN test_data_count INTEGER DEFAULT NULL`,
 		// Portal users extensions (Doc 02)
 		`ALTER TABLE portal_users ADD COLUMN phone TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE portal_users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'`,
@@ -363,6 +365,26 @@ func (s *Store) migrate() error {
 			updated_by TEXT NOT NULL DEFAULT '',
 			updated_at TEXT NOT NULL
 		)`,
+		// 全局系统键值设置（如全局统一维护密码 maintenance_pin）
+		`CREATE TABLE IF NOT EXISTS system_kv (
+			k TEXT PRIMARY KEY,
+			v TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
+		// 机房启用/禁用开关（#3）
+		`ALTER TABLE rooms ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1`,
+		// 网络管控引擎模式与网页身份元素核验规则（#7, #17）
+		`ALTER TABLE policy_profiles ADD COLUMN enforce_backend TEXT NOT NULL DEFAULT 'auto'`,
+		`ALTER TABLE policy_profiles ADD COLUMN dom_check_json TEXT NOT NULL DEFAULT '{}'`,
+		`ALTER TABLE network_policy_presets ADD COLUMN enforce_backend TEXT NOT NULL DEFAULT 'auto'`,
+		`ALTER TABLE devices ADD COLUMN guard_backend TEXT NOT NULL DEFAULT ''`,
+		// 大屏双视觉样式与高光事件重播（#25）
+		`ALTER TABLE screen_groups ADD COLUMN theme_style TEXT NOT NULL DEFAULT 'classic'`,
+		`ALTER TABLE screen_groups ADD COLUMN replay_json TEXT NOT NULL DEFAULT '{}'`,
+		// 影像中心照片直播（#10）
+		`ALTER TABLE team_photos ADD COLUMN is_live INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE team_photos ADD COLUMN live_published_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE contests ADD COLUMN photo_live_config TEXT NOT NULL DEFAULT '{"enabled":false,"auto_publish":false,"allow_download":true,"title":""}'`,
 	}
 	for _, alt := range alterStmts {
 		// 列表中的 CREATE TABLE 需按数据库方言转换（如 MySQL 的 TEXT 主键）

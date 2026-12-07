@@ -79,6 +79,9 @@ func WithAccessLog(next http.Handler, all bool) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w}
 		defer func() {
 			if v := recover(); v != nil {
+				if v == http.ErrAbortHandler {
+					panic(v)
+				}
 				log.Printf("[请求崩溃] %s %s 来自 %s：%v\n%s", r.Method, r.URL.Path, remoteIP(r), v, debug.Stack())
 				if rec.status == 0 {
 					http.Error(rec, `{"error":"服务器内部错误，已记录日志"}`, http.StatusInternalServerError)

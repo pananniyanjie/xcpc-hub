@@ -17,9 +17,30 @@ import Segmented from '@/components/ui/Segmented.vue'
  */
 type Tier = 't1' | 't2' | 't3' | 'hm'
 type TierOrNone = Tier | 'none'
+type CustomKind = 'champion' | 'runner_up' | 'third_place' | 'tier_medal' | 'tier_prize' | 'solve_threshold' | 'best_girl' | 'best_freshman' | 'most_ac' | 'last_ac' | 'first_blood' | 'manual'
+interface CustomAwardRule {
+  id: string
+  enabled: boolean
+  kind: CustomKind
+  citation: string
+  award_tier?: string
+  display_mode?: 'DETAIL' | 'LIST'
+  sub_tier?: Tier
+  quota_mode?: 'fixed' | 'ratio'
+  quota_value?: number
+  min_solved?: number
+  max_solved?: number
+  exclude_tiered?: boolean
+  per_problem?: boolean
+  team_ids?: string[]
+}
 interface Rule {
-  scheme: 'MEDAL' | 'PRIZE'; mode: 'ratio' | 'fixed'; quotas: Record<Tier, number>; require_ac: boolean; exclude_star: boolean; org_cap_t1: number
-  specials: { first_solve: 'off' | 'per_problem' | 'overall'; best_girl: boolean; best_freshman: boolean; tenacity: 'off' | 'last_ac' | 'most_submissions' }
+  scheme: 'MEDAL' | 'PRIZE' | 'HYBRID'; mode: 'ratio' | 'fixed'; quotas: Record<Tier, number>; require_ac: boolean; exclude_star: boolean; org_cap_t1: number
+  specials: {
+    first_solve: 'off' | 'per_problem' | 'overall'; best_girl: boolean; best_freshman: boolean; tenacity: 'off' | 'last_ac' | 'most_submissions'
+    champion?: boolean; runner_up?: boolean; third_place?: boolean; most_ac?: boolean
+  }
+  custom_items?: CustomAwardRule[]
 }
 interface Adj { team_id: string; tier: TierOrNone; reason: string; actor?: string; at?: string }
 interface Pool { id: string; name: string; scope_id: string; rule: Rule; adjustments: Adj[]; status?: string }
@@ -61,8 +82,9 @@ const nowMs = ref(Date.now())
 let clock = 0
 
 function normRule(r: any): Rule {
+  const scheme = r?.scheme === 'PRIZE' ? 'PRIZE' : r?.scheme === 'HYBRID' ? 'HYBRID' : 'MEDAL'
   return {
-    scheme: r?.scheme === 'PRIZE' ? 'PRIZE' : 'MEDAL',
+    scheme,
     mode: r?.mode === 'fixed' ? 'fixed' : 'ratio',
     quotas: { t1: Number(r?.quotas?.t1 ?? 10), t2: Number(r?.quotas?.t2 ?? 20), t3: Number(r?.quotas?.t3 ?? 30), hm: Number(r?.quotas?.hm ?? 0) },
     require_ac: r?.require_ac !== false,
@@ -73,7 +95,29 @@ function normRule(r: any): Rule {
       best_girl: !!r?.specials?.best_girl,
       best_freshman: !!r?.specials?.best_freshman,
       tenacity: r?.specials?.tenacity || 'off',
+      champion: !!r?.specials?.champion,
+      runner_up: !!r?.specials?.runner_up,
+      third_place: !!r?.specials?.third_place,
+      most_ac: !!r?.specials?.most_ac,
     },
+    custom_items: Array.isArray(r?.custom_items)
+      ? r.custom_items.map((it: any, idx: number) => ({
+          id: it.id || `ci_${idx + 1}`,
+          enabled: it.enabled !== false,
+          kind: it.kind || 'solve_threshold',
+          citation: it.citation || '',
+          award_tier: it.award_tier || '',
+          display_mode: it.display_mode === 'LIST' ? 'LIST' : 'DETAIL',
+          sub_tier: it.sub_tier || 't1',
+          quota_mode: it.quota_mode === 'ratio' ? 'ratio' : 'fixed',
+          quota_value: Number(it.quota_value ?? 1),
+          min_solved: Number(it.min_solved ?? 1),
+          max_solved: Number(it.max_solved ?? 0),
+          exclude_tiered: !!it.exclude_tiered,
+          per_problem: it.per_problem !== false,
+          team_ids: Array.isArray(it.team_ids) ? it.team_ids : [],
+        }))
+      : [],
   }
 }
 function normPools(list: any[]): Pool[] {
@@ -149,6 +193,110 @@ function moveCut(t: Tier, d: number) {
   const i = TIERS.indexOf(t)
   const next = TIERS[i + 1]
   if (next && r.quotas[next] - d >= 0) r.quotas[next] -= d
+}
+
+/* ---------- 自定义混合发奖与预设模板 ---------- */
+const customKindOpts = computed(() => [
+  { value: 'champion', label: '冠军（第 1 名）' },
+  { value: 'runner_up', label: '亚军（第 2 名）' },
+  { value: 'third_place', label: '季军（第 3 名）' },
+  { value: 'tier_medal', label: '金 / 银 / 铜牌档位（混合名额）' },
+  { value: 'tier_prize', label: '一 / 二 / 三等奖档位（混合名额）' },
+  { value: 'solve_threshold', label: '解题奖（解出达到指定题数）' },
+  { value: 'best_girl', label: `${terms.value.bestGirl}（可设名额）` },
+  { value: 'best_freshman', label: `${terms.value.bestFreshman}（可设名额）` },
+  { value: 'most_ac', label: '最多解题奖（全场最多 AC）' },
+  { value: 'last_ac', label: '最后解题奖（全场最后 AC）' },
+  { value: 'first_blood', label: '一血奖（按题或全场首杀）' },
+  { value: 'manual', label: `指定颁奖（直接指定获奖${terms.value.entry}）` },
+])
+const allTeamOpts = computed(() =>
+  (result.value?.rows || [])
+    .filter((r) => r.status !== 'dq')
+    .map((r) => ({ value: r.team_id, label: `#${r.rank} ${r.name}${r.org ? ' · ' + r.org : ''}（${r.solved} 题）` })),
+)
+function defaultCitationForKind(kind: CustomKind): string {
+  switch (kind) {
+    case 'champion': return '冠军'
+    case 'runner_up': return '亚军'
+    case 'third_place': return '季军'
+    case 'tier_medal': return '金牌'
+    case 'tier_prize': return '一等奖'
+    case 'solve_threshold': return '解题先锋奖'
+    case 'best_girl': return terms.value.bestGirl
+    case 'best_freshman': return terms.value.bestFreshman
+    case 'most_ac': return '最多解题奖'
+    case 'last_ac': return '顽强拼搏奖'
+    case 'first_blood': return '一血奖'
+    case 'manual': return '特别荣誉奖'
+  }
+}
+function addCustomItem(kind: CustomKind = 'solve_threshold') {
+  if (!rule.value || !canEdit.value) return
+  if (!rule.value.custom_items) rule.value.custom_items = []
+  rule.value.custom_items.push({
+    id: `ci_${Date.now()}_${rule.value.custom_items.length + 1}`,
+    enabled: true,
+    kind,
+    citation: defaultCitationForKind(kind),
+    display_mode: kind === 'solve_threshold' ? 'LIST' : 'DETAIL',
+    sub_tier: 't1',
+    quota_mode: 'fixed',
+    quota_value: kind === 'tier_medal' || kind === 'tier_prize' ? 3 : 1,
+    min_solved: 1,
+    max_solved: 0,
+    exclude_tiered: true,
+    per_problem: true,
+    team_ids: [],
+  })
+}
+function onCustomKindChange(item: CustomAwardRule, kind: CustomKind) {
+  item.kind = kind
+  item.citation = defaultCitationForKind(kind)
+  if (kind === 'solve_threshold') item.display_mode = 'LIST'
+}
+function removeCustomItem(idx: number) {
+  if (!rule.value?.custom_items || !canEdit.value) return
+  rule.value.custom_items.splice(idx, 1)
+}
+function applyPreset(preset: 'icpc_std' | 'campus_hybrid' | 'pure_custom') {
+  if (!rule.value || !canEdit.value) return
+  const r = rule.value
+  if (preset === 'icpc_std') {
+    r.scheme = 'MEDAL'
+    r.mode = 'ratio'
+    r.quotas = { t1: 10, t2: 20, t3: 30, hm: 0 }
+    r.require_ac = true
+    r.exclude_star = true
+    r.specials = { first_solve: 'per_problem', best_girl: true, best_freshman: false, tenacity: 'last_ac', champion: true, runner_up: true, third_place: true, most_ac: false }
+    r.custom_items = []
+    toast.ok('已套用「冠亚季 + 金银铜标准模板」')
+  } else if (preset === 'campus_hybrid') {
+    r.scheme = 'HYBRID'
+    r.mode = 'ratio'
+    r.quotas = { t1: 10, t2: 20, t3: 30, hm: 0 }
+    r.require_ac = true
+    r.exclude_star = true
+    r.specials = { first_solve: 'per_problem', best_girl: true, best_freshman: true, tenacity: 'last_ac', champion: true, runner_up: true, third_place: true, most_ac: true }
+    r.custom_items = [
+      { id: `ci_${Date.now()}_p1`, enabled: true, kind: 'tier_prize', citation: '一等奖', sub_tier: 't1', quota_mode: 'ratio', quota_value: 10, display_mode: 'DETAIL' },
+      { id: `ci_${Date.now()}_p2`, enabled: true, kind: 'tier_prize', citation: '二等奖', sub_tier: 't2', quota_mode: 'ratio', quota_value: 20, display_mode: 'DETAIL' },
+      { id: `ci_${Date.now()}_p3`, enabled: true, kind: 'tier_prize', citation: '三等奖', sub_tier: 't3', quota_mode: 'ratio', quota_value: 30, display_mode: 'DETAIL' },
+      { id: `ci_${Date.now()}_sv`, enabled: true, kind: 'solve_threshold', citation: '解题鼓励奖', min_solved: 1, max_solved: 0, exclude_tiered: true, display_mode: 'LIST' },
+    ]
+    toast.ok('已套用「冠亚季 + 奖牌与一二三等奖 + 解题奖混合模板」')
+  } else {
+    r.scheme = 'HYBRID'
+    r.mode = 'fixed'
+    r.quotas = { t1: 0, t2: 0, t3: 0, hm: 0 }
+    r.specials = { first_solve: 'off', best_girl: false, best_freshman: false, tenacity: 'off', champion: false, runner_up: false, third_place: false, most_ac: false }
+    if (!r.custom_items?.length) {
+      addCustomItem('champion')
+      addCustomItem('solve_threshold')
+      addCustomItem('manual')
+    }
+    toast.ok('已切换为「纯自定义组合发奖模式」，请在下方自由编排奖项条件')
+  }
 }
 
 /* ---------- 奖项池 ---------- */
@@ -404,10 +552,16 @@ onBeforeRouteLeave(() => !dirty.value || window.confirm('评奖设置有未保�
                 <label>评奖范围</label>
                 <NSelect v-model:value="pool.scope_id" :options="scopeOpts" :disabled="!canEdit" />
               </div>
-              <div class="grid grid-cols-2 gap-2.5">
-                <button v-for="s in [{ v: 'MEDAL', t: '金 / 银 / 铜牌', d: '区域赛、省赛常用' }, { v: 'PRIZE', t: '一 / 二 / 三等奖', d: '校赛、选拔赛常用' }] as const" :key="s.v" type="button" class="option-card" :class="{ active: rule.scheme === s.v }" :disabled="!canEdit" @click="rule.scheme = s.v">
+              <div class="grid grid-cols-1 gap-2">
+                <button v-for="s in [{ v: 'MEDAL', t: '金 / 银 / 铜牌', d: '区域赛、省赛常用' }, { v: 'PRIZE', t: '一 / 二 / 三等奖', d: '校赛、选拔赛常用' }, { v: 'HYBRID', t: '自定义混合发奖', d: '自由组合冠亚季、奖牌、一二三等奖、解题奖与指定颁奖' }] as const" :key="s.v" type="button" class="option-card" :class="{ active: rule.scheme === s.v }" :disabled="!canEdit" @click="rule.scheme = s.v">
                   <span class="radio" /><span class="text-left"><span class="block font-medium">{{ s.t }}</span><span class="block text-[13px] text-ink-3">{{ s.d }}</span></span>
                 </button>
+              </div>
+              <div v-if="canEdit" class="flex flex-wrap items-center gap-1.5 pt-1">
+                <span class="text-xs text-ink-3">快速模板：</span>
+                <button type="button" class="btn btn-sm" @click="applyPreset('icpc_std')">冠亚季+金银铜</button>
+                <button type="button" class="btn btn-sm" @click="applyPreset('campus_hybrid')">校赛混合发奖</button>
+                <button type="button" class="btn btn-sm" @click="applyPreset('pure_custom')">纯自定义组合</button>
               </div>
             </div>
           </div>
@@ -425,7 +579,7 @@ onBeforeRouteLeave(() => !dirty.value || window.confirm('评奖设置有未保�
                   <span class="v">{{ rule.quotas[t] }}{{ rule.mode === 'ratio' ? '%' : '' }}</span>
                   <button type="button" class="btn" :disabled="!canEdit" aria-label="增加" @click="adjQuota(t, 1)"><Plus :size="13" /></button>
                 </div>
-                <span class="eq">= <b>{{ result?.counts[t] ?? '—' }}</b> 队<template v-if="result && result.counts[t] > result.targets[t]">（含并列 {{ result.counts[t] - result.targets[t] }}）</template></span>
+                <span class="eq">= <b>{{ result?.counts[t] ?? '—' }}</b> {{ terms.short }}<template v-if="result && result.counts[t] > result.targets[t]">（含并列 {{ result.counts[t] - result.targets[t] }}）</template></span>
               </div>
               <div class="py-2 text-xs text-ink-3">{{ rule.mode === 'ratio' ? `按有效${terms.entries}数计算，名额向上取整；` : '' }}末位同题同罚时的{{ terms.entry }}并列获奖。</div>
             </div>
@@ -448,21 +602,102 @@ onBeforeRouteLeave(() => !dirty.value || window.confirm('评奖设置有未保�
           </div>
 
           <div class="card">
-            <div class="card-header"><h3>特别奖</h3></div>
+            <div class="card-header"><h3>冠亚季军与特别奖</h3></div>
             <div class="card-body py-1">
+              <div class="flex flex-wrap gap-5 py-2.5 border-b border-[var(--gray-100)] text-[14px]">
+                <label class="inline-flex items-center gap-1.5 cursor-pointer"><input v-model="rule.specials.champion" type="checkbox" :disabled="!canEdit" />冠军</label>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer"><input v-model="rule.specials.runner_up" type="checkbox" :disabled="!canEdit" />亚军</label>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer"><input v-model="rule.specials.third_place" type="checkbox" :disabled="!canEdit" />季军</label>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer"><input v-model="rule.specials.most_ac" type="checkbox" :disabled="!canEdit" />最多解题奖</label>
+              </div>
               <div class="special">
                 <input type="checkbox" :checked="rule.specials.first_solve !== 'off'" :disabled="!canEdit" @change="rule.specials.first_solve = ($event.target as HTMLInputElement).checked ? 'per_problem' : 'off'" />
-                <span>最快解题</span>
+                <span>最快解题（一血）</span>
                 <NSelect v-model:value="rule.specials.first_solve" size="small" :disabled="!canEdit || rule.specials.first_solve === 'off'" :options="[{ value: 'per_problem', label: '每题首个通过' }, { value: 'overall', label: '全场首个通过' }, { value: 'off', label: '不评' }]" />
               </div>
               <div class="special"><input v-model="rule.specials.best_girl" type="checkbox" :disabled="!canEdit" /><span>{{ terms.bestGirl.replace(/奖$/, '') }}</span><span class="text-[13px] text-ink-3">{{ terms.girlTag }}中排名最高</span></div>
               <div class="special"><input v-model="rule.specials.best_freshman" type="checkbox" :disabled="!canEdit" /><span>{{ terms.bestFreshman.replace(/奖$/, '') }}</span><span class="text-[13px] text-ink-3">{{ terms.freshmanTag }}中排名最高</span></div>
               <div class="special">
                 <input type="checkbox" :checked="rule.specials.tenacity !== 'off'" :disabled="!canEdit" @change="rule.specials.tenacity = ($event.target as HTMLInputElement).checked ? 'last_ac' : 'off'" />
-                <span>顽强拼搏</span>
+                <span>顽强拼搏（最后解题）</span>
                 <NSelect v-model:value="rule.specials.tenacity" size="small" :disabled="!canEdit || rule.specials.tenacity === 'off'" :options="[{ value: 'last_ac', label: '全场最后一个通过' }, { value: 'most_submissions', label: '提交次数最多' }, { value: 'off', label: '不评' }]" />
               </div>
               <div class="py-2 text-xs text-ink-3">特别奖只在可获奖的{{ terms.entry }}中评选（不含{{ terms.starTag }}和取消资格的{{ terms.entry }}）。</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>自定义混合发奖规则</h3>
+              <button v-if="canEdit" type="button" class="btn btn-sm btn-primary" @click="addCustomItem('solve_threshold')"><Plus :size="13" />添加奖项</button>
+            </div>
+            <div class="card-body flex flex-col gap-3">
+              <div class="text-xs text-ink-3">
+                支持自由叠加<strong>解题奖</strong>（通过 ≥ N 题）、<strong>混合一二三等奖 / 金银铜</strong>、<strong>最佳女选手/新生多席位</strong>、<strong>最多/最后通过</strong>以及<strong>直接指定特定{{ terms.entry }}颁授自定义奖项</strong>。
+              </div>
+              <div v-if="!rule.custom_items?.length" class="py-4 text-center text-xs text-ink-4 border border-dashed border-[var(--border)] rounded-lg">
+                尚未添加自定义奖项规则，点击右上角「添加奖项」即可组合任意获奖条件
+              </div>
+              <div v-for="(ci, idx) in rule.custom_items" :key="ci.id" class="custom-rule-card">
+                <div class="flex items-center justify-between gap-2 mb-2">
+                  <label class="inline-flex items-center gap-1.5 text-[13px] font-medium">
+                    <input v-model="ci.enabled" type="checkbox" :disabled="!canEdit" />
+                    <span>规则 {{ idx + 1 }}</span>
+                  </label>
+                  <button v-if="canEdit" type="button" class="icon-btn text-danger" aria-label="删除此规则" @click="removeCustomItem(idx)"><Trash2 :size="14" /></button>
+                </div>
+                <div class="flex flex-col gap-2">
+                  <NSelect :value="ci.kind" size="small" :options="customKindOpts" :disabled="!canEdit" @update:value="(v: CustomKind) => onCustomKindChange(ci, v)" />
+                  <div class="grid grid-cols-2 gap-2">
+                    <NInput v-model:value="ci.citation" size="small" :disabled="!canEdit" placeholder="奖项名称，如 解题先锋奖" />
+                    <NSelect v-model:value="ci.display_mode" size="small" :disabled="!canEdit" :options="[{ value: 'DETAIL', label: '颁奖逐个展示' }, { value: 'LIST', label: '颁奖列表展示' }]" />
+                  </div>
+
+                  <div v-if="ci.kind === 'tier_medal' || ci.kind === 'tier_prize'" class="grid grid-cols-3 gap-2 items-center">
+                    <NSelect v-model:value="ci.sub_tier" size="small" :disabled="!canEdit" :options="ci.kind === 'tier_prize' ? [{ value: 't1', label: '一等档' }, { value: 't2', label: '二等档' }, { value: 't3', label: '三等档' }, { value: 'hm', label: '优胜档' }] : [{ value: 't1', label: '金牌档' }, { value: 't2', label: '银牌档' }, { value: 't3', label: '铜牌档' }, { value: 'hm', label: '优胜档' }]" />
+                    <NSelect v-model:value="ci.quota_mode" size="small" :disabled="!canEdit" :options="[{ value: 'fixed', label: '固定数量' }, { value: 'ratio', label: '百分比 %' }]" />
+                    <input v-model.number="ci.quota_value" type="number" min="0" class="input h-[28px]! text-xs" :disabled="!canEdit" />
+                  </div>
+
+                  <div v-else-if="ci.kind === 'solve_threshold'" class="flex flex-col gap-1.5 text-xs">
+                    <div class="flex items-center gap-2">
+                      <span class="text-ink-3 shrink-0">通过题数 ≥</span>
+                      <input v-model.number="ci.min_solved" type="number" min="1" max="30" class="input h-[28px]! w-[72px]! text-xs" :disabled="!canEdit" />
+                      <span class="text-ink-3 shrink-0">上限（0不限）</span>
+                      <input v-model.number="ci.max_solved" type="number" min="0" max="30" class="input h-[28px]! w-[72px]! text-xs" :disabled="!canEdit" />
+                    </div>
+                    <label class="inline-flex items-center gap-1.5 text-ink-2 cursor-pointer">
+                      <input v-model="ci.exclude_tiered" type="checkbox" :disabled="!canEdit" />
+                      <span>仅颁给未获得主档位等级奖的{{ terms.entry }}</span>
+                    </label>
+                  </div>
+
+                  <div v-else-if="ci.kind === 'best_girl' || ci.kind === 'best_freshman'" class="flex items-center gap-2 text-xs">
+                    <span class="text-ink-3">评选前</span>
+                    <input v-model.number="ci.quota_value" type="number" min="1" max="50" class="input h-[28px]! w-[72px]! text-xs" :disabled="!canEdit" />
+                    <span class="text-ink-3">{{ terms.short }}</span>
+                  </div>
+
+                  <div v-else-if="ci.kind === 'first_blood'" class="flex items-center gap-2 text-xs">
+                    <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input v-model="ci.per_problem" type="checkbox" :disabled="!canEdit" />
+                      <span>按每道题分别颁发一血奖（取消勾选则仅颁全场首杀）</span>
+                    </label>
+                  </div>
+
+                  <div v-else-if="ci.kind === 'manual'" class="flex flex-col gap-1.5">
+                    <NSelect
+                      v-model:value="ci.team_ids"
+                      multiple
+                      filterable
+                      size="small"
+                      :disabled="!canEdit"
+                      :options="allTeamOpts"
+                      :placeholder="`搜索并选择获奖${terms.entry}（可多选）`"
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -479,6 +714,10 @@ onBeforeRouteLeave(() => !dirty.value || window.confirm('评奖设置有未保�
                 <template #prefix><Search :size="14" class="text-ink-4" /></template>
               </NInput>
             </div>
+          </div>
+          <div v-if="result?.specials?.length" class="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--gray-25)] flex flex-wrap items-center gap-2 text-xs">
+            <span class="font-medium text-ink-2">已生成单项与混合奖：</span>
+            <span v-for="sp in result.specials" :key="sp.key" class="tag tag-info">{{ sp.citation }} · {{ sp.team_ids.length }} {{ terms.short }}</span>
           </div>
           <table class="table">
             <thead><tr><th class="w-[64px]!">排名</th><th>{{ terms.entry }}</th><th>通过 / 罚时</th><th>奖项</th><th class="cell-actions">操作</th></tr></thead>
@@ -661,6 +900,7 @@ tr.manual td { background: #fffdf5; }
 .btn-text { border: 0; background: transparent; color: var(--brand-600); cursor: pointer; padding: 0; font-size: 13px; }
 .alert { display: flex; align-items: flex-start; gap: 8px; }
 .hint { font-size: 12px; color: var(--text-3); }
+.custom-rule-card { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--gray-25); }
 @media (max-width: 1200px) {
   .page > .grid { grid-template-columns: 1fr !important; }
 }

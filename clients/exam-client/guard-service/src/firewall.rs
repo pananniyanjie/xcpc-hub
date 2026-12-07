@@ -1,9 +1,279 @@
+use std::env;
+use std::fs;
 use std::net::ToSocketAddrs;
+use std::path::PathBuf;
 use std::process::Command;
 
 use crate::policy::GuardNetworkPolicy;
 
 const WINDOWS_INTERNET_SETTINGS: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowsGuardSnapshot {
+    pub domain_on: bool,
+    pub private_on: bool,
+    pub public_on: bool,
+    pub proxy_enable: String,
+    pub proxy_server: String,
+    pub proxy_override: String,
+}
+
+fn backup_file_path() -> PathBuf {
+    if let Ok(custom) = env::var("XCPC_GUARD_BACKUP_PATH") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    let home = env::var("USERPROFILE")
+        .or_else(|_| env::var("HOME"))
+        .unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(home)
+        .join(".xcpc-exam-client")
+        .join("guard_state_backup.json")
+}
+
+fn escape_json(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn parse_json_bool(raw: &str, key: &str, default_val: bool) -> bool {
+    let needle = format!("\"{}\"", key);
+    let Some(idx) = raw.find(&needle) else { return default_val };
+    let rest = &raw[idx + needle.len()..];
+    let Some(colon) = rest.find(':') else { return default_val };
+    let after = rest[colon + 1..].trim_start();
+    if after.starts_with("true") {
+        true
+    } else if after.starts_with("false") {
+        false
+    } else {
+        default_val
+    }
+}
+
+fn parse_json_str(raw: &str, key: &str) -> String {
+    let needle = format!("\"{}\"", key);
+    let Some(idx) = raw.find(&needle) else { return String::new() };
+    let rest = &raw[idx + needle.len()..];
+    let Some(colon) = rest.find(':') else { return String::new() };
+    let after = rest[colon + 1..].trim_start();
+    if !after.starts_with('"') {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut esc = false;
+    for ch in after[1..].chars() {
+        if esc {
+            out.push(ch);
+            esc = false;
+        } else if ch == '\\' {
+            esc = true;
+        } else if ch == '"' {
+            return out;
+        } else {
+            out.push(ch);
+        }
+    }
+    String::new()
+}
+
+impl WindowsGuardSnapshot {
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\"domain_on\":{},\"private_on\":{},\"public_on\":{},\"proxy_enable\":\"{}\",\"proxy_server\":\"{}\",\"proxy_override\":\"{}\"}}",
+            self.domain_on,
+            self.private_on,
+            self.public_on,
+            escape_json(&self.proxy_enable),
+            escape_json(&self.proxy_server),
+            escape_json(&self.proxy_override)
+        )
+    }
+
+    pub fn from_json(raw: &str) -> Option<Self> {
+        if !raw.contains("\"domain_on\"") {
+            return None;
+        }
+        Some(Self {
+            domain_on: parse_json_bool(raw, "domain_on", true),
+            private_on: parse_json_bool(raw, "private_on", true),
+            public_on: parse_json_bool(raw, "public_on", true),
+            proxy_enable: parse_json_str(raw, "proxy_enable"),
+            proxy_server: parse_json_str(raw, "proxy_server"),
+            proxy_override: parse_json_str(raw, "proxy_override"),
+        })
+    }
+}
+
+/// Parses `netsh advfirewall show <profile>` stdout (English & Chinese Windows localized output)
+/// to determine whether that firewall profile was ON prior to exam enforcement.
+pub fn parse_netsh_profile_on(output: &str) -> bool {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("state") || trimmed.starts_with("状态") {
+            if lower.ends_with("off") || trimmed.ends_with("关闭") {
+                return false;
+            }
+            if lower.ends_with("on") || trimmed.ends_with("启用") {
+                return true;
+            }
+        }
+    }
+    true
+}
+
+fn query_windows_profile_on(profile: &str) -> bool {
+    command("netsh")
+        .args(["advfirewall", "show", profile])
+        .output()
+        .ok()
+        .map(|o| parse_netsh_profile_on(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or(true)
+}
+
+/// Captures pre-exam Windows Firewall & Internet Settings snapshot once (preserving any un-restored crash snapshot).
+pub fn snapshot_windows_state_once() {
+    if !cfg!(target_os = "windows") {
+        return;
+    }
+    let path = backup_file_path();
+    if path.exists() {
+        return;
+    }
+    let snap = WindowsGuardSnapshot {
+        domain_on: query_windows_profile_on("domainprofile"),
+        private_on: query_windows_profile_on("privateprofile"),
+        public_on: query_windows_profile_on("publicprofile"),
+        proxy_enable: windows_proxy_value("ProxyEnable").unwrap_or_default(),
+        proxy_server: windows_proxy_value("ProxyServer").unwrap_or_default(),
+        proxy_override: windows_proxy_value("ProxyOverride").unwrap_or_default(),
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&path, snap.to_json());
+}
+
+/// Restores Windows Firewall 3-profile states and HKCU proxy settings to pre-exam snapshot and cleans rules.
+pub fn restore_os_state(proxy_addr: &str) -> bool {
+    if !cfg!(target_os = "windows") {
+        if cfg!(target_os = "linux") {
+            let _ = command("ufw").args(["default", "allow", "outgoing"]).output();
+        }
+        return true;
+    }
+
+    for rule in [
+        "name=XCPC_GUARD_BLOCK_DIRECT_WEB",
+        "name=XCPC_GUARD_ALLOW_HUB",
+        "name=XCPC_GUARD_ALLOW_HLS_IN",
+    ] {
+        let _ = command("netsh")
+            .args(["advfirewall", "firewall", "delete", "rule", rule])
+            .output();
+    }
+
+    let path = backup_file_path();
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Some(snap) = WindowsGuardSnapshot::from_json(&raw) {
+            for (prof, was_on) in [
+                ("domainprofile", snap.domain_on),
+                ("privateprofile", snap.private_on),
+                ("publicprofile", snap.public_on),
+            ] {
+                let _ = command("netsh")
+                    .args([
+                        "advfirewall",
+                        "set",
+                        prof,
+                        "state",
+                        if was_on { "on" } else { "off" },
+                    ])
+                    .output();
+            }
+            let was_proxy_on = snap.proxy_enable.trim().eq_ignore_ascii_case("0x1")
+                || snap.proxy_enable.trim() == "1";
+            if was_proxy_on && !snap.proxy_server.is_empty() && snap.proxy_server != proxy_addr {
+                let _ = command("reg")
+                    .args([
+                        "add",
+                        WINDOWS_INTERNET_SETTINGS,
+                        "/v",
+                        "ProxyServer",
+                        "/t",
+                        "REG_SZ",
+                        "/d",
+                        &snap.proxy_server,
+                        "/f",
+                    ])
+                    .output();
+                if !snap.proxy_override.is_empty() {
+                    let _ = command("reg")
+                        .args([
+                            "add",
+                            WINDOWS_INTERNET_SETTINGS,
+                            "/v",
+                            "ProxyOverride",
+                            "/t",
+                            "REG_SZ",
+                            "/d",
+                            &snap.proxy_override,
+                            "/f",
+                        ])
+                        .output();
+                }
+                let _ = command("reg")
+                    .args([
+                        "add",
+                        WINDOWS_INTERNET_SETTINGS,
+                        "/v",
+                        "ProxyEnable",
+                        "/t",
+                        "REG_DWORD",
+                        "/d",
+                        "1",
+                        "/f",
+                    ])
+                    .output();
+            } else {
+                let _ = command("reg")
+                    .args([
+                        "add",
+                        WINDOWS_INTERNET_SETTINGS,
+                        "/v",
+                        "ProxyEnable",
+                        "/t",
+                        "REG_DWORD",
+                        "/d",
+                        "0",
+                        "/f",
+                    ])
+                    .output();
+            }
+            let _ = fs::remove_file(&path);
+            return true;
+        }
+    }
+
+    if windows_proxy_value("ProxyServer").as_deref() == Some(proxy_addr) {
+        let _ = command("reg")
+            .args([
+                "add",
+                WINDOWS_INTERNET_SETTINGS,
+                "/v",
+                "ProxyEnable",
+                "/t",
+                "REG_DWORD",
+                "/d",
+                "0",
+                "/f",
+            ])
+            .output();
+    }
+    true
+}
 
 /// Generates the exact Linux `ufw` command sequence required to enforce default-deny outbound
 /// while permanently exempting loopback, xcpc-hub server, inbound HLS recorder pull, and resolved allowlist IPs.
@@ -172,6 +442,12 @@ fn windows_proxy_value(name: &str) -> Option<String> {
 
 /// Applies the configured OS firewall/proxy commands and reports failures to the caller.
 pub fn apply_os_policy(policy: &GuardNetworkPolicy, proxy_addr: &str) -> bool {
+    if cfg!(target_os = "windows") && policy.is_actively_blocking() {
+        snapshot_windows_state_once();
+        // Best-effort start Windows Firewall service (MpsSvc) if stopped on lab image
+        let _ = command("sc").args(["start", "MpsSvc"]).output();
+    }
+
     let mut commands = if cfg!(target_os = "windows") {
         build_windows_firewall_commands(policy, proxy_addr)
     } else if cfg!(target_os = "linux") {
@@ -249,5 +525,24 @@ mod tests {
         pol.learning_passthrough = true;
         let win_learn = build_windows_firewall_commands(&pol, "127.0.0.1:19530");
         assert!(win_learn.iter().any(|c| c.join(" ").contains("/d 0")));
+    }
+
+    #[test]
+    fn test_snapshot_roundtrip_and_netsh_localized_state_parser() {
+        assert!(!parse_netsh_profile_on("Domain Profile Settings:\nState                                 OFF\n"));
+        assert!(parse_netsh_profile_on("Domain Profile Settings:\nState                                 ON\n"));
+        assert!(!parse_netsh_profile_on("域配置文件设置:\n状态                                  关闭\n"));
+        assert!(parse_netsh_profile_on("公用配置文件设置:\n状态                                  启用\n"));
+
+        let snap = WindowsGuardSnapshot {
+            domain_on: false,
+            private_on: true,
+            public_on: false,
+            proxy_enable: "0x0".to_string(),
+            proxy_server: "127.0.0.1:7890".to_string(),
+            proxy_override: "<local>;127.0.0.1".to_string(),
+        };
+        let parsed = WindowsGuardSnapshot::from_json(&snap.to_json()).expect("parse snapshot json");
+        assert_eq!(parsed, snap);
     }
 }

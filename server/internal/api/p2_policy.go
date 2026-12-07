@@ -142,21 +142,32 @@ func (s *Server) handlePolicyOverview(w http.ResponseWriter, r *http.Request) {
 	devs, _ := s.queryDevices(r, cid)
 	push := map[string]int{"total": 0, "applied": 0, "stale": 0, "off": 0, "unknown": 0}
 	failing := []map[string]interface{}{}
+	learningDevices := 0
 	for _, d := range devs {
 		if d.ClientType != "exam" || (rid != "" && d.RoomID != rid) {
 			continue
 		}
 		push["total"]++
 		push[d.PolicyState]++
+		if d.Online {
+			var lt struct {
+				Learning bool `json:"self_learning_active"`
+			}
+			if json.Unmarshal(d.Telemetry, &lt) == nil && lt.Learning {
+				learningDevices++
+			}
+		}
 		if d.PolicyState != "applied" && len(failing) < 50 {
 			failing = append(failing, map[string]interface{}{
 				"client_id": d.ClientID, "seat_code": d.SeatCode, "room_name": d.RoomName,
 				"state": d.PolicyState, "online": d.Online, "policy_version": d.PolicyVersion,
+				"guard_backend": d.GuardBackend,
 			})
 		}
 	}
 	out["push"] = push
 	out["failing"] = failing
+	out["learning_active_devices"] = learningDevices
 
 	var rules, pending, processed int
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM policy_rules r JOIN policy_profiles p ON p.id = r.profile_id WHERE p.contest_id = ?`, cid).Scan(&rules)
@@ -238,6 +249,195 @@ func (s *Server) handleListPolicyRules(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	respondJSON(w, http.StatusOK, out)
+}
+
+// handleControlSelfLearning POST /contests/{cid}/learning/control —— 控制中心统一开启/结束环境学习（客户端不再预留自启入口）。
+func (s *Server) handleControlSelfLearning(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	var req struct {
+		Action string `json:"action"` // start | stop
+		RoomID string `json:"room_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式不正确"})
+		return
+	}
+	act := strings.ToLower(strings.TrimSpace(req.Action))
+	if act != "start" && act != "stop" {
+		respondJSON(w, http.StatusBadRequest, map[string]string{"error": "action 必须是 start 或 stop"})
+		return
+	}
+	rid := strings.TrimSpace(req.RoomID)
+	scope := control.Scope{Type: "CONTEST", Target: cid}
+	if rid != "" {
+		scope = control.Scope{Type: "ROOM", Target: rid}
+	}
+	cmdAction := "START_SELF_LEARNING"
+	summary := "控制中心统一开启考试端环境学习"
+	if act == "stop" {
+		cmdAction = "STOP_SELF_LEARNING"
+		summary = "控制中心统一结束考试端环境学习并回收样本"
+	}
+	actor := s.actorName(r)
+	cmdID, delivered := s.CtrlHub.DispatchCommand(cid, scope, cmdAction, map[string]interface{}{
+		"contest_id": cid,
+		"room_id":    rid,
+		"issued_by":  actor,
+	}, actor)
+	s.recordPolicyHistory(r, cid, rid, "learning", 0, summary, map[string]interface{}{"action": act, "room_id": rid, "delivered": delivered})
+	s.auditFromReq(r, cid, summary, "learning", cid, fmt.Sprintf("范围=%s 触达=%d", rid, delivered), "medium")
+	respondJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":                true,
+		"action":            act,
+		"command_id":        cmdID,
+		"delivered_devices": delivered,
+	})
+}
+
+type exportedPolicyBundle struct {
+	Schema         string                 `json:"schema"`
+	ExportedAt     string                 `json:"exported_at"`
+	ContestID      string                 `json:"contest_id"`
+	RoomID         string                 `json:"room_id"`
+	NetworkPolicy  proctor.NetworkPolicy  `json:"network_policy"`
+	Rules          []policyRuleReq        `json:"rules"`
+	ClientUIConfig map[string]interface{} `json:"client_ui_config"`
+}
+
+// handleExportExamPolicy GET /contests/{cid}/policy/export?room_id=
+func (s *Server) handleExportExamPolicy(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	rid := strings.TrimSpace(r.URL.Query().Get("room_id"))
+	pol := s.Proctor.GetNetworkPolicy(cid, rid)
+	rules := []policyRuleReq{}
+	rows, err := s.Store.DB.Query(`
+		SELECT p.room_id, r.category, r.pattern, r.match_type, r.action, COALESCE(r.severity,''), COALESCE(r.note,'')
+		FROM policy_rules r
+		JOIN policy_profiles p ON p.id = r.profile_id
+		WHERE p.contest_id = ? AND (? = '' OR p.room_id = ? OR p.room_id = '')
+		ORDER BY p.room_id, r.category, r.pattern
+	`, cid, rid, rid)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var it policyRuleReq
+			if rows.Scan(&it.RoomID, &it.Category, &it.Pattern, &it.MatchType, &it.Action, &it.Severity, &it.Note) == nil {
+				rules = append(rules, it)
+			}
+		}
+	}
+	var localeRaw string
+	_ = s.Store.DB.QueryRow(`SELECT COALESCE(locale_template, '{}') FROM contests WHERE id = ?`, cid).Scan(&localeRaw)
+	bundle := exportedPolicyBundle{
+		Schema:         "xcpc_exam_policy_v1",
+		ExportedAt:     time.Now().Format(time.RFC3339),
+		ContestID:      cid,
+		RoomID:         rid,
+		NetworkPolicy:  pol,
+		Rules:          rules,
+		ClientUIConfig: parseClientUIConfig(localeRaw),
+	}
+	respondJSON(w, http.StatusOK, bundle)
+}
+
+// handleImportExamPolicy POST /contests/{cid}/policy/import
+func (s *Server) handleImportExamPolicy(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	var req struct {
+		RoomID         *string                `json:"room_id"`
+		ReplaceRules   bool                   `json:"replace_rules"`
+		NetworkPolicy  *proctor.NetworkPolicy `json:"network_policy"`
+		Rules          []policyRuleReq        `json:"rules"`
+		ClientUIConfig map[string]interface{} `json:"client_ui_config"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSON(w, http.StatusBadRequest, map[string]string{"error": "导入 JSON 格式不正确"})
+		return
+	}
+	actor := s.actorName(r)
+	targetRoom := ""
+	if req.RoomID != nil {
+		targetRoom = strings.TrimSpace(*req.RoomID)
+	} else if req.NetworkPolicy != nil {
+		targetRoom = strings.TrimSpace(req.NetworkPolicy.RoomID)
+	}
+
+	delivered := 0
+	var savedNet *proctor.NetworkPolicy
+	if req.NetworkPolicy != nil {
+		np := *req.NetworkPolicy
+		np.ContestID = cid
+		np.RoomID = targetRoom
+		saved, n, err := s.Proctor.SaveAndBroadcastNetworkPolicy(cid, targetRoom, np, actor)
+		if err != nil {
+			respondJSON(w, http.StatusBadRequest, map[string]string{"error": "导入网络策略失败：" + err.Error()})
+			return
+		}
+		savedNet = &saved
+		delivered += n
+	}
+
+	importedRules := 0
+	now := time.Now().Format(time.RFC3339)
+	if req.ReplaceRules {
+		if targetRoom == "" {
+			_, _ = s.Store.DB.Exec(`DELETE FROM policy_rules WHERE profile_id IN (SELECT id FROM policy_profiles WHERE contest_id = ?)`, cid)
+		} else {
+			_, _ = s.Store.DB.Exec(`DELETE FROM policy_rules WHERE profile_id = ?`, policyProfileID(cid, targetRoom))
+		}
+	}
+	touchedRooms := map[string]bool{}
+	for _, item := range req.Rules {
+		if req.RoomID != nil {
+			item.RoomID = targetRoom
+		}
+		if msg := item.normalize(); msg != "" {
+			continue
+		}
+		pid := policyProfileID(cid, item.RoomID)
+		_, _ = s.Store.DB.Exec(`INSERT OR IGNORE INTO policy_profiles (id, contest_id, room_id, name, updated_at) VALUES (?, ?, ?, '行为监控规则', ?)`, pid, cid, item.RoomID, now)
+		var existingID string
+		_ = s.Store.DB.QueryRow(`SELECT id FROM policy_rules WHERE profile_id = ? AND category = ? AND pattern = ? AND match_type = ?`,
+			pid, item.Category, item.Pattern, item.MatchType).Scan(&existingID)
+		if existingID != "" {
+			_, _ = s.Store.DB.Exec(`UPDATE policy_rules SET action = ?, note = ?, severity = ?, updated_at = ? WHERE id = ?`,
+				item.Action, item.Note, item.Severity, now, existingID)
+		} else {
+			_, _ = s.Store.DB.Exec(`INSERT INTO policy_rules (id, profile_id, category, pattern, match_type, action, note, severity, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				cds.UniqID("rul_m"), pid, item.Category, item.Pattern, item.MatchType, item.Action, item.Note, item.Severity, now)
+		}
+		importedRules++
+		touchedRooms[item.RoomID] = true
+	}
+	for rm := range touchedRooms {
+		delivered += s.pushSecurityRules(cid, rm, actor)
+	}
+
+	if len(req.ClientUIConfig) > 0 {
+		var raw string
+		_ = s.Store.DB.QueryRow(`SELECT COALESCE(locale_template, '{}') FROM contests WHERE id=?`, cid).Scan(&raw)
+		doc := map[string]interface{}{}
+		_ = json.Unmarshal([]byte(raw), &doc)
+		full := parseClientUIConfig(raw)
+		for k, v := range req.ClientUIConfig {
+			full[k] = v
+		}
+		doc["client_ui_config"] = full
+		merged, _ := json.Marshal(doc)
+		_, _ = s.Store.DB.Exec(`UPDATE contests SET locale_template=? WHERE id=?`, string(merged), cid)
+		_, n := s.CtrlHub.DispatchCommand(cid, control.Scope{Type: "CONTEST", Target: cid}, "UPDATE_CLIENT_UI_CONFIG", full, actor)
+		delivered += n
+	}
+
+	summary := fmt.Sprintf("导入考试端策略包（监控规则 %d 条）", importedRules)
+	s.recordPolicyHistory(r, cid, targetRoom, "network", 0, summary, map[string]interface{}{"imported_rules": importedRules})
+	s.auditFromReq(r, cid, "导入考试端策略", "policy", cid, summary, "medium")
+	respondJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":                true,
+		"network_policy":    savedNet,
+		"imported_rules":    importedRules,
+		"delivered_devices": delivered,
+	})
 }
 
 var ruleActionCN = map[string]string{"IGNORE": "忽略", "WATCH": "关注", "BLOCK": "阻止"}

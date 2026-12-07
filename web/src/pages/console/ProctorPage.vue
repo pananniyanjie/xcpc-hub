@@ -386,6 +386,7 @@ interface EvRow { key: string; lv: 'danger' | 'warn' | 'idle'; title: string; me
 const ALERT_TYPE: Record<string, string> = {
   REMOTE_LOGIN: '远程登录', DEVICE_ONLINE: '设备上线', ABNORMAL_OFFLINE: '设备离线',
   COOKIE_SESSION_LOGGED_OUT: '退出评测系统', COOKIE_SESSION_SWAPPED: '疑似换号',
+  ACCOUNT_MISMATCH: '账号不符', BROWSER_POLICY_BLOCKED: '白名单拦截', NETWORK_POLICY_BLOCKED: '网络拦截',
   BLOCK_PROCESS: '未登记程序', WATCH_EVENT: '窗口与输入行为', USB_STORAGE: '外接设备',
   RNDIS_TETHER: '网络访问', MULTI_MONITOR: '外接显示器', BULK_PASTE: '大段粘贴', NETWORK: '网络访问', SUBMIT_SOURCE: '提交来源异常',
 }
