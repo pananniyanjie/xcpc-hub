@@ -1,6 +1,6 @@
 # XCPC-Hub 赛前现场实机彩排清单 (TODO)
 
-> **研发与自动化验证阶段已全部完成**：Wave 1 ~ Wave 6 全栈代码、ADR 架构收敛（[architecture-decisions.md](docs/architecture-decisions.md)）、安全审查 1 项 P0 + 7 项 P1 整改、单二进制 E2E 演练（[e2e-drill-report.md](docs/e2e-drill-report.md)）及全仓库跨语言自动化测试（Go 9 包 + Vue 3 + Rust Launcher/Probe/Guard/Native-Addon + Python 打印端 + Electron 考试端）均已通过。
+> 本清单只记录依赖真实机房、外部官方工具或宿主机环境的现场验收项。功能层面的待办与验收见 [第一轮验收报告](docs/report/17-验收报告.md) 与 [清理说明 §5 遗留项](docs/report/18-旧版兼容清理与接口规范.md)。
 
 以下仅保留**依赖真实物理机房、外部官方工具或宿主机环境**的最终现场彩排验收项：
 

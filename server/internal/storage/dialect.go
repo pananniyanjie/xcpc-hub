@@ -57,7 +57,7 @@ func SanitizeDSN(driver, dsn string) string {
 
 var (
 	reSQLiteAutoInc   = regexp.MustCompile(`(?i)INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT`)
-	reTextKeyCol      = regexp.MustCompile(`(?i)(\b(?:id|code|contest_id|room_id|seat_id|team_id|org_id|client_id|machine_fp|username|api_token|icpc_id|seat_code|scan_code|submission_id|problem_id|award_id|app_id|sha256|device_id|fingerprint)\s+)TEXT\b`)
+	reTextKeyCol      = regexp.MustCompile(`(?i)(\b(?:id|code|contest_id|room_id|seat_id|team_id|org_id|client_id|machine_fp|username|api_token|icpc_id|seat_code|scan_code|submission_id|problem_id|award_id|app_id|sha256|device_id|fingerprint|token|token_hash|command_id|broadcast_id|group_id|slug|kind|pair_code|user_id|role_id)\s+)TEXT\b`)
 	reOnConflictDoUpd = regexp.MustCompile(`(?is)ON\s+CONFLICT\s*\([^)]+\)\s*DO\s+UPDATE\s+SET\s+`)
 	reExcludedCol     = regexp.MustCompile(`(?i)\bexcluded\.([a-zA-Z0-9_]+)`)
 )

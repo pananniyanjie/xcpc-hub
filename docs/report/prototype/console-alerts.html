@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>告警研判 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .al-layout { display: grid; grid-template-columns: 400px minmax(0, 1fr); gap: 16px; align-items: start; }
+  .al-list { max-height: calc(100vh - 290px); overflow-y: auto; }
+  .al-item { display: flex; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--gray-100); cursor: pointer; position: relative; }
+  .al-item:hover { background: var(--gray-25); }
+  .al-item.active { background: var(--brand-50); }
+  .al-item.active::after { content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 2px; background: var(--brand-500); }
+  .al-item .bar { width: 4px; border-radius: 2px; flex: none; }
+  .al-item .t { font-size: 14px; font-weight: 500; }
+  .al-item .m { font-size: 12px; color: var(--text-3); margin-top: 3px; }
+  .al-item .r { text-align: right; flex: none; font-size: 12px; color: var(--text-3); display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
+  .al-item.done { opacity: 0.6; }
+  .det-head { padding: 20px 24px; border-bottom: 1px solid var(--border); }
+  .det-head h2 { margin: 0; font-size: 18px; font-weight: 600; }
+  .det-body { padding: 20px 24px; display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; }
+  .clip { background: #0b1220; border-radius: var(--radius-lg); overflow: hidden; }
+  .clip .stage { position: relative; aspect-ratio: 16/9; background: linear-gradient(180deg, #1e293b 0 24px, #0f172a 24px); }
+  .clip .stage .lines { position: absolute; left: 18px; right: 44%; top: 40px; display: flex; flex-direction: column; gap: 8px; }
+  .clip .stage .lines i { height: 6px; border-radius: 3px; background: #334155; display: block; }
+  .clip .stage .lines i:nth-child(3n) { width: 64%; }
+  .clip .stage .browser { position: absolute; left: 30%; top: 26%; width: 44%; height: 54%; background: #f2f4f7; border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); }
+  .clip .stage .browser::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 14px; background: #d0d5dd; border-radius: 6px 6px 0 0; }
+  .clip .stage .hit { position: absolute; left: calc(30% - 4px); top: calc(26% - 4px); width: calc(44% + 8px); height: calc(54% + 8px); border: 2px solid var(--danger); border-radius: 8px; }
+  .clip .stage .ov { position: absolute; left: 12px; top: 10px; right: 12px; display: flex; justify-content: space-between; color: #e4e7ec; font-size: 12px; }
+  .clip .bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: #101828; color: #d0d5dd; font-size: 13px; }
+  .clip .bar button { background: rgba(255,255,255,0.1); border: 0; color: #fff; width: 30px; height: 30px; border-radius: 6px; display: grid; place-items: center; cursor: pointer; }
+  .clip .prog { flex: 1; height: 4px; background: #344054; border-radius: 2px; position: relative; }
+  .clip .prog i { position: absolute; left: 0; top: 0; bottom: 0; width: 34%; background: var(--brand-500); border-radius: 2px; }
+  .clip .prog b { position: absolute; left: 33%; top: -6px; width: 3px; height: 16px; background: var(--danger); border-radius: 2px; }
+  .shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+  .shot { aspect-ratio: 16/9; border-radius: 6px; background: linear-gradient(180deg, #1e293b 0 10px, #0f172a 10px); position: relative; cursor: zoom-in; overflow: hidden; }
+  .shot::after { content: ""; position: absolute; left: 30%; top: 28%; width: 44%; height: 52%; background: #e4e7ec; border-radius: 2px; }
+  .shot span { position: absolute; left: 6px; bottom: 4px; color: #fff; font-size: 11px; font-family: var(--font-num); z-index: 1; text-shadow: 0 1px 2px #000; }
+  .judge { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; }
+  .judge h4 { margin: 0 0 4px; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .judge p { margin: 0 0 12px; font-size: 12px; color: var(--text-3); }
+  .judge + .judge { margin-top: 12px; }
+  .judge.final { border-color: var(--danger-border); background: #fffbfa; }
+  .kbd-hint { display: flex; gap: 14px; font-size: 12px; color: var(--text-3); padding: 10px 16px; border-top: 1px solid var(--border); }
+</style>
+</head>
+<body>
+<main id="main">
+<div class="page">
+  <div class="page-header">
+    <div>
+      <div class="crumbs">赛中运行 <i data-icon="chevronRight" class="icon-sm"></i> 告警研判</div>
+      <h1>告警研判</h1>
+    </div>
+    <div class="actions">
+      <button class="btn"><i data-icon="sliders"></i>监控规则</button>
+      <button class="btn"><i data-icon="download"></i>导出</button>
+    </div>
+  </div>
+
+  <div class="al-layout">
+    <div class="card">
+      <div class="tabs" id="st-tabs" style="padding:0 16px;gap:18px">
+        <div class="tab active" data-s="open">待研判 <span class="count">5</span></div>
+        <div class="tab" data-s="watch">关注中 <span class="count">3</span></div>
+        <div class="tab" data-s="confirmed">已确认</div>
+        <div class="tab" data-s="dismissed">已忽略</div>
+      </div>
+      <div class="toolbar" style="padding:10px 16px">
+        <span class="filter-chip" data-dropdown="dd-level"><i data-icon="filter" class="icon-sm"></i>级别</span>
+        <span class="filter-chip applied" data-dropdown="dd-room">机房：302、303<i data-icon="x" class="icon-sm"></i></span>
+        <span class="filter-chip" data-dropdown="dd-type">类型</span>
+      </div>
+      <div class="al-list" id="al-list"></div>
+      <div class="kbd-hint"><span><kbd>J</kbd>/<kbd>K</kbd> 上下切换</span><span><kbd>W</kbd> 关注</span><span><kbd>D</kbd> 忽略</span><span><kbd>Enter</kbd> 打开档案</span></div>
+    </div>
+
+    <div class="card" id="detail"></div>
+  </div>
+</div>
+</main>
+
+<div class="dropdown hidden" id="dd-level" style="top:250px;left:310px"><div class="item"><input type="checkbox" checked style="accent-color:var(--brand-500)">高危</div><div class="item"><input type="checkbox" checked style="accent-color:var(--brand-500)">可疑</div><div class="item"><input type="checkbox" style="accent-color:var(--brand-500)">提示</div></div>
+<div class="dropdown hidden" id="dd-room" style="top:250px;left:380px"><div class="item"><input type="checkbox" checked style="accent-color:var(--brand-500)">302 机房</div><div class="item"><input type="checkbox" checked style="accent-color:var(--brand-500)">303 机房</div><div class="item"><input type="checkbox" style="accent-color:var(--brand-500)">304 机房</div><div class="item"><input type="checkbox" style="accent-color:var(--brand-500)">305 机房</div></div>
+<div class="dropdown hidden" id="dd-type" style="top:250px;left:520px"><div class="item">网络访问</div><div class="item">未登记程序</div><div class="item">外接设备</div><div class="item">窗口与输入行为</div><div class="item">提交来源异常</div><div class="item">设备离线</div></div>
+
+<div class="mask" id="verdict-modal" onclick="if(event.target===this)UI.closeModal('verdict-modal')">
+  <div class="modal">
+    <div class="modal-head"><div><h3>确认违规</h3><p id="vm-sub"></p></div></div>
+    <div class="modal-body form">
+      <div class="field"><label>处理结果<span class="req">*</span></label>
+        <div class="segmented"><button>警告</button><button class="active">取消评奖资格</button><button>取消比赛资格</button></div>
+        <span class="hint">取消比赛资格会立即锁屏结束该队比赛，并从榜单移除。</span>
+      </div>
+      <div class="field"><label>理由<span class="req">*</span></label><textarea class="textarea" placeholder="说明违规事实，将展示给赛事主管与申诉复核人员"></textarea></div>
+      <div class="field"><label>输入队名以确认</label><input class="input" id="vm-input"></div>
+    </div>
+    <div class="modal-foot"><span class="muted" style="font-size:12px">确认后写入比赛日志，30 分钟内可由赛事主管撤回</span><div class="right"><button class="btn" onclick="UI.closeModal('verdict-modal')">取消</button><button class="btn btn-danger" id="vm-ok" disabled>确认违规</button></div></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>设计要点</b>左列表右详情，证据（录像片段、截图、原始字段）与研判按钮在同一屏。监考员只做初判（关注 / 忽略），确认违规属于终判，只有纪律裁判和赛事主管可见。双击关闭。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'alerts' });
+
+const ALERTS = [
+  { id: 'AL-0193', lv: 'danger', title: '未授权浏览器访问', seat: '302-017', team: '星辰大海', org: '浙江工业大学', hits: 3, time: '10:41:02', ago: '刚刚', type: '网络访问',
+    fields: [['程序', 'chrome.exe（未登记）'], ['访问地址', 'chat.example.com'], ['命中时间', '10:41:02 · 10:41:20 · 10:41:47'], ['系统处理', '网络请求已拦截，程序仍在运行'], ['画面', '录像已保存 10:40:30 – 10:42:00']],
+    related: [['10:29', 'warn', '窗口频繁切换（9 次 / 分钟）'], ['10:12', 'warn', 'USB 存储设备接入 · 已关注'], ['09:52', 'ok', '求助工单已完成']] },
+  { id: 'AL-0191', lv: 'warn', title: 'USB 存储设备接入', seat: '302-022', team: '浙江财经大学·复利', org: '浙江财经大学', hits: 1, time: '10:35:18', ago: '6 分钟前', type: '外接设备',
+    fields: [['设备', '可移动磁盘 E:（Kingston 32GB）'], ['系统处理', '已阻止读取'], ['画面', '录像已保存 10:34:50 – 10:36:00']], related: [] },
+  { id: 'AL-0188', lv: 'warn', title: '窗口频繁切换', seat: '302-029', team: '浙江工业大学·线段树', org: '浙江工业大学', hits: 12, time: '10:30:44', ago: '11 分钟前', type: '窗口与输入行为',
+    fields: [['频率', '1 分钟内 12 次'], ['涉及窗口', '编辑器、终端、资源管理器'], ['画面', '录像已保存 10:30:00 – 10:31:30']], related: [['10:02', 'ok', 'D 题 · 通过']] },
+  { id: 'AL-0186', lv: 'warn', title: '后台出现未登记程序', seat: '302-034', team: '浙江中医药大学·本草', org: '浙江中医药大学', hits: 1, time: '10:27:09', ago: '14 分钟前', type: '未登记程序',
+    fields: [['程序', 'notepad++.exe'], ['签名', 'Notepad++ · 有效'], ['首次出现', '是']], related: [['10:40', 'warn', '求助：申请离座']] },
+  { id: 'AL-0182', lv: 'danger', title: '提交来源与机位不一致', seat: '303-011', team: '宁波大学·甬上青云', org: '宁波大学', hits: 2, time: '10:18:33', ago: '23 分钟前', type: '提交来源异常',
+    fields: [['提交 IP', '192.168.33.45（应为 192.168.33.111）'], ['题目', 'G 题 · 2 次提交'], ['来源机位', '303-045（空闲备用机）']], related: [] },
+];
+let idx = 0;
+const lvC = { danger: 'var(--danger)', warn: 'var(--warn)' };
+
+function renderList() {
+  document.getElementById('al-list').innerHTML = ALERTS.map((a, i) => `
+    <div class="al-item ${i === idx ? 'active' : ''} ${a.done ? 'done' : ''}" data-i="${i}">
+      <span class="bar" style="background:${lvC[a.lv]}"></span>
+      <div class="grow"><div class="t">${a.title}</div><div class="m"><b class="num" style="color:var(--text-2)">${a.seat}</b> · ${a.team.split('·').pop()}</div></div>
+      <div class="r"><span>${a.ago}</span>${a.done ? `<span class="tag tag-idle">${a.done}</span>` : a.hits > 1 ? `<span class="tag ${a.lv === 'danger' ? 'tag-danger' : 'tag-warn'}">${a.hits} 次</span>` : ''}</div>
+    </div>`).join('');
+  document.querySelectorAll('.al-item').forEach((el) => el.addEventListener('click', () => { idx = +el.dataset.i; renderAll(); }));
+}
+
+function renderDetail() {
+  const a = ALERTS[idx];
+  const teamName = a.team.split('·').pop();
+  document.getElementById('detail').innerHTML = `
+    <div class="det-head">
+      <div class="row-between">
+        <div>
+          <div class="row"><span class="tag ${a.lv === 'danger' ? 'tag-solid-danger' : 'tag-warn'}">${a.lv === 'danger' ? '高危' : '可疑'}</span><span class="muted mono">${a.id}</span><span class="muted">· ${a.type}</span></div>
+          <h2 class="mt-8">${a.title}</h2>
+          <div class="muted mt-8" style="font-size:13px"><b class="num" style="color:var(--text-1)">${a.seat}</b> · ${teamName} · ${a.org} · 首次 ${a.time} · 命中 ${a.hits} 次</div>
+        </div>
+        <div class="row">
+          <a class="btn" href="console-proctor.html">${icon('video')}查看实时画面</a>
+          <a class="btn" href="console-team.html">${icon('user')}打开队伍档案</a>
+        </div>
+      </div>
+    </div>
+    <div class="det-body">
+      <div>
+        <div class="clip">
+          <div class="stage"><div class="lines">${'<i></i>'.repeat(12)}</div><div class="browser"></div><div class="hit"></div>
+            <div class="ov"><span class="num">${a.seat} · 录像片段</span><span class="num">${a.time}</span></div></div>
+          <div class="bar"><button>${icon('play','icon-sm')}</button><span class="num">00:32 / 01:30</span><div class="prog"><i></i><b title="告警时刻"></b></div><span>1×</span><button title="在队伍档案中打开">${icon('maximize','icon-sm')}</button></div>
+        </div>
+        <div class="shots"><div class="shot"><span>${a.time}</span></div><div class="shot"><span>+18 秒</span></div><div class="shot"><span>+45 秒</span></div></div>
+        <h3 class="section-title mt-24">详情</h3>
+        <dl class="desc-list" style="grid-template-columns:88px 1fr">${a.fields.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+        <h3 class="section-title mt-24">同队其他事件</h3>
+        ${a.related.length ? `<div class="timeline">${a.related.map(([t, l, x]) => `<div class="tl-item ${l}"><div class="tl-time">${t}</div><div class="tl-title">${x}</div></div>`).join('')}</div>` : '<div class="muted" style="font-size:13px">本场暂无其他事件</div>'}
+      </div>
+      <div>
+        <div class="judge">
+          <h4>初判</h4>
+          <p>监考员根据画面和证据判断是否需要继续关注</p>
+          <div class="col">
+            <button class="btn btn-block" onclick="act('关注中','已标记关注')">${icon('eye')}标记关注<span class="muted" style="margin-left:auto"><kbd>W</kbd></span></button>
+            <button class="btn btn-block" onclick="act('已忽略','已忽略为误报')">${icon('xCircle')}忽略误报<span class="muted" style="margin-left:auto"><kbd>D</kbd></span></button>
+            <button class="btn btn-block" onclick="UI.toast('已发消息提醒选手')">${icon('message')}提醒选手</button>
+          </div>
+        </div>
+        <div class="judge final">
+          <h4>终判 <span class="tip" data-tip="确认违规会影响评奖与比赛资格，仅纪律裁判和赛事主管可操作。监考员看到的是“上报裁判”。">${icon('help','icon-sm')}</span></h4>
+          <p>当前账号：林知远（纪律裁判）</p>
+          <button class="btn btn-danger-ghost btn-block" onclick="openVerdict()">${icon('ban')}确认违规</button>
+          <div class="muted mt-8" style="font-size:12px">监考员视图：此处显示“上报裁判”按钮</div>
+        </div>
+        <div class="alert alert-info mt-16" style="font-size:12px">${icon('info')}<span>研判结果会同步到监考中心的机位颜色和队伍档案。</span></div>
+      </div>
+    </div>`;
+}
+function act(state, msg) {
+  ALERTS[idx].done = state;
+  UI.toast(msg, 'ok', true);
+  idx = Math.min(idx + 1, ALERTS.length - 1);
+  renderAll();
+}
+function openVerdict() {
+  const name = ALERTS[idx].team.split('·').pop();
+  document.getElementById('vm-sub').textContent = `${ALERTS[idx].seat} · ${name}，依据 ${ALERTS[idx].id} ${ALERTS[idx].title}`;
+  const inp = document.getElementById('vm-input'), ok = document.getElementById('vm-ok');
+  inp.value = ''; inp.placeholder = `输入“${name}”`; ok.disabled = true;
+  inp.oninput = () => (ok.disabled = inp.value.trim() !== name);
+  ok.onclick = () => { UI.closeModal('verdict-modal'); act('已确认', '已确认违规'); };
+  UI.openModal('verdict-modal');
+}
+function renderAll() { renderList(); renderDetail(); }
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest('input,textarea') || document.querySelector('.mask.open')) return;
+  if (e.key === 'j') { idx = Math.min(idx + 1, ALERTS.length - 1); renderAll(); }
+  if (e.key === 'k') { idx = Math.max(idx - 1, 0); renderAll(); }
+  if (e.key === 'w') act('关注中', '已标记关注');
+  if (e.key === 'd') act('已忽略', '已忽略为误报');
+  if (e.key === 'Enter') location.href = 'console-team.html';
+});
+renderAll();
+UI.init();
+</script>
+</body>
+</html>

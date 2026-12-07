@@ -17,14 +17,12 @@
     "noFallthroughCasesInSwitch": true,
     "baseUrl": ".",
     "paths": {
-      "@/*": ["./src/*"],
-      "@xcpc/shared": ["./packages/shared/src/index.ts"]
+      "@/*": ["./src/*"]
     }
   },
   "include": [
     "src/**/*.ts",
     "src/**/*.d.ts",
-    "src/**/*.vue",
-    "packages/shared/src/**/*.ts"
+    "src/**/*.vue"
   ]
 }

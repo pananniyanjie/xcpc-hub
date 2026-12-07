@@ -511,14 +511,19 @@ class EscPosDispatcher:
         if not isinstance(self._backend, MemoryCaptureBackend):
             self._backend.send(raw_bytes, meta=meta)
 
-    def print_balloon_ticket(self, task: Dict[str, Any], template: Dict[str, Any]) -> bytes:
-        raw = build_balloon_escpos_bytes(task, template)
+    def print_balloon_ticket(
+        self, task: Dict[str, Any], template: Dict[str, Any], raster: Optional[bytes] = None
+    ) -> bytes:
+        """打印气球小票。raster 为服务器按位图模板渲染好的 ESC/POS 光栅指令（GS v 0），
+        有则原样输出（所见即所得）；没有（离线或服务器旧版本）时退回本地文本排版。"""
+        raw = raster if raster else build_balloon_escpos_bytes(task, template)
         self.dispatch_bytes(
             raw,
             meta={
                 "doc_name": f"XCPC Balloon {task.get('id', '')}",
                 "task_id": task.get("id", ""),
                 "seat_code": task.get("seat_code", ""),
+                "mode": "raster" if raster else "text",
             },
         )
         return raw

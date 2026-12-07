@@ -33,7 +33,6 @@ pub struct GuardNetworkPolicy {
     pub policy_version: u32,
     pub hub_host: String,
     pub hub_port: u16,
-    pub hls_listen_port: u16,
     pub allowed_domains: Vec<String>,
     pub allowed_urls: Vec<String>,
     pub allowed_cidrs: Vec<String>,
@@ -48,7 +47,6 @@ impl Default for GuardNetworkPolicy {
             policy_version: 1,
             hub_host: "127.0.0.1".to_string(),
             hub_port: 8080,
-            hls_listen_port: 0,
             allowed_domains: vec!["acm.creative3605.com".to_string()],
             allowed_urls: vec!["https://acm.creative3605.com/*".to_string()],
             allowed_cidrs: vec![
@@ -84,9 +82,9 @@ impl GuardNetworkPolicy {
         if self.enforce_mode != EnforceMode::Mandatory {
             return false;
         }
-        matches!(
+        !matches!(
             self.exam_stage.as_str(),
-            "COUNTDOWN_LOCKED" | "RUNNING" | "PAUSED_LOCKED"
+            "FREE_MODE" | "SEAT_REGISTRATION" | "ENDED_LOCKED"
         )
     }
 
@@ -110,8 +108,11 @@ impl GuardNetworkPolicy {
             return AccessDecision::AllowExempt("xcpc_infrastructure");
         }
 
-        // Priority 1: Self-learning mode or seat registration mode never interrupts normal traffic
-        if self.learning_passthrough || self.exam_stage == "SEAT_REGISTRATION" {
+        // Priority 1: Self-learning mode, FREE_MODE, or seat registration mode never interrupts normal traffic
+        if self.learning_passthrough
+            || self.exam_stage == "FREE_MODE"
+            || self.exam_stage == "SEAT_REGISTRATION"
+        {
             return AccessDecision::AllowLearning;
         }
 

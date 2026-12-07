@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>影像中心 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .complete-bar { display: flex; align-items: center; gap: 16px; padding: 16px 20px; }
+  .complete-bar .progress { flex: 1; height: 8px; }
+  .award-group { margin-top: 20px; }
+  .award-group h3 { margin: 0 0 10px; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .medal { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+  .pcard { background: #fff; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; cursor: pointer; transition: box-shadow .15s; }
+  .pcard:hover { box-shadow: var(--shadow-md); }
+  .photo { aspect-ratio: 16/9; position: relative; overflow: hidden; }
+  .photo .ov { position: absolute; inset: 0; background: rgba(16,24,40,.55); color: #fff; display: none; align-items: center; justify-content: center; gap: 8px; }
+  .pcard:hover .photo .ov { display: flex; }
+  .photo .st { position: absolute; left: 8px; top: 8px; }
+  .photo.missing { background: repeating-linear-gradient(135deg, var(--gray-100) 0 8px, var(--gray-50) 8px 16px); display: grid; place-items: center; color: var(--text-4); }
+  .pcard .meta { padding: 10px 12px; }
+  .pcard .meta .t { font-weight: 500; display: flex; justify-content: space-between; }
+  .pcard .meta .s { font-size: 12px; color: var(--text-3); }
+  .g1 { background: linear-gradient(135deg,#8fb3ff,#3a5bb8 60%,#1d2b55); }
+  .g2 { background: linear-gradient(135deg,#ffd8a8,#d9822b 55%,#5c3310); }
+  .g3 { background: linear-gradient(135deg,#b7f0d0,#3a9d6a 55%,#14402a); }
+  .g4 { background: linear-gradient(135deg,#e5c7ff,#8a5bd1 55%,#2f1c52); }
+  .g5 { background: linear-gradient(135deg,#ffc9c9,#c9505a 55%,#4b1418); }
+  .g6 { background: linear-gradient(135deg,#d3e4ff,#6f8fb8 55%,#233448); }
+  .photo .ppl { position: absolute; bottom: 0; left: 18%; right: 18%; height: 55%; display: flex; justify-content: center; gap: 6%; }
+  .photo .ppl i { flex: 1; max-width: 26%; background: rgba(255,255,255,.22); border-radius: 40% 40% 0 0; }
+  /* 选图弹窗 */
+  .pick { display: grid; grid-template-columns: 1fr 380px; gap: 20px; }
+  .cands { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .cand { border-radius: 8px; overflow: hidden; border: 2px solid transparent; cursor: pointer; }
+  .cand.sel { border-color: var(--brand-500); }
+  .cand .photo { aspect-ratio: 4/3; }
+  .cand .cap { font-size: 11px; color: var(--text-3); padding: 4px 2px; }
+  .crops { display: flex; flex-direction: column; gap: 12px; }
+  .crop { position: relative; border-radius: 8px; overflow: hidden; }
+  .crop .frame { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 999px rgba(0,0,0,.45); cursor: move; }
+  .crop-label { font-size: 12px; color: var(--text-2); margin-bottom: 4px; display: flex; justify-content: space-between; }
+  /* 全部照片 */
+  .allgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+  .thumb { position: relative; border-radius: 8px; overflow: hidden; }
+  .thumb .photo { aspect-ratio: 4/3; }
+  .thumb .ck { position: absolute; left: 6px; top: 6px; }
+  .thumb .tg { position: absolute; right: 6px; bottom: 6px; }
+  .thumb.sel { outline: 2px solid var(--brand-500); outline-offset: 1px; }
+  .drop { border: 1.5px dashed var(--border-strong); border-radius: var(--radius-lg); padding: 18px; text-align: center; color: var(--text-3); background: var(--gray-25); }
+  /* 相册 */
+  .album .photo { aspect-ratio: 3/2; }
+  /* 档案 */
+  .arch { display: grid; grid-template-columns: minmax(0, 1fr) 460px; gap: 16px; align-items: start; }
+  .browser { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: #fff; box-shadow: var(--shadow-md); position: sticky; top: 16px; }
+  .browser .bar { height: 32px; background: var(--gray-100); display: flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 12px; color: var(--text-3); }
+  .browser .bar i.d { width: 9px; height: 9px; border-radius: 50%; background: var(--gray-300); display: inline-block; }
+  .browser .url { flex: 1; margin-left: 8px; background: #fff; border-radius: 6px; padding: 3px 10px; font-family: var(--font-mono); }
+  .ap { padding: 18px; font-size: 12px; }
+  .ap .hero { border-radius: 8px; padding: 16px; color: #fff; background: linear-gradient(135deg,#1c48b0,#3370ff); }
+  .ap .hero b { font-size: 16px; display: block; }
+  .ap .sec { margin-top: 12px; }
+  .ap .sec h5 { margin: 0 0 6px; font-size: 12px; }
+  .ap .row-l { display: flex; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--gray-100); }
+  .ap .mini { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .ap .mini .photo { aspect-ratio: 16/9; border-radius: 4px; }
+  .sec-off { opacity: .3; }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+  <div class="page-header">
+    <div>
+      <div class="crumbs">赛后 <i data-icon="chevronRight" class="icon-sm"></i> 影像中心</div>
+      <h1 id="ttl">影像中心</h1>
+    </div>
+    <div class="actions">
+      <button class="btn" onclick="UI.openModal('m-upload')"><i data-icon="upload"></i>上传照片</button>
+      <a class="btn btn-primary" href="console-ceremony.html"><i data-icon="tv"></i>前往滚榜与颁奖</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="tabs" data-group="media">
+      <div class="tab active" data-pane="p-award" id="t-award">获奖照片 <span class="count">40</span></div>
+      <div class="tab" data-pane="p-all">全部照片 <span class="count">412</span></div>
+      <div class="tab" data-pane="p-album">活动相册 <span class="count">5</span></div>
+      <div class="tab" data-pane="p-arch" id="t-arch">竞赛档案</div>
+    </div>
+
+    <!-- 获奖照片 -->
+    <div id="p-award" data-pane-group="media" class="card-body">
+      <div class="card complete-bar">
+        <div><div style="font-weight:500">滚榜所需照片</div><div class="muted" style="font-size:12px">按奖项池与当前内部排名生成，随比赛实时更新</div></div>
+        <span class="num" style="font-size:22px;font-weight:600">38<span class="muted" style="font-size:14px"> / 40</span></span>
+        <div class="progress warn"><i style="width:95%"></i></div>
+        <span class="tag tag-warn">2 队缺失 · 3 张待审核</span>
+        <button class="btn" onclick="UI.toast('已通知摄影组，2 支队伍已在拍摄清单置顶')"><i data-icon="send"></i>通知摄影</button>
+      </div>
+      <div class="row mt-16">
+        <div class="segmented"><button class="active">奖项池 1 · 线下正式队</button><button>奖项池 2 · 线上正式队</button></div>
+        <div class="filters row" style="margin-left:auto"><span class="filter-chip">只看待处理</span><span class="filter-chip">比例：滚榜 16:9</span></div>
+      </div>
+      <div id="award-groups"></div>
+    </div>
+
+    <!-- 全部照片 -->
+    <div id="p-all" data-pane-group="media" class="card-body hidden">
+      <div class="drop mb-16"><i data-icon="upload" class="icon-lg"></i><div class="mt-8">拖入照片上传，按文件名或桌签码自动关联队伍</div><div class="subtle" style="font-size:12px">支持 JPG、PNG、HEIC，单张不超过 30 MB</div></div>
+      <div class="row wrap mb-16">
+        <div class="input-icon" style="width:240px"><i data-icon="search"></i><input class="input" placeholder="搜索队名、学校、机位"></div>
+        <span class="filter-chip applied">状态：待审核 <i data-icon="x" class="icon-sm"></i></span>
+        <span class="filter-chip">摄影师</span><span class="filter-chip">标签</span><span class="filter-chip">队伍</span>
+        <span class="muted" style="margin-left:auto;font-size:13px">共 412 张 · 待审核 23</span>
+      </div>
+      <div class="allgrid" id="allgrid"></div>
+    </div>
+
+    <!-- 活动相册 -->
+    <div id="p-album" data-pane-group="media" class="card-body hidden">
+      <div class="row-between mb-16"><span class="muted">相册内照片从“全部照片”中加入；只有公开的相册会出现在竞赛档案中</span><button class="btn"><i data-icon="plus"></i>新建相册</button></div>
+      <div class="pgrid" id="albums"></div>
+    </div>
+
+    <!-- 竞赛档案 -->
+    <div id="p-arch" data-pane-group="media" class="card-body hidden">
+      <div class="alert alert-info mb-16"><i data-icon="info"></i><div>竞赛档案是本赛事的长期公开记录，发布后任何人都可以访问。当前状态：<b>草稿</b>，上次保存 10 分钟前。</div></div>
+      <div class="arch">
+        <div class="col gap-16">
+          <div class="card">
+            <div class="card-header"><h3>基本设置</h3></div>
+            <div class="card-body">
+              <div class="form-row"><div class="label">档案地址</div><div><div class="input-group"><span class="addon" style="border-right:0;border-radius:8px 0 0 8px">/archive/</span><input class="input" value="zjcpc-2026"><span class="addon">复制</span></div></div></div>
+              <div class="form-row"><div class="label">状态</div><div class="row"><span class="tag tag-idle">草稿</span><span class="muted" style="font-size:12px">发布后可随时下线</span></div></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><h3>公开内容</h3></div>
+            <div class="card-body col" id="sections">
+              <label class="check"><input type="checkbox" checked disabled>赛事信息<span class="subtle">必选</span></label>
+              <label class="check"><input type="checkbox" checked data-s="board">终榜<span class="subtle">按榜单视图：全部 / 线下 / 线上</span></label>
+              <label class="check"><input type="checkbox" checked data-s="awards">获奖名单</label>
+              <label class="check"><input type="checkbox" checked data-s="probs">题目、题面与题解链接</label>
+              <label class="check"><input type="checkbox" checked data-s="stats">统计图表</label>
+              <label class="check"><input type="checkbox" checked data-s="photos">获奖照片<span class="subtle">仅已采用且标记公开的 36 张</span></label>
+              <label class="check"><input type="checkbox" data-s="album">活动相册<span class="subtle">3 个公开相册</span></label>
+              <label class="check"><input type="checkbox" data-s="report">赛事报告</label>
+              <label class="check"><input type="checkbox" checked data-s="verify">证书核验入口</label>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><h3>隐私</h3></div>
+            <div class="card-body">
+              <div class="form-row"><div class="label">学号</div><div class="row"><span class="tag tag-idle"><i data-icon="lock" class="icon-sm"></i>不公开</span><span class="muted" style="font-size:12px">固定设置</span></div></div>
+              <div class="form-row"><div class="label">选手姓名</div><div><div class="segmented" id="name-mode"><button data-m="full">全名</button><button class="active" data-m="mask">姓 + 名首字</button><button data-m="none">不显示</button></div><div class="muted mt-8" style="font-size:12px">示例：<span id="name-ex">林*远</span></div></div></div>
+              <div class="form-row"><div class="label">撤图申请</div><div class="row"><span class="switch on"></span><span class="muted" style="font-size:12px">档案页提供“申请撤下照片”入口</span></div></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><h3>撤图申请</h3><span class="tag tag-warn">2 条待处理</span></div>
+            <table class="table">
+              <thead><tr><th>照片</th><th>申请人</th><th>理由</th><th>时间</th><th class="cell-actions">操作</th></tr></thead>
+              <tbody id="takedown">
+                <tr><td><div class="photo g3" style="width:64px;aspect-ratio:16/9;border-radius:4px"></div></td><td>陈三<div class="secondary-text">AC 自动机</div></td><td>个人原因，不希望公开</td><td class="muted">今天 14:20</td><td class="cell-actions"><button class="btn btn-sm" onclick="resolveTd(this,'已驳回')">驳回</button> <button class="btn btn-sm btn-primary" onclick="resolveTd(this,'已撤下')">同意撤下</button></td></tr>
+                <tr><td><div class="photo g5" style="width:64px;aspect-ratio:16/9;border-radius:4px"></div></td><td>周老师<div class="secondary-text">教练 · 浙江理工大学</div></td><td>照片中包含非参赛人员</td><td class="muted">今天 13:05</td><td class="cell-actions"><button class="btn btn-sm" onclick="resolveTd(this,'已驳回')">驳回</button> <button class="btn btn-sm btn-primary" onclick="resolveTd(this,'已撤下')">同意撤下</button></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="row" style="justify-content:flex-end"><button class="btn">保存草稿</button><button class="btn btn-primary" onclick="UI.openModal('m-publish')"><i data-icon="globe"></i>发布档案</button></div>
+        </div>
+
+        <div class="browser">
+          <div class="bar"><i class="d"></i><i class="d"></i><i class="d"></i><span class="url">/archive/zjcpc-2026</span></div>
+          <div class="ap">
+            <div class="hero"><b>2026 浙江省大学生程序设计竞赛</b>2026 年 12 月 6 日 · 浙江工业大学 · 62 所学校 · 186 支队伍</div>
+            <div class="sec" data-p="board"><h5>终榜</h5>
+              <div class="row-l"><span class="num">1</span><span class="grow">星辰大海 · 浙江工业大学</span><span class="pn">林*远 王*二 陈*三</span><span class="num">9</span></div>
+              <div class="row-l"><span class="num">2</span><span class="grow">AC 自动机 · 杭州电子科技大学</span><span class="pn">赵*四 孙*五 周*六</span><span class="num">9</span></div>
+              <div class="row-l"><span class="num">3</span><span class="grow">贪心不贪 · 浙江大学</span><span class="pn">吴*七 郑*八 冯*九</span><span class="num">8</span></div>
+            </div>
+            <div class="sec" data-p="awards"><h5>获奖名单</h5><div class="muted">金奖 16 · 银奖 31 · 铜奖 47 · 特别奖 4</div></div>
+            <div class="sec" data-p="probs"><h5>题目</h5><div class="muted">A–K 共 11 题 · 题面 PDF · 题解</div></div>
+            <div class="sec" data-p="stats"><h5>统计</h5><svg viewBox="0 0 300 50" style="width:100%;height:50px"><polyline fill="none" stroke="#3370ff" stroke-width="2" points="0,45 30,40 60,32 90,30 120,22 150,24 180,15 210,18 240,10 270,12 300,6"/></svg></div>
+            <div class="sec" data-p="photos"><h5>获奖照片</h5><div class="mini"><div class="photo g1"></div><div class="photo g2"></div><div class="photo g3"></div><div class="photo g4"></div></div></div>
+            <div class="sec sec-off" data-p="album"><h5>活动相册</h5><div class="mini"><div class="photo g6"></div><div class="photo g5"></div><div class="photo g2"></div><div class="photo g1"></div></div></div>
+            <div class="sec sec-off" data-p="report"><h5>赛事报告</h5><div class="muted">（未公开）</div></div>
+            <div class="sec" data-p="verify"><h5>证书核验</h5><div class="muted">输入证书编号核验 →</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div></main>
+
+<!-- 选图与裁剪 -->
+<div class="mask" id="m-pick" onclick="if(event.target===this)UI.closeModal('m-pick')">
+  <div class="modal modal-xl">
+    <div class="modal-head"><div><h3 id="pick-title">#2 AC 自动机 · 杭州电子科技大学</h3><p>选择主图并调整三种比例的裁剪，用于滚榜、颁奖卡片和证书</p></div><button class="icon-btn" onclick="UI.closeModal('m-pick')"><i data-icon="x"></i></button></div>
+    <div class="modal-body">
+      <div class="pick">
+        <div>
+          <div class="row-between mb-8"><b>候选照片（5）</b><span class="muted" style="font-size:12px">点击选择</span></div>
+          <div class="cands" id="cands"></div>
+        </div>
+        <div class="crops">
+          <div><div class="crop-label"><span>滚榜 16:9</span><span class="muted">大屏、ICPC Resolver</span></div><div class="crop photo g2" id="c169" style="aspect-ratio:4/3"><div class="ppl"><i></i><i></i><i></i></div><div class="frame" style="left:4%;top:18%;width:92%;height:65%"></div></div></div>
+          <div class="row gap-12">
+            <div class="grow"><div class="crop-label"><span>颁奖卡 4:3</span></div><div class="crop photo g2" id="c43" style="aspect-ratio:4/3"><div class="ppl"><i></i><i></i><i></i></div><div class="frame" style="left:10%;top:10%;width:80%;height:80%"></div></div></div>
+            <div class="grow"><div class="crop-label"><span>头像 1:1</span></div><div class="crop photo g2" id="c11" style="aspect-ratio:4/3"><div class="ppl"><i></i><i></i><i></i></div><div class="frame" style="left:24%;top:8%;width:52%;height:70%"></div></div></div>
+          </div>
+          <div class="muted" style="font-size:12px">拖动白框调整裁剪范围</div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-danger-ghost" onclick="UI.closeModal('m-pick');UI.openModal('m-reject')">退回重拍</button>
+      <div class="right"><label class="check" style="margin-right:8px"><input type="checkbox" checked>允许在竞赛档案中公开</label><button class="btn" onclick="UI.closeModal('m-pick')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('m-pick');UI.toast('已设为主图')">设为主图</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="mask" id="m-reject" onclick="if(event.target===this)UI.closeModal('m-reject')">
+  <div class="modal modal-sm">
+    <div class="modal-head"><div><h3>退回重拍？</h3><p>摄影师手机会收到通知，该队在拍摄清单中置顶</p></div></div>
+    <div class="modal-body form">
+      <div class="field"><label>原因</label><div class="segmented"><button class="active">画面模糊</button><button>人员不全</button><button>角度不佳</button><button>其他</button></div></div>
+      <div class="field"><label>补充说明</label><textarea class="textarea" placeholder="例如：请拍三人正面，背景避开显示器"></textarea></div>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('m-reject')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('m-reject');UI.toast('已通知摄影师重拍')">退回</button></div></div>
+  </div>
+</div>
+
+<div class="mask" id="m-publish" onclick="if(event.target===this)UI.closeModal('m-publish')">
+  <div class="modal modal-sm">
+    <div class="modal-head"><div><h3>发布竞赛档案？</h3><p>发布后任何人都可以通过 /archive/zjcpc-2026 访问。选手姓名按“姓 + 名首字”显示，学号不公开。可以随时下线。</p></div></div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('m-publish')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('m-publish');UI.toast('档案已发布')">发布档案</button></div></div>
+  </div>
+</div>
+
+<div class="mask" id="m-upload" onclick="if(event.target===this)UI.closeModal('m-upload')">
+  <div class="modal">
+    <div class="modal-head"><div><h3>上传照片</h3><p>照片会按文件名或画面中的桌签码自动关联队伍</p></div><button class="icon-btn" onclick="UI.closeModal('m-upload')"><i data-icon="x"></i></button></div>
+    <div class="modal-body"><div class="drop"><i data-icon="upload" class="icon-lg"></i><div class="mt-8">拖入照片或点击选择</div></div>
+      <div class="field mt-16"><label>标签</label><div class="segmented"><button class="active">桌前</button><button>封榜</button><button>颁奖</button><button>活动</button></div></div></div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('m-upload')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('m-upload');UI.toast('已上传 12 张，10 张自动关联')">上传</button></div></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>设计要点</b>获奖照片按奖项池与内部排名自动生成清单；主图按三种比例裁剪，同时作为 CLICS 队伍照片供 ICPC Resolver 使用。竞赛档案右侧预览随勾选与隐私设置实时变化。双击收起。</div>
+
+<script src="assets/app.js"></script>
+<script>
+const isArch = location.hash === '#archive';
+Shell.mount({ active: isArch ? 'archive' : 'media' });
+
+const G = ['g1','g2','g3','g4','g5','g6'];
+const ppl = '<div class="ppl"><i></i><i></i><i></i></div>';
+const AW = [
+  { name: '金奖', color: '#f5b400', teams: [
+    ['#1 星辰大海','浙江工业大学','ok'],['#2 AC 自动机','杭州电子科技大学','pending'],['#3 贪心不贪','浙江大学','missing'],['#4 二分查找人生','浙江理工大学','ok'],
+    ['#5 动态规划大师','浙江工业大学','ok'],['#6 线段树在逃','宁波大学','ok'],['#7 不开 long long','浙江师范大学','missing'],['#8 卡常小队','温州大学','pending']] },
+  { name: '银奖', color: '#a0a8b5', teams: [['#17 拓扑排序','中国计量大学','ok'],['#18 并查集','浙江工商大学','ok'],['#19 最短路','杭州师范大学','pending'],['#20 网络流','浙江科技大学','ok']] },
+  { name: '特别奖', color: '#9e77ed', teams: [['最佳女队 · 星河','浙江传媒学院','ok'],['最佳新生队 · 初出茅庐','嘉兴大学','ok']] },
+];
+document.getElementById('award-groups').innerHTML = AW.map((g, gi) => `
+  <div class="award-group"><h3><span class="medal" style="background:${g.color}"></span>${g.name}<span class="muted" style="font-weight:400;font-size:13px">${g.teams.length} 支</span></h3>
+  <div class="pgrid">${g.teams.map(([n, s, st], i) => {
+    const ph = st === 'missing' ? `<div class="photo missing"><div style="text-align:center"><i data-icon="camera" class="icon-lg"></i><div style="font-size:12px;margin-top:4px">缺失</div></div></div>`
+      : `<div class="photo ${G[(gi * 3 + i) % 6]}">${ppl}<span class="st">${st === 'ok' ? '<span class="tag tag-ok">已选主图</span>' : '<span class="tag tag-warn">待审核 3 张</span>'}</span><div class="ov"><button class="btn btn-sm">更换主图</button><button class="btn btn-sm">裁剪</button></div></div>`;
+    return `<div class="pcard" data-n="${n} · ${s}" data-missing="${st === 'missing'}">${ph}<div class="meta"><div class="t">${n}</div><div class="s">${s}</div></div></div>`;
+  }).join('')}</div></div>`).join('');
+document.querySelectorAll('.pcard').forEach((c) => c.addEventListener('click', () => {
+  if (c.dataset.missing === 'true') { UI.toast('该队暂无照片，已通知摄影师优先拍摄', 'info'); return; }
+  document.getElementById('pick-title').textContent = c.dataset.n; UI.openModal('m-pick');
+}));
+
+const CAP = [['王摄影','10:12','桌前'],['王摄影','10:14','桌前'],['李摄影','12:58','封榜'],['李摄影','13:02','封榜'],['王摄影','15:40','颁奖']];
+document.getElementById('cands').innerHTML = CAP.map(([w, t, tag], i) => `<div class="cand ${i === 2 ? 'sel' : ''}" data-g="${G[(i + 1) % 6]}"><div class="photo ${G[(i + 1) % 6]}">${ppl}</div><div class="cap">${w} · ${t} · ${tag}</div></div>`).join('');
+document.querySelectorAll('.cand').forEach((c) => c.addEventListener('click', () => {
+  document.querySelectorAll('.cand').forEach((x) => x.classList.remove('sel')); c.classList.add('sel');
+  ['c169','c43','c11'].forEach((id) => { const el = document.getElementById(id); G.forEach((g) => el.classList.remove(g)); el.classList.add(c.dataset.g); });
+}));
+// 裁剪框拖动
+document.querySelectorAll('.crop .frame').forEach((f) => {
+  f.addEventListener('mousedown', (e) => {
+    e.preventDefault(); const box = f.parentElement.getBoundingClientRect(); const sx = e.clientX, sy = e.clientY;
+    const l0 = parseFloat(f.style.left), t0 = parseFloat(f.style.top), w = parseFloat(f.style.width), h = parseFloat(f.style.height);
+    const mv = (ev) => { f.style.left = Math.max(0, Math.min(100 - w, l0 + (ev.clientX - sx) / box.width * 100)) + '%'; f.style.top = Math.max(0, Math.min(100 - h, t0 + (ev.clientY - sy) / box.height * 100)) + '%'; };
+    const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); };
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+  });
+});
+
+const TAGS = [['tag-warn','待审核'],['tag-ok','已采用'],['tag-idle','未采用']];
+document.getElementById('allgrid').innerHTML = Array.from({ length: 18 }, (_, i) => {
+  const [tc, tl] = TAGS[i % 5 === 0 ? 1 : i % 7 === 0 ? 2 : 0];
+  return `<div class="thumb"><div class="photo ${G[i % 6]}">${ppl}</div><input type="checkbox" class="ck"><span class="tg tag ${tc}">${tl}</span></div>`;
+}).join('') ;
+document.getElementById('allgrid').insertAdjacentHTML('afterend', `<div class="bulk-bar" id="bulk"><span id="bulk-n">已选 0 张</span><span class="sep"></span><button class="btn btn-sm btn-primary" onclick="UI.toast('已采用')">采用</button><button class="btn btn-sm" onclick="UI.toast('已标记公开')">标记公开</button><button class="btn btn-sm" onclick="UI.toast('已加入相册')">加入相册</button><button class="btn btn-sm">删除</button></div>`);
+document.querySelectorAll('.thumb .ck').forEach((c) => c.addEventListener('change', () => {
+  c.parentElement.classList.toggle('sel', c.checked);
+  const n = document.querySelectorAll('.thumb .ck:checked').length;
+  document.getElementById('bulk-n').textContent = `已选 ${n} 张`; document.getElementById('bulk').classList.toggle('show', n > 0);
+}));
+
+const ALB = [['开幕式', 48, true], ['比赛现场', 156, true], ['颁奖典礼', 92, true], ['志愿者风采', 37, false], ['工作人员（内部）', 21, false]];
+document.getElementById('albums').innerHTML = ALB.map(([n, c, p], i) => `<div class="pcard album"><div class="photo ${G[(i + 2) % 6]}">${ppl}</div><div class="meta"><div class="t">${n}<span class="switch ${p ? 'on' : ''}" title="公开"></span></div><div class="s">${c} 张 · ${p ? '公开' : '不公开'}</div></div></div>`).join('');
+
+// 档案预览联动
+document.querySelectorAll('#sections input[data-s]').forEach((c) => c.addEventListener('change', () => {
+  document.querySelector(`.ap [data-p="${c.dataset.s}"]`)?.classList.toggle('sec-off', !c.checked);
+}));
+const NAMES = { full: ['林知远 王二 陈三', '赵四 孙五 周六', '吴七 郑八 冯九', '林知远'], mask: ['林*远 王*二 陈*三', '赵*四 孙*五 周*六', '吴*七 郑*八 冯*九', '林*远'], none: ['', '', '', '（不显示）'] };
+document.querySelectorAll('#name-mode button').forEach((b) => b.addEventListener('click', () => {
+  const v = NAMES[b.dataset.m]; document.querySelectorAll('.ap .pn').forEach((el, i) => el.textContent = v[i]); document.getElementById('name-ex').textContent = v[3];
+}));
+function resolveTd(btn, txt) { btn.closest('td').innerHTML = `<span class="tag ${txt === '已撤下' ? 'tag-ok' : 'tag-idle'}">${txt}</span>`; UI.toast(txt === '已撤下' ? '已撤下，1 分钟内生效' : '已驳回并通知申请人'); }
+
+UI.init();
+if (isArch) document.getElementById('t-arch').click();
+window.addEventListener('hashchange', () => location.reload());
+</script>
+</body>
+</html>

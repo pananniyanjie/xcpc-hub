@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/jung-kurt/gofpdf"
 	"xcpc-hub/server/internal/cds"
 	"xcpc-hub/server/internal/control"
 	"xcpc-hub/server/internal/pdfutil"
+	"xcpc-hub/server/internal/printtpl"
 	"xcpc-hub/server/internal/scan"
 	"xcpc-hub/server/internal/storage"
 )
@@ -34,9 +36,12 @@ type BatchSeatSpec struct {
 	FloorZ      int     `json:"floor_z"`
 	Rows        int     `json:"rows"`
 	Cols        int     `json:"cols"`
-	Prefix      string  `json:"prefix"`       // e.g. "302-"
-	SnakeOrder  bool    `json:"snake_order"`  // serpentine numbering across rows
-	IPPrefix    string  `json:"ip_prefix"`    // e.g. "192.168.30."
+	Prefix      string  `json:"prefix"`      // e.g. "302-"
+	Direction   string  `json:"direction"`   // "horizontal" (default) | "vertical"
+	StartNum    int     `json:"start_num"`   // default 1
+	PadDigits   int     `json:"pad_digits"`  // default 3
+	SnakeOrder  bool    `json:"snake_order"` // serpentine numbering across rows or cols
+	IPPrefix    string  `json:"ip_prefix"`   // e.g. "192.168.30."
 	IPStartHost int     `json:"ip_start_host"`
 	StartX      float64 `json:"start_x"`
 	StartY      float64 `json:"start_y"`
@@ -47,13 +52,16 @@ type BatchSeatSpec struct {
 // GenerateVectorRoomGrid creates or updates a vector room layout and batch-generates numbered seats with coordinates & optional IPs.
 func (s *Service) GenerateVectorRoomGrid(spec BatchSeatSpec) (int, error) {
 	if spec.RoomID == "" {
-		return 0, errors.New("room_id required")
+		return 0, errors.New("缺少机房信息，请重新填写")
 	}
 	if spec.Rows <= 0 {
 		spec.Rows = 6
 	}
 	if spec.Cols <= 0 {
 		spec.Cols = 8
+	}
+	if spec.Rows > 30 || spec.Cols > 30 {
+		return 0, errors.New("排数和每排机位数最多为 30，请修改后重试")
 	}
 	if spec.StepX <= 0 {
 		spec.StepX = 110
@@ -83,7 +91,12 @@ func (s *Service) GenerateVectorRoomGrid(spec BatchSeatSpec) (int, error) {
 	}
 	vecJSON, _ := json.Marshal(defaultVector)
 
-	_, err := s.Store.DB.Exec(`
+	tx, err := s.Store.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`
 		INSERT INTO rooms (id, building_id, name, floor_z, width_px, height_px, rows_hint, cols_hint, vector_elements)
 		VALUES (?, 'b_main', ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -94,37 +107,75 @@ func (s *Service) GenerateVectorRoomGrid(spec BatchSeatSpec) (int, error) {
 		return 0, err
 	}
 
+	startNum := spec.StartNum
+	if startNum <= 0 {
+		startNum = 1
+	}
+	padDigits := spec.PadDigits
+	if padDigits <= 0 {
+		padDigits = 3
+	}
+	codeFmt := fmt.Sprintf("%%s%%0%dd", padDigits)
+
 	seq := 0
-	for r := 0; r < spec.Rows; r++ {
-		for c := 0; c < spec.Cols; c++ {
-			colActual := c
-			if spec.SnakeOrder && r%2 == 1 {
-				colActual = spec.Cols - 1 - c
-			}
-			seq++
-			seatCode := fmt.Sprintf("%s%03d", spec.Prefix, seq)
-			seatID := fmt.Sprintf("seat_%s_%03d", spec.RoomID, seq)
-			px := spec.StartX + float64(colActual)*spec.StepX
-			py := spec.StartY + float64(r)*spec.StepY
-			ip := ""
-			if spec.IPPrefix != "" && spec.IPStartHost > 0 {
-				host := spec.IPStartHost + seq - 1
-				if host < 255 {
-					ip = fmt.Sprintf("%s%d", spec.IPPrefix, host)
-				}
-			}
-			_, err := s.Store.DB.Exec(`
-				INSERT INTO seats (id, room_id, seat_code, row_idx, col_idx, pos_x, pos_y, bound_ip, status)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'normal')
-				ON CONFLICT(id) DO UPDATE SET
-					seat_code=excluded.seat_code, row_idx=excluded.row_idx, col_idx=excluded.col_idx,
-					pos_x=excluded.pos_x, pos_y=excluded.pos_y,
-					bound_ip=CASE WHEN excluded.bound_ip != '' THEN excluded.bound_ip ELSE seats.bound_ip END
-			`, seatID, spec.RoomID, seatCode, r, colActual, px, py, ip)
-			if err != nil {
-				return seq - 1, err
+	writeSeat := func(r, c int) error {
+		seq++
+		num := startNum + seq - 1
+		seatCode := fmt.Sprintf(codeFmt, spec.Prefix, num)
+		seatID := fmt.Sprintf("seat_%s_%03d", spec.RoomID, seq)
+		px := spec.StartX + float64(c)*spec.StepX
+		py := spec.StartY + float64(r)*spec.StepY
+		ip := ""
+		if spec.IPPrefix != "" && spec.IPStartHost > 0 {
+			host := spec.IPStartHost + seq - 1
+			if host < 255 {
+				ip = fmt.Sprintf("%s%d", spec.IPPrefix, host)
 			}
 		}
+		_, err := tx.Exec(`
+			INSERT INTO seats (id, room_id, seat_code, row_idx, col_idx, pos_x, pos_y, bound_ip, status)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'normal')
+			ON CONFLICT(id) DO UPDATE SET
+				seat_code=excluded.seat_code, row_idx=excluded.row_idx, col_idx=excluded.col_idx,
+				pos_x=excluded.pos_x, pos_y=excluded.pos_y,
+				bound_ip=CASE WHEN excluded.bound_ip != '' THEN excluded.bound_ip ELSE seats.bound_ip END
+		`, seatID, spec.RoomID, seatCode, r, c, px, py, ip)
+		return err
+	}
+
+		if spec.Direction == "vertical" {
+		for c := 0; c < spec.Cols; c++ {
+			for r := 0; r < spec.Rows; r++ {
+				rowActual := r
+				if spec.SnakeOrder && c%2 == 1 {
+					rowActual = spec.Rows - 1 - r
+				}
+				if err := writeSeat(rowActual, c); err != nil {
+					if strings.Contains(strings.ToLower(err.Error()), "unique") {
+						return 0, errors.New("机位编号与已有机房冲突，请调整起始编号或设置前缀")
+					}
+					return 0, err
+				}
+			}
+		}
+	} else {
+		for r := 0; r < spec.Rows; r++ {
+			for c := 0; c < spec.Cols; c++ {
+				colActual := c
+				if spec.SnakeOrder && r%2 == 1 {
+					colActual = spec.Cols - 1 - c
+				}
+				if err := writeSeat(r, colActual); err != nil {
+					if strings.Contains(strings.ToLower(err.Error()), "unique") {
+						return 0, errors.New("机位编号与已有机房冲突，请调整起始编号或设置前缀")
+					}
+					return 0, err
+				}
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
 	}
 	return seq, nil
 }
@@ -139,7 +190,8 @@ func (s *Service) AntiCheatAutoAssign(contestID string) (int, error) {
 	sRows, err := s.Store.DB.Query(`
 		SELECT s.id, s.room_id, s.pos_x, s.pos_y
 		FROM seats s
-		WHERE s.status = 'normal'
+		JOIN rooms r ON r.id = s.room_id
+		WHERE s.status = 'normal' AND COALESCE(r.enabled, 1) = 1
 		  AND NOT EXISTS (SELECT 1 FROM seat_assignments sa WHERE sa.contest_id = ? AND sa.seat_id = s.id)
 		ORDER BY s.room_id, s.row_idx, s.col_idx
 	`, contestID)
@@ -368,11 +420,15 @@ func (s *Service) LocateByQuery(contestID, query string) ([]map[string]interface
 	defer rows.Close()
 
 	var results []map[string]interface{}
+	roomIds := map[string]bool{}
 	for rows.Next() {
 		var tid, tname, dname, cls, oname, sid, scode, rid, rname, vecRaw string
 		var px, py float64
 		var rw, rh int
 		if rows.Scan(&tid, &tname, &dname, &cls, &oname, &sid, &scode, &px, &py, &rid, &rname, &rw, &rh, &vecRaw) == nil {
+			if rid != "" {
+				roomIds[rid] = true
+			}
 			results = append(results, map[string]interface{}{
 				"team_id":         tid,
 				"team_name":       tname,
@@ -391,16 +447,73 @@ func (s *Service) LocateByQuery(contestID, query string) ([]map[string]interface
 			})
 		}
 	}
-	return results, nil
+	rows.Close()
+
+	// Load full floorplan seats for matched enabled rooms so public SeatLookup renders RoomMap floorplan!
+	roomSeatsCache := map[string][]map[string]interface{}{}
+	roomEnabled := map[string]bool{}
+	for rid := range roomIds {
+		var en int
+		if s.Store.DB.QueryRow(`SELECT COALESCE(enabled, 1) FROM rooms WHERE id = ?`, rid).Scan(&en) == nil && en == 0 {
+			roomEnabled[rid] = false
+			continue
+		}
+		roomEnabled[rid] = true
+		sr, err := s.Store.DB.Query(`
+			SELECT id, seat_code, row_idx, col_idx, pos_x, pos_y, status
+			FROM seats
+			WHERE room_id = ? AND status != 'disabled'
+			ORDER BY row_idx, col_idx, seat_code
+		`, rid)
+		if err == nil {
+			list := []map[string]interface{}{}
+			for sr.Next() {
+				var id, code, st string
+				var rIdx, cIdx int
+				var x, y float64
+				if sr.Scan(&id, &code, &rIdx, &cIdx, &x, &y, &st) == nil {
+					list = append(list, map[string]interface{}{
+						"seat_id":   id,
+						"seat_code": code,
+						"row_idx":   rIdx,
+						"col_idx":   cIdx,
+						"pos_x":     x,
+						"pos_y":     y,
+						"status":    st,
+					})
+				}
+			}
+			sr.Close()
+			roomSeatsCache[rid] = list
+		}
+	}
+	filtered := make([]map[string]interface{}, 0, len(results))
+	for _, it := range results {
+		rid, _ := it["room_id"].(string)
+		if rid != "" && !roomEnabled[rid] {
+			continue
+		}
+		if rid != "" {
+			it["room_seats"] = roomSeatsCache[rid]
+		}
+		filtered = append(filtered, it)
+	}
+	return filtered, nil
 }
 
 type StickerGridSpec struct {
-	Cols       int     `json:"cols"`        // e.g. 2 or 3
-	Rows       int     `json:"rows"`        // e.g. 5 or 7
-	MarginXMM  float64 `json:"margin_x_mm"` // left/right A4 margin
-	MarginYMM  float64 `json:"margin_y_mm"` // top/bottom A4 margin
-	GapXMM     float64 `json:"gap_x_mm"`
-	GapYMM     float64 `json:"gap_y_mm"`
+	Cols      int     `json:"cols"`        // e.g. 2 or 3
+	Rows      int     `json:"rows"`        // e.g. 5 or 7
+	MarginXMM float64 `json:"margin_x_mm"` // left/right A4 margin
+	MarginYMM float64 `json:"margin_y_mm"` // top/bottom A4 margin
+	GapXMM    float64 `json:"gap_x_mm"`
+	GapYMM    float64 `json:"gap_y_mm"`
+	// 范围筛选（物料打印页）：为空表示全部
+	RoomIDs []string `json:"room_ids"`
+	OrgIDs  []string `json:"org_ids"`
+	// 模板预览：覆盖已保存的贴纸模板，并只渲染前 Limit 条
+	Template *printtpl.StickerTemplate `json:"-"`
+	Limit    int                       `json:"-"`
 }
 
 // RenderMaterialsPDF generates printable UTF-8 CJK PDFs for:
@@ -412,7 +525,7 @@ func (s *Service) RenderMaterialsPDF(contestID, kind string, spec StickerGridSpe
 		contestName = contestID
 	}
 
-	rows, err := s.Store.DB.Query(`
+	q := `
 		SELECT COALESCE(st.id, t.id), COALESCE(st.seat_code, 'UNASSIGNED'), COALESCE(r.name, '未分机房'),
 		       t.id, t.name, COALESCE(o.name, ''), COALESCE(t.class_name, ''), t.oj_username, t.oj_password
 		FROM teams t
@@ -420,9 +533,25 @@ func (s *Service) RenderMaterialsPDF(contestID, kind string, spec StickerGridSpe
 		LEFT JOIN seat_assignments sa ON sa.contest_id=t.contest_id AND sa.team_id=t.id
 		LEFT JOIN seats st ON st.id=sa.seat_id
 		LEFT JOIN rooms r ON r.id=st.room_id
-		WHERE t.contest_id = ?
-		ORDER BY r.id, st.seat_code, t.id
-	`, contestID)
+		WHERE t.contest_id = ? AND COALESCE(t.registration_status,'approved') = 'approved'`
+	args := []any{contestID}
+	inList := func(col string, vals []string) {
+		if len(vals) == 0 {
+			return
+		}
+		q += " AND " + col + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(vals)), ",") + ")"
+		for _, v := range vals {
+			args = append(args, v)
+		}
+	}
+	inList("st.room_id", spec.RoomIDs)
+	inList("t.org_id", spec.OrgIDs)
+	if kind == "stickers" || kind == "roster" {
+		// 桌签和门口名单只针对已排座的队伍
+		q += " AND st.id IS NOT NULL"
+	}
+	q += " ORDER BY r.name, st.seat_code, t.id"
+	rows, err := s.Store.DB.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -451,20 +580,28 @@ func (s *Service) RenderMaterialsPDF(contestID, kind string, spec StickerGridSpe
 
 	switch kind {
 	case "stickers":
+		tpl, _ := printtpl.LoadSticker(s.Store.DB, contestID)
+		if spec.Template != nil {
+			tpl = *spec.Template
+			tpl.Normalize()
+		}
+		if spec.Template != nil && len(items) == 0 {
+			// 预览时尚无已排座选手：用示例数据
+			items = append(items, item{SeatID: "preview", SeatCode: "A-01", RoomName: "1 号机房", TeamID: "team_demo", TeamName: "示例队伍", OrgName: "示例大学", ClassName: "计科 2401", User: "team001", Pass: "******"})
+		}
+		if spec.Limit > 0 && len(items) > spec.Limit {
+			items = items[:spec.Limit]
+		}
 		if spec.Cols <= 0 {
-			spec.Cols = 2
+			spec.Cols = tpl.Cols
 		}
 		if spec.Rows <= 0 {
-			spec.Rows = 5
+			spec.Rows = tpl.Rows
 		}
-		if spec.MarginXMM <= 0 {
-			spec.MarginXMM = 8
-		}
-		if spec.MarginYMM <= 0 {
-			spec.MarginYMM = 12
-		}
-		cellW := (210.0 - 2*spec.MarginXMM - float64(spec.Cols-1)*spec.GapXMM) / float64(spec.Cols)
-		cellH := (297.0 - 2*spec.MarginYMM - float64(spec.Rows-1)*spec.GapYMM) / float64(spec.Rows)
+		// 模板按单元格坐标设计；行列与模板不同时按单元格比例缩放元素
+		spec.MarginXMM, spec.MarginYMM, spec.GapXMM, spec.GapYMM = printtpl.StickerMarginX, printtpl.StickerMarginY, 0, 0
+		cellW, cellH := printtpl.StickerCell(spec.Cols, spec.Rows)
+		tplW, tplH := printtpl.StickerCell(tpl.Cols, tpl.Rows)
 		perPage := spec.Cols * spec.Rows
 
 		for idx, it := range items {
@@ -474,38 +611,33 @@ func (s *Service) RenderMaterialsPDF(contestID, kind string, spec StickerGridSpe
 			}
 			r := posInPage / spec.Cols
 			c := posInPage % spec.Cols
-			x := spec.MarginXMM + float64(c)*(cellW+spec.GapXMM)
-			y := spec.MarginYMM + float64(r)*(cellH+spec.GapYMM)
+			x := spec.MarginXMM + float64(c)*cellW
+			y := spec.MarginYMM + float64(r)*cellH
 
-			pdf.SetDrawColor(180, 180, 180)
-			pdf.Rect(x, y, cellW, cellH, "D")
-
-			pdf.SetFont(fontFam, "B", 18)
-			pdf.SetXY(x+4, y+3)
-			pdf.CellFormat(cellW-32, 9, safeText(it.SeatCode+" · "+it.RoomName), "", 0, "L", false, 0, "")
-
-			pdf.SetFont(fontFam, "B", 11)
-			pdf.SetXY(x+4, y+13)
-			pdf.CellFormat(cellW-32, 6, safeText(it.TeamName), "", 0, "L", false, 0, "")
-
-			pdf.SetFont(fontFam, "", 9)
-			pdf.SetXY(x+4, y+20)
-			orgLine := it.OrgName
-			if it.ClassName != "" {
-				orgLine = orgLine + " / " + it.ClassName
+			if tpl.Border {
+				pdf.SetDrawColor(180, 180, 180)
+				pdf.SetLineWidth(0.2)
+				pdf.Rect(x, y, cellW, cellH, "D")
 			}
-			pdf.CellFormat(cellW-32, 5, safeText(orgLine), "", 0, "L", false, 0, "")
-			pdf.SetXY(x+4, y+26)
-			pdf.CellFormat(cellW-32, 5, safeText("账号: "+it.User+" ("+it.TeamID+")"), "", 0, "L", false, 0, "")
-
-			setCode := s.Signer.Generate(scan.TypeSeat, contestID, it.SeatID)
-			if qrBytes, qerr := scan.RenderQRPNG(setCode, 180); qerr == nil {
-				imgName := fmt.Sprintf("qr_set_%d", idx)
-				opt := gofpdf.ImageOptions{ImageType: "PNG", ReadDpi: true}
-				pdf.RegisterImageOptionsReader(imgName, opt, bytes.NewReader(qrBytes))
-				qrSize := math.Min(24, cellH-6)
-				pdf.ImageOptions(imgName, x+cellW-qrSize-3, y+3, qrSize, qrSize, false, opt, 0, "")
+			vars := map[string]string{
+				"seat": it.SeatCode, "room": it.RoomName, "team": it.TeamName, "org": it.OrgName, "class": it.ClassName,
+				"account": it.User, "password": it.Pass, "team_id": it.TeamID, "contest": contestName,
 			}
+			seatID, n := it.SeatID, idx
+			pdf.ClipRect(x, y, cellW, cellH, false)
+			printtpl.DrawElems(pdf, x, y, tpl.Elements, printtpl.DrawOpts{
+				FontFam: fontFam, SX: cellW / tplW, SY: cellH / tplH, Vars: vars,
+				QR: func(qx, qy, size float64) {
+					setCode := s.Signer.Generate(scan.TypeSeat, contestID, seatID)
+					if qrBytes, qerr := scan.RenderQRPNG(setCode, 180); qerr == nil {
+						imgName := fmt.Sprintf("qr_set_%d", n)
+						opt := gofpdf.ImageOptions{ImageType: "PNG", ReadDpi: true}
+						pdf.RegisterImageOptionsReader(imgName, opt, bytes.NewReader(qrBytes))
+						pdf.ImageOptions(imgName, qx, qy, size, size, false, opt, 0, "")
+					}
+				},
+			})
+			pdf.ClipEnd()
 		}
 
 	case "badges":
@@ -581,17 +713,27 @@ func (s *Service) RenderMaterialsPDF(contestID, kind string, spec StickerGridSpe
 
 	default: // "signin" or "roster"
 		perPage := 24
-		sheetTitle := "应急签到表"
+		sheetTitle := "签到表"
 		if kind == "roster" {
-			sheetTitle = "分机房参赛名单"
+			sheetTitle = "门口名单"
 		}
-		for idx, it := range items {
-			pos := idx % perPage
-			if pos == 0 {
+		pos, lastRoom := 0, "<none>"
+		for _, it := range items {
+			// 门口名单每个机房单独起页，便于张贴
+			if kind == "roster" && it.RoomName != lastRoom {
+				pos = 0
+			}
+			lastRoom = it.RoomName
+			if pos%perPage == 0 {
+				pos = 0
+				title := fmt.Sprintf("%s — %s", contestName, sheetTitle)
+				if kind == "roster" {
+					title = fmt.Sprintf("%s — %s — %s", contestName, it.RoomName, sheetTitle)
+				}
 				pdf.AddPage()
 				pdf.SetFont(fontFam, "B", 13)
 				pdf.SetXY(12, 10)
-				pdf.CellFormat(186, 8, safeText(fmt.Sprintf("%s — %s", contestName, sheetTitle)), "", 0, "C", false, 0, "")
+				pdf.CellFormat(186, 8, safeText(title), "", 0, "C", false, 0, "")
 				pdf.SetFont(fontFam, "B", 10)
 				pdf.SetXY(12, 20)
 				pdf.CellFormat(32, 8, safeText("机位"), "1", 0, "C", false, 0, "")
@@ -600,6 +742,7 @@ func (s *Service) RenderMaterialsPDF(contestID, kind string, spec StickerGridSpe
 				pdf.CellFormat(50, 8, safeText("签到签字 / 备注"), "1", 0, "C", false, 0, "")
 			}
 			y := 28.0 + float64(pos)*10.5
+			pos++
 			pdf.SetFont(fontFam, "", 9)
 			pdf.SetXY(12, y)
 			pdf.CellFormat(32, 10.5, safeText(it.SeatCode), "1", 0, "C", false, 0, "")
@@ -620,4 +763,80 @@ func (s *Service) RenderMaterialsPDF(contestID, kind string, spec StickerGridSpe
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// SwapTeamsSeats 互换两个参赛方的机位（赛中特殊情况：坐错位置、两人对调）。
+// 两个参赛方都必须已排座；待送气球、排队打印随人迁移；两台考试机重新接管各自的新参赛方。
+func (s *Service) SwapTeamsSeats(contestID, teamA, teamB string) error {
+	if teamA == "" || teamB == "" || teamA == teamB {
+		return fmt.Errorf("请选择两个不同的参赛方")
+	}
+	type pos struct{ seat, code, room, roomName, device string }
+	load := func(tid string) (pos, error) {
+		var p pos
+		var dev sql.NullString
+		err := s.Store.DB.QueryRow(`SELECT sa.seat_id, st.seat_code, st.room_id, r.name, sa.device_id
+			FROM seat_assignments sa JOIN seats st ON st.id = sa.seat_id JOIN rooms r ON r.id = st.room_id
+			WHERE sa.contest_id = ? AND sa.team_id = ?`, contestID, tid).Scan(&p.seat, &p.code, &p.room, &p.roomName, &dev)
+		p.device = dev.String
+		return p, err
+	}
+	a, err := load(teamA)
+	if err != nil {
+		return fmt.Errorf("第一个参赛方还没有排座")
+	}
+	b, err := load(teamB)
+	if err != nil {
+		return fmt.Errorf("第二个参赛方还没有排座")
+	}
+	// 机位上的考试机（按机位查，排座里的 device_id 可能为空）
+	devOf := func(seat string) string {
+		var c string
+		_ = s.Store.DB.QueryRow(`SELECT client_id FROM devices WHERE seat_id = ? ORDER BY last_seen_at DESC LIMIT 1`, seat).Scan(&c)
+		return c
+	}
+	devA, devB := devOf(a.seat), devOf(b.seat)
+	tx, err := s.Store.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := time.Now().Format(time.RFC3339)
+	if _, err := tx.Exec(`DELETE FROM seat_assignments WHERE contest_id = ? AND team_id IN (?, ?)`, contestID, teamA, teamB); err != nil {
+		return err
+	}
+	for _, row := range [][4]string{{b.seat, teamA, devB}, {a.seat, teamB, devA}} {
+		if _, err := tx.Exec(`INSERT INTO seat_assignments (contest_id, seat_id, team_id, device_id, assigned_at) VALUES (?, ?, ?, ?, ?)`, contestID, row[0], row[1], row[2], now); err != nil {
+			return err
+		}
+	}
+	for _, mv := range []struct {
+		tid string
+		to  pos
+	}{{teamA, b}, {teamB, a}} {
+		_, _ = tx.Exec(`UPDATE balloon_tasks SET room_id=?, room_name=?, seat_code=? WHERE contest_id=? AND team_id=? AND status != 'DELIVERED'`, mv.to.room, mv.to.roomName, mv.to.code, contestID, mv.tid)
+		_, _ = tx.Exec(`UPDATE print_jobs SET room_id=?, room_name=?, seat_code=? WHERE contest_id=? AND team_id=? AND status != 'DELIVERED'`, mv.to.room, mv.to.roomName, mv.to.code, contestID, mv.tid)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if s.CtrlHub != nil {
+		for _, t := range []struct{ dev, tid, seat, code string }{{devB, teamA, b.seat, b.code}, {devA, teamB, a.seat, a.code}} {
+			if t.dev != "" {
+				s.CtrlHub.DispatchCommand(contestID, control.Scope{Type: "CLIENT", Target: t.dev},
+					"HOT_TAKEOVER_SEAT", map[string]string{"contest_id": contestID, "team_id": t.tid, "seat_id": t.seat, "seat_code": t.code}, "seat_swap")
+			}
+		}
+	}
+	if s.CDS != nil {
+		if teams, err := s.CDS.BuildGraftedTeams(contestID, true); err == nil {
+			for _, t := range teams {
+				if t["id"] == teamA || t["id"] == teamB {
+					tid, _ := t["id"].(string)
+					_, _ = s.CDS.AppendEvent(contestID, "teams", &tid, t, false)
+				}
+			}
+		}
+	}
+	return nil
 }

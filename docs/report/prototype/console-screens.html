@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>大屏播控 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  /* ---- 屏组卡片 ---- */
+  .groups { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .grp { background: #fff; border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 12px; cursor: pointer; transition: all .15s var(--ease); position: relative; }
+  .grp:hover { border-color: var(--brand-200); }
+  .grp.sel { border-color: var(--brand-500); box-shadow: 0 0 0 1px var(--brand-500) inset; background: var(--brand-50); }
+  .grp.manual { border-color: var(--warn); }
+  .grp .head { display: flex; align-items: center; gap: 8px; }
+  .grp .head .name { font-weight: 600; }
+  .grp .chk { width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--border-strong); background: #fff; display: grid; place-items: center; flex: none; }
+  .grp.sel .chk { background: var(--brand-500); border-color: var(--brand-500); color: #fff; }
+  .grp .chk svg { width: 12px; height: 12px; display: none; }
+  .grp.sel .chk svg { display: block; }
+  .grp .now { font-size: 12px; color: var(--text-3); margin-top: 8px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 22px; }
+  .grp .thumb { margin-top: 10px; aspect-ratio: 16/9; border-radius: 8px; overflow: hidden; }
+  .vis-tag { font-size: 11px; padding: 0 6px; height: 18px; border-radius: 4px; display: inline-flex; align-items: center; }
+  .vis-pub { background: var(--ok-bg); color: #067647; }
+  .vis-int { background: #f4ebff; color: #6941c6; }
+  .mode-auto { color: #067647; }
+  .mode-manual { color: #b54708; font-weight: 500; }
+
+  /* ---- 导播台 ---- */
+  .switcher { display: grid; grid-template-columns: 1fr 88px 1fr; gap: 12px; align-items: center; margin-top: 16px; }
+  .mon { background: #0b1220; border-radius: 12px; overflow: hidden; border: 3px solid #1d2939; }
+  .mon.pgm { border-color: #f04438; }
+  .mon.pvw { border-color: #12b76a; }
+  .mon .bar { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; font-size: 12px; color: #d0d5dd; background: #101828; }
+  .mon .bar b { font-weight: 600; letter-spacing: .05em; }
+  .mon.pgm .bar b { color: #fda29b; }
+  .mon.pvw .bar b { color: #75e0a7; }
+  .take { height: 88px; border-radius: 14px; border: 0; background: var(--danger); color: #fff; font-size: 16px; font-weight: 600; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; box-shadow: 0 6px 16px rgba(240,68,56,.35); }
+  .take:hover { background: #d92d20; }
+  .take[disabled] { background: var(--gray-300); box-shadow: none; cursor: not-allowed; }
+  .take kbd { background: rgba(255,255,255,.2); border-color: rgba(255,255,255,.35); color: #fff; }
+
+  /* ---- 模拟画面（深色科技风） ---- */
+  .scr { position: relative; aspect-ratio: 16/9; background: radial-gradient(circle at 50% 0%, #0d2a5c 0%, #030a1a 70%); color: #e6f1ff; overflow: hidden; font-family: var(--font-sans); }
+  .scr::before { content: ""; position: absolute; inset: 0; background-image: linear-gradient(rgba(56,139,253,.07) 1px, transparent 1px), linear-gradient(90deg, rgba(56,139,253,.07) 1px, transparent 1px); background-size: 7% 12%; }
+  .scr .in { position: absolute; inset: 6%; display: flex; flex-direction: column; }
+  .scr .t { font-size: clamp(8px, 1.3vw, 15px); color: #8fa8d0; }
+  .scr .big { font-family: var(--font-num); font-weight: 700; color: #fff; text-shadow: 0 0 18px rgba(0,210,255,.55); }
+  .scr .rows { display: flex; flex-direction: column; gap: 4%; margin-top: 4%; flex: 1; }
+  .scr .rows i { display: block; height: 9%; border-radius: 3px; background: linear-gradient(90deg, rgba(30,144,255,.35), rgba(30,144,255,.08)); }
+  .scr .rows i:nth-child(1) { background: linear-gradient(90deg, rgba(253,176,34,.5), rgba(253,176,34,.1)); }
+  .scr .rows i:nth-child(2) { background: linear-gradient(90deg, rgba(208,213,221,.45), rgba(208,213,221,.08)); }
+  .scr .rows i:nth-child(3) { background: linear-gradient(90deg, rgba(221,138,84,.45), rgba(221,138,84,.08)); }
+  .scr .cells { display: grid; grid-template-columns: repeat(11, 1fr); gap: 3%; margin-top: 5%; }
+  .scr .cells i { aspect-ratio: 1; border-radius: 3px; background: #12b76a88; }
+  .scr .cells i:nth-child(3n) { background: #f7900988; }
+  .scr .cells i:nth-child(5n) { background: #f0443888; }
+  .scr .logos { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6%; margin-top: 6%; }
+  .scr .logos i { aspect-ratio: 2/1; border-radius: 6px; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.18); }
+  .scr .logos i.lg { grid-column: span 2; background: rgba(255,255,255,.2); }
+  .scr .video { position: absolute; inset: 0; background: linear-gradient(135deg, #1c48b0, #6941c6 60%, #c11574); }
+  .scr .video::after { content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); border-left: 26px solid rgba(255,255,255,.85); border-top: 16px solid transparent; border-bottom: 16px solid transparent; }
+  .scr .emg { position: absolute; inset: 0; background: rgba(180,35,24,.94); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4%; text-align: center; padding: 8%; z-index: 3; }
+  .scr .emg .h { font-size: clamp(10px, 2vw, 26px); font-weight: 700; color: #fff; }
+  .scr .emg .p { font-size: clamp(8px, 1.1vw, 14px); color: #fee4e2; }
+  .scr .ticker { position: absolute; left: 0; right: 0; bottom: 0; height: 9%; background: rgba(240,144,9,.9); color: #fff; font-size: clamp(7px, .9vw, 12px); display: flex; align-items: center; padding: 0 3%; z-index: 2; }
+  .scr .pip { position: absolute; right: 4%; bottom: 6%; width: 30%; aspect-ratio: 16/9; border-radius: 6px; overflow: hidden; border: 2px solid rgba(255,255,255,.6); z-index: 2; }
+  .scr .label-corner { position: absolute; left: 3%; top: 4%; font-size: clamp(7px, .9vw, 12px); color: #8fa8d0; z-index: 1; }
+
+  /* ---- 场景网格 ---- */
+  .scenes { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 10px; }
+  .scene { border: 1px solid var(--border); border-radius: 10px; background: #fff; cursor: pointer; overflow: hidden; position: relative; transition: all .15s var(--ease); }
+  .scene:hover { border-color: var(--brand-200); transform: translateY(-1px); }
+  .scene.pv { border-color: #12b76a; box-shadow: 0 0 0 2px #12b76a55; }
+  .scene.disabled { opacity: .4; cursor: not-allowed; transform: none; }
+  .scene .nm { padding: 6px 8px; font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+  .scene kbd { font-size: 10px; }
+  .scene .int { position: absolute; top: 6px; right: 6px; z-index: 2; }
+
+  .ops { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; margin-top: 16px; }
+
+  /* ---- 节目单 ---- */
+  .rundown td .chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 13px; background: var(--gray-100); font-size: 12px; }
+  .chip .d { color: var(--text-3); font-family: var(--font-num); }
+  .chip.int { background: #f4ebff; color: #6941c6; }
+  .sep-arrow { color: var(--text-4); font-size: 12px; }
+  .rundown tr.now td { background: var(--brand-50); }
+  .seg-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: #fff; margin-bottom: 8px; cursor: grab; }
+  .seg-item.drag { opacity: .4; }
+  .seg-item .grip { color: var(--text-4); }
+  .seg-item .mini { width: 72px; aspect-ratio: 16/9; border-radius: 4px; overflow: hidden; flex: none; }
+
+  /* ---- 素材库 ---- */
+  .assets { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+  .asset { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: #fff; }
+  .asset .cov { aspect-ratio: 16/9; position: relative; }
+  .asset .cov .dur { position: absolute; right: 6px; bottom: 6px; background: rgba(0,0,0,.65); color: #fff; font-size: 11px; padding: 1px 6px; border-radius: 4px; font-family: var(--font-num); }
+  .asset .meta { padding: 10px 12px; font-size: 13px; }
+  .asset .meta .sub { color: var(--text-3); font-size: 12px; margin-top: 2px; display: flex; justify-content: space-between; }
+  .drop { border: 1.5px dashed var(--border-strong); border-radius: 12px; display: grid; place-items: center; text-align: center; color: var(--text-3); font-size: 13px; padding: 20px; min-height: 160px; background: var(--gray-25); }
+  .wall { background: #030a1a; border-radius: 12px; padding: 20px; display: grid; gap: 12px; }
+  .wall .tier { display: grid; gap: 10px; }
+  .wall .lab { font-size: 11px; color: #8fa8d0; letter-spacing: .1em; }
+  .wall .lg { height: 70px; border-radius: 8px; background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.25); display: grid; place-items: center; color: #e6f1ff; font-weight: 600; }
+  .wall .md { height: 46px; border-radius: 6px; background: rgba(255,255,255,.1); display: grid; place-items: center; color: #c7d7f2; font-size: 13px; }
+  .wall .sm { height: 32px; border-radius: 6px; background: rgba(255,255,255,.07); display: grid; place-items: center; color: #8fa8d0; font-size: 12px; }
+
+  .code-in { display: flex; gap: 8px; justify-content: center; margin: 8px 0 4px; }
+  .code-in input { width: 48px; height: 56px; text-align: center; font-size: 24px; font-family: var(--font-num); border: 1px solid var(--border-strong); border-radius: 10px; outline: none; }
+  .code-in input:focus { border-color: var(--brand-500); box-shadow: 0 0 0 3px var(--brand-100); }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+  <div class="page-header">
+    <div>
+      <div class="crumbs">赛中运行</div>
+      <h1>大屏播控</h1>
+    </div>
+    <div class="actions">
+      <span class="muted" style="font-size:13px">赛程阶段 <span class="stage-pill">进行中</span></span>
+      <button class="btn btn-danger-ghost" id="btn-emg" onclick="toggleEmg()"><i data-icon="megaphone"></i>模拟紧急广播</button>
+      <button class="btn" onclick="allAuto()"><i data-icon="refresh"></i>全部回到自动</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="tabs" data-group="sp">
+      <div class="tab active" data-pane="p-console">播控台</div>
+      <div class="tab" data-pane="p-rundown">节目单</div>
+      <div class="tab" data-pane="p-assets">素材库 <span class="count">14</span></div>
+      <div class="tab" data-pane="p-devices">大屏设备 <span class="count">7</span></div>
+    </div>
+
+    <!-- ================= 播控台 ================= -->
+    <div class="card-body" id="p-console" data-pane-group="sp">
+      <div class="groups" id="groups"></div>
+
+      <div class="switcher">
+        <div class="mon pvw">
+          <div class="bar"><b>预览</b><span id="pv-name">未选择 · 按数字键选择场景</span></div>
+          <div id="pv-screen"></div>
+        </div>
+        <button class="take" id="take" onclick="take()">切出<kbd>Enter</kbd></button>
+        <div class="mon pgm">
+          <div class="bar"><b>节目</b><span id="pg-name"></span></div>
+          <div id="pg-screen"></div>
+        </div>
+      </div>
+
+      <div class="row-between mt-24 mb-8">
+        <h3 class="section-title" style="margin:0">场景</h3>
+        <span class="muted" style="font-size:12px"><kbd>1</kbd>–<kbd>9</kbd> 选择 · <kbd>Enter</kbd> 切出 · <kbd>Space</kbd> 暂停轮播 · <kbd>A</kbd> 回到自动</span>
+      </div>
+      <div class="scenes" id="scenes"></div>
+
+      <div class="ops">
+        <div class="card card-pad">
+          <div class="row-between"><h3 class="section-title" style="margin:0">插播</h3><span class="muted" style="font-size:12px" id="ins-state">正在插播：无</span></div>
+          <div class="row mt-12 wrap" style="gap:10px">
+            <select class="select" id="ins-asset" style="width:220px">
+              <option value="promo">宣传片 · 校园风采（2:30）</option>
+              <option value="sponsor">赞助商墙</option>
+              <option value="notice">公告 · 午餐 11:30 送达</option>
+              <option value="kv">主视觉海报</option>
+            </select>
+            <div class="segmented" id="ins-mode"><button class="active" data-m="full">全屏</button><button data-m="pip">画中画</button><button data-m="ticker">底部横幅</button></div>
+            <div class="segmented" id="ins-dur"><button>15 秒</button><button class="active">30 秒</button><button>播完</button></div>
+            <button class="btn btn-primary" onclick="insert()"><i data-icon="play"></i>插播</button>
+            <button class="btn" onclick="clearInsert()">撤下</button>
+          </div>
+          <div class="muted mt-8" style="font-size:12px">插播结束后自动回到节目单原位置。优先级：紧急广播 &gt; 普通广播 &gt; 自动事件 &gt; 导播插播 &gt; 节目单。</div>
+        </div>
+        <div class="card card-pad">
+          <div class="row-between"><h3 class="section-title" style="margin:0">轮播控制</h3><span class="muted" style="font-size:12px" id="rot-target">赛场主屏</span></div>
+          <div class="row mt-12" style="gap:10px">
+            <button class="btn" id="btn-pause" onclick="togglePause()"><i data-icon="pause"></i>暂停轮播</button>
+            <button class="btn" onclick="nextItem()"><i data-icon="chevronRight"></i>下一个</button>
+            <span class="muted" style="font-size:13px;margin-left:6px">当前停留</span>
+            <div class="segmented"><button>15 秒</button><button class="active">20 秒</button><button>60 秒</button></div>
+          </div>
+          <div class="mt-12" style="font-size:13px" id="rot-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= 节目单 ================= -->
+    <div class="card-body hidden" id="p-rundown" data-pane-group="sp">
+      <div class="row-between mb-16">
+        <div class="row"><span class="muted">屏组</span>
+          <select class="select" id="rd-group" style="width:220px" onchange="renderRundown()">
+            <option value="main">赛场主屏（公开）</option><option value="hall">走廊屏（公开）</option><option value="cmd">指挥中心（内部）</option><option value="live">直播输出（公开）</option>
+          </select>
+        </div>
+        <div class="row"><button class="btn">从其他赛事复制</button><button class="btn">恢复默认</button></div>
+      </div>
+      <div class="card card-flush">
+        <table class="table rundown"><thead><tr><th style="width:160px">赛程阶段</th><th>节目段</th><th style="width:140px">循环一轮</th><th style="width:90px"></th></tr></thead><tbody id="rd-body"></tbody></table>
+      </div>
+      <div class="card card-pad mt-16">
+        <h3 class="section-title">自动事件（本屏组）</h3>
+        <div class="row wrap" style="gap:28px">
+          <span class="row">一血动画 <span class="switch on"></span></span>
+          <span class="row">即将封榜提示（提前 5 分钟） <span class="switch on"></span></span>
+          <span class="row">开赛 / 结束提示 <span class="switch on"></span></span>
+          <span class="row">同步显示广播 <span class="switch on"></span></span>
+        </div>
+        <div class="muted mt-8" style="font-size:12px">直播输出屏组建议关闭一血动画，交给转播包装处理。</div>
+      </div>
+    </div>
+
+    <!-- ================= 素材库 ================= -->
+    <div class="card-body hidden" id="p-assets" data-pane-group="sp">
+      <div class="row-between mb-16">
+        <div class="segmented" id="as-filter"><button class="active" data-f="all">全部</button><button data-f="kv">主视觉</button><button data-f="sponsor">赞助商</button><button data-f="poster">海报</button><button data-f="video">宣传片</button><button data-f="notice">公告</button></div>
+        <button class="btn btn-primary" onclick="UI.toast('已上传，正在转码与分发','ok')"><i data-icon="upload"></i>上传素材</button>
+      </div>
+      <div class="assets" id="assets"></div>
+      <div class="grid grid-2 mt-24">
+        <div class="card">
+          <div class="card-header"><h3>赞助商墙</h3><span class="muted" style="font-size:12px">按赞助级别自动排版</span></div>
+          <div class="card-body">
+            <table class="table table-compact"><thead><tr><th>赞助商</th><th>级别</th><th></th></tr></thead><tbody>
+              <tr><td>星河云计算</td><td><div class="segmented"><button class="active">冠名</button><button>金</button><button>银</button></div></td><td class="cell-actions"><button class="btn btn-text btn-sm">更换 Logo</button></td></tr>
+              <tr><td>远航科技</td><td><div class="segmented"><button>冠名</button><button class="active">金</button><button>银</button></div></td><td class="cell-actions"><button class="btn btn-text btn-sm">更换 Logo</button></td></tr>
+              <tr><td>数岸教育</td><td><div class="segmented"><button>冠名</button><button class="active">金</button><button>银</button></div></td><td class="cell-actions"><button class="btn btn-text btn-sm">更换 Logo</button></td></tr>
+              <tr><td>青松软件 等 4 家</td><td><div class="segmented"><button>冠名</button><button>金</button><button class="active">银</button></div></td><td class="cell-actions"><button class="btn btn-text btn-sm">管理</button></td></tr>
+            </tbody></table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3>预览</h3><span class="muted" style="font-size:12px">1920×1080</span></div>
+          <div class="card-body">
+            <div class="wall">
+              <div class="lab">冠名赞助</div><div class="tier"><div class="lg">星河云计算</div></div>
+              <div class="lab">金牌赞助</div><div class="tier" style="grid-template-columns:1fr 1fr"><div class="md">远航科技</div><div class="md">数岸教育</div></div>
+              <div class="lab">银牌赞助</div><div class="tier" style="grid-template-columns:repeat(4,1fr)"><div class="sm">青松软件</div><div class="sm">北辰数据</div><div class="sm">衡山智能</div><div class="sm">朗月网络</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= 大屏设备 ================= -->
+    <div class="card-body hidden" id="p-devices" data-pane-group="sp">
+      <div class="row-between mb-16">
+        <div class="row"><span class="status ok">在线 6</span><span class="status">离线 1</span><span class="muted" style="font-size:13px">· 宣传片已缓存 5 / 6 块在线屏</span></div>
+        <div class="row"><button class="btn" onclick="UI.openModal('m-groups')"><i data-icon="layers"></i>屏组管理</button><button class="btn btn-primary" onclick="UI.openModal('m-pair')"><i data-icon="plus"></i>配对新大屏</button></div>
+      </div>
+      <div class="card card-flush">
+        <table class="table"><thead><tr><th>大屏</th><th>类型</th><th>屏组</th><th>分辨率</th><th>状态</th><th>素材缓存</th><th>当前画面</th><th></th></tr></thead><tbody id="dev-body"></tbody></table>
+      </div>
+    </div>
+  </div>
+</div></main>
+
+<!-- 节目段编辑抽屉 -->
+<div class="drawer-mask" id="seg-drawer" onclick="if(event.target===this)UI.toggleDrawer('seg-drawer')">
+  <div class="drawer" style="width:760px">
+    <div class="card-header"><h3 id="seg-title">编辑节目段</h3><button class="icon-btn" onclick="UI.toggleDrawer('seg-drawer')"><i data-icon="x"></i></button></div>
+    <div style="display:grid;grid-template-columns:1fr 280px;gap:20px;padding:20px;overflow-y:auto;flex:1">
+      <div>
+        <div class="muted mb-8" style="font-size:12px">拖动调整顺序。视频可选择“播完”。</div>
+        <div id="seg-list"></div>
+        <button class="btn btn-sm mt-8"><i data-icon="plus" class="icon-sm"></i>添加场景或素材</button>
+      </div>
+      <div>
+        <div class="muted mb-8" style="font-size:12px">循环预览</div>
+        <div class="mon" style="border-width:2px"><div id="seg-preview"></div></div>
+        <div class="muted mt-8" style="font-size:12px" id="seg-cycle"></div>
+      </div>
+    </div>
+    <div class="card-footer"><button class="btn" onclick="UI.toggleDrawer('seg-drawer')">取消</button><button class="btn btn-primary" onclick="UI.toggleDrawer('seg-drawer');UI.toast('节目段已保存，下个轮播周期生效')">保存</button></div>
+  </div>
+</div>
+
+<!-- 配对弹窗 -->
+<div class="mask" id="m-pair" onclick="if(event.target===this)UI.closeModal('m-pair')">
+  <div class="modal">
+    <div class="modal-head"><div><h3>配对新大屏</h3><p>在大屏上找到 6 位配对码并输入。</p></div><button class="icon-btn" onclick="UI.closeModal('m-pair')"><i data-icon="x"></i></button></div>
+    <div class="modal-body form">
+      <div class="code-in"><input maxlength="1" value="4"><input maxlength="1" value="8"><input maxlength="1" value="2"><input maxlength="1" value="9"><input maxlength="1" value="1"><input maxlength="1" value="3"></div>
+      <div class="field"><label>大屏名称</label><input class="input" value="主会场右屏"></div>
+      <div class="field"><label>加入屏组</label><select class="select"><option>赛场主屏（公开）</option><option>走廊屏（公开）</option><option>指挥中心（内部）</option><option>直播输出（公开）</option></select><span class="hint">配对后自动执行该屏组的节目单，并开始缓存素材</span></div>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('m-pair')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('m-pair');UI.toast('已配对：主会场右屏')">配对</button></div></div>
+  </div>
+</div>
+
+<!-- 屏组管理 -->
+<div class="mask" id="m-groups" onclick="if(event.target===this)UI.closeModal('m-groups')">
+  <div class="modal modal-lg">
+    <div class="modal-head"><div><h3>屏组管理</h3><p>内部屏组可以显示实时排名与监考信息；公开屏组只能显示公开内容。</p></div><button class="icon-btn" onclick="UI.closeModal('m-groups')"><i data-icon="x"></i></button></div>
+    <div class="modal-body" style="padding:0">
+      <table class="table"><thead><tr><th>屏组</th><th>可见级别</th><th>大屏</th><th></th></tr></thead><tbody>
+        <tr><td class="primary-text">赛场主屏</td><td><div class="segmented"><button class="active">公开</button><button>内部</button></div></td><td>2</td><td class="cell-actions"><button class="btn btn-text btn-sm">重命名</button></td></tr>
+        <tr><td class="primary-text">走廊屏</td><td><div class="segmented"><button class="active">公开</button><button>内部</button></div></td><td>3</td><td class="cell-actions"><button class="btn btn-text btn-sm">重命名</button></td></tr>
+        <tr><td class="primary-text">指挥中心</td><td><div class="segmented"><button>公开</button><button class="active">内部</button></div></td><td>1</td><td class="cell-actions"><button class="btn btn-text btn-sm">重命名</button></td></tr>
+        <tr><td class="primary-text">直播输出</td><td><div class="segmented"><button class="active">公开</button><button>内部</button></div></td><td>1</td><td class="cell-actions"><button class="btn btn-text btn-sm">重命名</button></td></tr>
+      </tbody></table>
+    </div>
+    <div class="modal-foot"><button class="btn btn-sm"><i data-icon="plus" class="icon-sm"></i>新建屏组</button><div class="right"><button class="btn btn-primary" onclick="UI.closeModal('m-groups')">完成</button></div></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>设计要点</b>每个屏组按赛程阶段自动播放节目单；导播先预览再切出，切出后该屏组进入“手动中”，可一键回到自动。公开屏组不能显示内部内容，封榜后榜单只用封榜数据。双击收起。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'screens', wide: true });
+
+/* ---------- 场景 ---------- */
+const SCENES = [
+  { k: 'seat', n: '寻座地图' }, { k: 'cd', n: '开赛倒计时' }, { k: 'board', n: '实时榜单' }, { k: 'fb', n: '一血墙' },
+  { k: 'stat', n: '题目统计' }, { k: 'notice', n: '公告' }, { k: 'sponsor', n: '赞助商墙' }, { k: 'promo', n: '宣传片' },
+  { k: 'cmd', n: '指挥大屏', internal: true },
+];
+const NAME = Object.fromEntries(SCENES.map((s) => [s.k, s.n]).concat([['frozen', '封榜画面'], ['kv', '主视觉'], ['thanks', '感谢页'], ['rules', '入场须知'], ['countdown', '开赛倒计时']]));
+function screenHTML(k, opts = {}) {
+  let inner = '';
+  if (k === 'board' || k === 'frozen') inner = `<div class="in"><div class="t">2026 浙江省赛 · ${k === 'frozen' ? '已封榜' : '实时榜单'}</div><div class="rows"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>${k === 'frozen' ? '<div class="label-corner" style="left:auto;right:3%;color:#7cd4fd">封榜时刻 13:00</div>' : ''}`;
+  else if (k === 'cd') inner = `<div class="in" style="align-items:center;justify-content:center"><div class="t">距离开赛</div><div class="big" style="font-size:clamp(18px,4vw,52px)">09:58</div></div>`;
+  else if (k === 'seat') inner = `<div class="in"><div class="t">寻座 · 302 机房</div><div class="cells" style="grid-template-columns:repeat(8,1fr)">${'<i style="background:#1e90ff55"></i>'.repeat(32)}</div></div>`;
+  else if (k === 'fb') inner = `<div class="in"><div class="t">一血</div><div class="cells">${'<i style="background:#fdb02288"></i>'.repeat(11)}</div><div class="rows"><i></i><i></i><i></i></div></div>`;
+  else if (k === 'stat') inner = `<div class="in"><div class="t">题目通过统计</div><div style="display:flex;align-items:flex-end;gap:4%;height:60%;margin-top:6%">${[80, 62, 45, 30, 70, 20, 12, 55, 8, 35, 4].map((h) => `<i style="flex:1;height:${h}%;background:linear-gradient(0deg,#1e90ff,#00d2ff);border-radius:2px"></i>`).join('')}</div></div>`;
+  else if (k === 'notice') inner = `<div class="in" style="justify-content:center"><div class="t">公告</div><div class="big" style="font-size:clamp(10px,2vw,24px);margin-top:3%">午餐将于 11:30 送达各机房</div></div>`;
+  else if (k === 'sponsor') inner = `<div class="in"><div class="t">感谢以下单位支持</div><div class="logos"><i class="lg"></i><i class="lg"></i><i></i><i></i><i></i><i></i></div></div>`;
+  else if (k === 'promo') inner = `<div class="video"></div><div class="label-corner" style="color:#fff">宣传片 · 校园风采</div>`;
+  else if (k === 'cmd') inner = `<div class="in"><div class="t">联合指挥中心 · 内部</div><div style="display:grid;grid-template-columns:1fr 2fr 1fr;gap:4%;flex:1;margin-top:4%"><i style="background:rgba(30,144,255,.15);border-radius:4px"></i><div class="cells" style="margin:0;grid-template-columns:repeat(10,1fr)">${'<i></i>'.repeat(40)}</div><i style="background:rgba(240,68,56,.18);border-radius:4px"></i></div></div>`;
+  else if (k === 'kv' || k === 'thanks' || k === 'rules') inner = `<div class="in" style="align-items:center;justify-content:center"><div class="big" style="font-size:clamp(12px,2.4vw,30px)">${NAME[k]}</div><div class="t">2026 浙江省大学生程序设计竞赛</div></div>`;
+  else inner = `<div class="in" style="align-items:center;justify-content:center"><div class="t">未选择</div></div>`;
+  let over = '';
+  if (opts.ins === 'full') over = `<div style="position:absolute;inset:0;z-index:2">${screenHTML(opts.insK)}</div>`;
+  if (opts.ins === 'pip') over = `<div class="pip">${screenHTML(opts.insK)}</div>`;
+  if (opts.ins === 'ticker') over = `<div class="ticker">公告：午餐将于 11:30 送达各机房 · C 题数据范围已更正</div>`;
+  if (opts.emg) over += `<div class="emg"><div class="h">紧急通知</div><div class="p">因 303 机房供电故障，全场比赛暂停，请选手停止操作并留在座位上。</div></div>`;
+  return `<div class="scr">${inner}${over}</div>`;
+}
+
+/* ---------- 屏组 ---------- */
+const GROUPS = [
+  { id: 'main', n: '赛场主屏', vis: 'pub', cnt: 2, mode: 'auto', rot: ['board', 'fb', 'stat', 'notice'], idx: 1, cur: null },
+  { id: 'hall', n: '走廊屏', vis: 'pub', cnt: 3, mode: 'manual', rot: ['board', 'sponsor'], idx: 0, cur: 'promo' },
+  { id: 'cmd', n: '指挥中心', vis: 'int', cnt: 1, mode: 'auto', rot: ['cmd'], idx: 0, cur: null },
+  { id: 'live', n: '直播输出', vis: 'pub', cnt: 1, mode: 'auto', rot: ['board'], idx: 0, cur: null },
+];
+let selected = new Set(['main']);
+let preview = null, paused = false, emg = false, ins = null; // ins: {mode,k,groups}
+const showing = (g) => (g.mode === 'manual' ? g.cur : g.rot[g.idx]);
+
+function renderGroups() {
+  document.getElementById('groups').innerHTML = GROUPS.map((g) => {
+    const s = showing(g);
+    const modeTxt = g.mode === 'auto'
+      ? `<span class="mode-auto">● 自动</span> · 进行中 · ${NAME[s]}${g.rot.length > 1 ? ` ${g.idx + 1}/${g.rot.length}` : ''}${paused && selected.has(g.id) ? ' · 已暂停轮播' : ''}`
+      : `<span class="mode-manual">● 手动中</span> · ${NAME[s]}`;
+    return `<div class="grp ${selected.has(g.id) ? 'sel' : ''} ${g.mode === 'manual' ? 'manual' : ''}" data-g="${g.id}">
+      <div class="head"><span class="chk">${icon('check')}</span><span class="name">${g.n}</span><span class="vis-tag ${g.vis === 'pub' ? 'vis-pub' : 'vis-int'}">${g.vis === 'pub' ? '公开' : '内部'}</span><span class="muted" style="margin-left:auto;font-size:12px">${g.cnt} 块</span></div>
+      <div class="now">${modeTxt}${g.mode === 'manual' ? `<button class="btn btn-sm" style="margin-left:auto" onclick="event.stopPropagation();backAuto('${g.id}')">回到自动</button>` : ''}</div>
+      <div class="thumb">${screenHTML(s, { emg: emg && g.vis === 'pub', ...(ins && ins.groups.includes(g.id) ? { ins: ins.mode, insK: ins.k } : {}) })}</div>
+    </div>`;
+  }).join('');
+  document.querySelectorAll('.grp').forEach((el) => el.addEventListener('click', (e) => {
+    const id = el.dataset.g;
+    if (e.ctrlKey || e.metaKey || e.shiftKey) { selected.has(id) ? selected.delete(id) : selected.add(id); if (!selected.size) selected.add(id); }
+    else selected = new Set([id]);
+    renderAll();
+  }));
+}
+function hasPublicSelected() { return [...selected].some((id) => GROUPS.find((g) => g.id === id).vis === 'pub'); }
+
+function renderScenes() {
+  const pub = hasPublicSelected();
+  document.getElementById('scenes').innerHTML = SCENES.map((s, i) => {
+    const dis = s.internal && pub;
+    return `<div class="scene ${preview === s.k ? 'pv' : ''} ${dis ? 'disabled' : ''}" data-k="${s.k}" title="${dis ? '所选屏组包含公开屏组，不能显示内部内容' : ''}">
+      ${s.internal ? '<span class="vis-tag vis-int int">内部</span>' : ''}${screenHTML(s.k)}
+      <div class="nm"><span>${s.n}</span><kbd>${i + 1}</kbd></div></div>`;
+  }).join('');
+  document.querySelectorAll('.scene').forEach((el) => el.addEventListener('click', () => pick(el.dataset.k)));
+}
+function pick(k) {
+  const s = SCENES.find((x) => x.k === k);
+  if (s.internal && hasPublicSelected()) { UI.toast('公开屏组不能显示内部内容', 'warn'); return; }
+  preview = k; renderAll();
+}
+function take() {
+  if (!preview) { UI.toast('先选择一个场景', 'info'); return; }
+  selected.forEach((id) => { const g = GROUPS.find((x) => x.id === id); g.mode = 'manual'; g.cur = preview; });
+  UI.toast(`已切出：${NAME[preview]}`, 'ok');
+  renderAll();
+}
+function backAuto(id) { const g = GROUPS.find((x) => x.id === id); g.mode = 'auto'; g.cur = null; UI.toast(`${g.n}已回到自动`); renderAll(); }
+function allAuto() { GROUPS.forEach((g) => { g.mode = 'auto'; g.cur = null; }); paused = false; UI.toast('全部屏组已回到自动'); renderAll(); }
+function togglePause() { paused = !paused; document.getElementById('btn-pause').innerHTML = icon(paused ? 'play' : 'pause') + (paused ? '继续轮播' : '暂停轮播'); renderAll(); }
+function nextItem() { selected.forEach((id) => { const g = GROUPS.find((x) => x.id === id); if (g.mode === 'auto') g.idx = (g.idx + 1) % g.rot.length; }); renderAll(); }
+function toggleEmg() {
+  emg = !emg;
+  document.getElementById('btn-emg').innerHTML = icon('megaphone') + (emg ? '撤下紧急广播' : '模拟紧急广播');
+  UI.toast(emg ? '紧急广播已覆盖全部公开屏组' : '紧急广播已撤下，节目单从中断处继续', emg ? 'warn' : 'ok');
+  renderAll();
+}
+function insert() {
+  const k = document.getElementById('ins-asset').value;
+  const mode = document.querySelector('#ins-mode .active').dataset.m;
+  ins = { k, mode, groups: [...selected] };
+  document.getElementById('ins-state').textContent = `正在插播：${NAME[k] || '素材'} · ${{ full: '全屏', pip: '画中画', ticker: '底部横幅' }[mode]}`;
+  UI.toast('插播开始，结束后回到节目单', 'ok');
+  renderAll();
+}
+function clearInsert() { ins = null; document.getElementById('ins-state').textContent = '正在插播：无'; renderAll(); }
+
+function renderMonitors() {
+  document.getElementById('pv-screen').innerHTML = screenHTML(preview);
+  document.getElementById('pv-name').textContent = preview ? NAME[preview] : '未选择 · 按数字键选择场景';
+  const first = GROUPS.find((g) => selected.has(g.id));
+  const s = showing(first);
+  document.getElementById('pg-screen').innerHTML = screenHTML(s, { emg: emg && first.vis === 'pub', ...(ins && ins.groups.includes(first.id) ? { ins: ins.mode, insK: ins.k } : {}) });
+  document.getElementById('pg-name').textContent = `${[...selected].map((id) => GROUPS.find((g) => g.id === id).n).join('、')} · ${NAME[s]}`;
+  document.getElementById('rot-target').textContent = first.n;
+  document.getElementById('rot-list').innerHTML = first.rot.map((k, i) => `<span class="chip" style="${first.mode === 'auto' && i === first.idx ? 'background:var(--brand-50);color:var(--brand-700)' : ''}">${NAME[k]}</span>`).join(' <span class="sep-arrow">→</span> ') + (first.mode === 'manual' ? '<div class="muted mt-8" style="font-size:12px">该屏组处于手动接管，轮播已暂停。</div>' : '');
+}
+function renderAll() { renderGroups(); renderScenes(); renderMonitors(); }
+
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest('input,textarea,select')) return;
+  if (document.getElementById('p-console').classList.contains('hidden')) return;
+  if (/^[1-9]$/.test(e.key)) pick(SCENES[+e.key - 1].k);
+  if (e.key === 'Enter') { e.preventDefault(); take(); }
+  if (e.key === ' ') { e.preventDefault(); togglePause(); }
+  if (e.key === 'a' || e.key === 'A') selected.forEach((id) => backAuto(id));
+});
+setInterval(() => {
+  if (paused || emg) return;
+  GROUPS.forEach((g) => { if (g.mode === 'auto' && g.rot.length > 1) g.idx = (g.idx + 1) % g.rot.length; });
+  renderAll();
+}, 20000);
+
+/* ---------- 节目单 ---------- */
+const RD = {
+  main: [['筹备 / 待机', [['kv', 20], ['sponsor', 15], ['promo', '播完']]], ['检录', [['seat', 30], ['rules', 15]]], ['开赛前 10 分钟', [['countdown', '持续']]], ['进行中', [['board', 60], ['fb', 15], ['stat', 20], ['notice', 15]]], ['已封榜', [['frozen', 60], ['stat', 20]]], ['已结束', [['thanks', 20], ['sponsor', 15], ['promo', '播完']]], ['闭幕式', null]],
+  hall: [['筹备 / 待机', [['kv', 20], ['sponsor', 15], ['promo', '播完']]], ['检录', [['seat', 30], ['sponsor', 15]]], ['开赛前 10 分钟', [['countdown', '持续']]], ['进行中', [['board', 60], ['sponsor', 15]]], ['已封榜', [['frozen', 60], ['sponsor', 15]]], ['已结束', [['thanks', 20], ['promo', '播完']]], ['闭幕式', null]],
+  cmd: [['全部阶段', [['cmd', '持续']]]],
+  live: [['检录', [['seat', 30]]], ['进行中', [['board', '持续']]], ['已封榜', [['frozen', '持续']]], ['闭幕式', null]],
+};
+function renderRundown() {
+  const g = document.getElementById('rd-group').value;
+  document.getElementById('rd-body').innerHTML = RD[g].map(([stage, items], i) => {
+    if (!items) return `<tr><td class="primary-text">${stage}</td><td colspan="3" class="muted">由“滚榜与颁奖”控制</td></tr>`;
+    const secs = items.reduce((a, [, d]) => a + (typeof d === 'number' ? d : 0), 0);
+    const chips = items.map(([k, d]) => `<span class="chip ${k === 'cmd' ? 'int' : ''}">${NAME[k]} <span class="d">${typeof d === 'number' ? d + 's' : d}</span></span>`).join('<span class="sep-arrow">⇄</span>');
+    return `<tr class="${stage === '进行中' ? 'now' : ''}"><td class="primary-text">${stage}${stage === '进行中' ? ' <span class="tag tag-info">当前</span>' : ''}</td><td><div class="chips">${chips}</div></td><td class="num muted">${items.length > 1 ? (items.some(([, d]) => d === '播完') ? `${secs}s + 视频` : secs + ' 秒') : '—'}</td><td class="cell-actions"><button class="btn btn-text btn-sm" onclick="editSeg('${g}',${i})">编辑</button></td></tr>`;
+  }).join('');
+}
+let segItems = [], segTimer = null, segIdx = 0;
+function editSeg(g, i) {
+  const [stage, items] = RD[g][i];
+  segItems = items.map(([k, d]) => ({ k, d }));
+  document.getElementById('seg-title').textContent = `编辑节目段 · ${document.getElementById('rd-group').selectedOptions[0].text} · ${stage}`;
+  renderSeg(); UI.toggleDrawer('seg-drawer');
+  clearInterval(segTimer); segIdx = 0;
+  const tick = () => { if (!segItems.length) return; document.getElementById('seg-preview').innerHTML = screenHTML(segItems[segIdx % segItems.length].k); segIdx++; };
+  tick(); segTimer = setInterval(tick, 1500);
+}
+function renderSeg() {
+  const list = document.getElementById('seg-list');
+  list.innerHTML = segItems.map((it, i) => `<div class="seg-item" draggable="true" data-i="${i}">
+    <span class="grip">${icon('moreV')}</span><div class="mini">${screenHTML(it.k)}</div><div class="grow">${NAME[it.k]}</div>
+    ${it.k === 'promo' ? `<div class="segmented"><button class="${it.d === '播完' ? 'active' : ''}" onclick="segItems[${i}].d='播完';renderSeg()">播完</button><button class="${it.d !== '播完' ? 'active' : ''}" onclick="segItems[${i}].d=30;renderSeg()">限时</button></div>` : ''}
+    ${typeof it.d === 'number' ? `<div class="row" style="gap:0"><button class="btn btn-sm" onclick="segItems[${i}].d=Math.max(5,segItems[${i}].d-5);renderSeg()">${icon('minus', 'icon-sm')}</button><span class="num" style="width:48px;text-align:center">${it.d} 秒</span><button class="btn btn-sm" onclick="segItems[${i}].d+=5;renderSeg()">${icon('plus', 'icon-sm')}</button></div>` : (it.d !== '播完' ? `<span class="muted">${it.d}</span>` : '')}
+    <button class="icon-btn" onclick="segItems.splice(${i},1);renderSeg()">${icon('x')}</button></div>`).join('');
+  const secs = segItems.reduce((a, it) => a + (typeof it.d === 'number' ? it.d : 0), 0);
+  document.getElementById('seg-cycle').textContent = `共 ${segItems.length} 项，循环一轮约 ${secs} 秒${segItems.some((x) => x.d === '播完') ? ' + 视频时长' : ''}`;
+  let from = null;
+  list.querySelectorAll('.seg-item').forEach((el) => {
+    el.addEventListener('dragstart', () => { from = +el.dataset.i; el.classList.add('drag'); });
+    el.addEventListener('dragend', () => el.classList.remove('drag'));
+    el.addEventListener('dragover', (e) => e.preventDefault());
+    el.addEventListener('drop', () => { const to = +el.dataset.i; if (from === null || from === to) return; const [m] = segItems.splice(from, 1); segItems.splice(to, 0, m); renderSeg(); });
+  });
+}
+
+/* ---------- 素材库 ---------- */
+const ASSETS = [
+  ['kv', '赛事主视觉', 'kv', '图片 · 2.1 MB', '6/6'], ['kv', '开幕海报', 'kv', '图片 · 3.4 MB', '6/6'],
+  ['sponsor', '赞助商墙', 'sponsor', '自动排版 · 7 家', '6/6'], ['sponsor', '星河云计算 Logo', 'kv', 'SVG · 48 KB', '6/6'],
+  ['poster', '入场须知', 'rules', '图片 · 1.2 MB', '6/6'], ['poster', '感谢页', 'thanks', '图片 · 0.9 MB', '6/6'],
+  ['video', '宣传片 · 校园风采', 'promo', '视频 · 148 MB', '5/6', '2:30'], ['video', '往届回顾', 'promo', '视频 · 96 MB', '缓存中 3/6', '1:45'],
+  ['notice', '午餐通知', 'notice', '文字公告', '6/6'],
+];
+function renderAssets(f = 'all') {
+  document.getElementById('assets').innerHTML = '<div class="drop"><div>' + icon('upload', 'icon-xl') + '<div class="mt-8">拖入图片或视频</div><div class="subtle" style="font-size:12px">PNG、JPG、SVG、MP4 · 视频 ≤ 200 MB</div></div></div>' +
+    ASSETS.filter((a) => f === 'all' || a[0] === f).map(([, n, k, meta, cache, dur]) => `<div class="asset"><div class="cov">${screenHTML(k)}${dur ? `<span class="dur">${dur}</span>` : ''}</div>
+      <div class="meta"><div class="primary-text">${n}</div><div class="sub"><span>${meta}</span><span class="${cache.includes('缓存中') ? '' : cache === '6/6' ? '' : ''}" style="color:${cache === '6/6' ? 'var(--ok)' : 'var(--warn)'}">${cache.startsWith('缓存中') ? cache : '已缓存 ' + cache}</span></div></div></div>`).join('');
+}
+document.querySelectorAll('#as-filter button').forEach((b) => b.addEventListener('click', () => renderAssets(b.dataset.f)));
+
+/* ---------- 大屏设备 ---------- */
+const DEV = [
+  ['主会场左屏', '本系统大屏', '赛场主屏', '1920×1080', 'ok', '6/6', 'board'],
+  ['主会场右屏', '本系统大屏', '赛场主屏', '3840×2160', 'ok', '6/6', 'board'],
+  ['一楼走廊', '本系统大屏', '走廊屏', '1920×1080', 'ok', '6/6', 'promo'],
+  ['二楼走廊', '本系统大屏', '走廊屏', '1920×1080', 'ok', '5/6', 'promo'],
+  ['休息区', '本系统大屏', '走廊屏', '1920×1080', 'off', '6/6', 'promo'],
+  ['指挥中心', '本系统大屏', '指挥中心', '2560×1440', 'ok', '6/6', 'cmd'],
+  ['ICPC 展示客户端 01', 'ICPC 展示客户端', '直播输出', '1920×1080', 'ok', '不适用', 'board'],
+];
+document.getElementById('dev-body').innerHTML = DEV.map(([n, t, g, r, st, c, k]) => `<tr>
+  <td class="primary-text">${n}</td><td>${t}</td><td>${g}</td><td class="num">${r}</td>
+  <td><span class="status ${st === 'ok' ? 'ok' : ''}">${st === 'ok' ? '在线' : '离线 2 分钟'}</span></td>
+  <td style="color:${c === '6/6' ? 'var(--ok)' : c === '不适用' ? 'var(--text-3)' : 'var(--warn)'}">${c}</td>
+  <td><div style="width:112px;border-radius:6px;overflow:hidden;${st === 'ok' ? '' : 'filter:grayscale(1);opacity:.5'}">${screenHTML(k)}</div></td>
+  <td class="cell-actions"><button class="btn btn-text btn-sm">更换屏组</button><button class="icon-btn">${icon('more')}</button></td></tr>`).join('');
+
+renderAll(); renderRundown(); renderAssets();
+UI.init();
+</script>
+</body>
+</html>

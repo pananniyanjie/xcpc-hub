@@ -503,12 +503,35 @@ impl CasCache {
         role: &str,
         timeout: Duration,
     ) -> Result<ManifestResolution, String> {
+        self.resolve_manifest_for(server_url, role, "", "", timeout)
+    }
+
+    /// 同 `resolve_manifest`，并上报机房与设备编号，供服务端按机房灰度发布（P4 客户端分发）。
+    pub fn resolve_manifest_for(
+        &self,
+        server_url: &str,
+        role: &str,
+        room_id: &str,
+        client_id: &str,
+        timeout: Duration,
+    ) -> Result<ManifestResolution, String> {
         let sign_key = active_manifest_sign_key();
-        let url = format!(
+        let mut url = format!(
             "{}/api/v1/p2p/manifests/{}",
             server_url.trim_end_matches('/'),
             role
         );
+        let mut q: Vec<String> = Vec::new();
+        if !room_id.is_empty() && room_id != "room_default" {
+            q.push(format!("room_id={}", crate::http_lite::url_encode_component(room_id)));
+        }
+        if !client_id.is_empty() {
+            q.push(format!("client_id={}", crate::http_lite::url_encode_component(client_id)));
+        }
+        if !q.is_empty() {
+            url.push('?');
+            url.push_str(&q.join("&"));
+        }
         match http_get(&url, timeout) {
             Ok(resp) if resp.status == 200 => {
                 let text = resp.text()?;

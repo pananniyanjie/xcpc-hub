@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  body { background: #fff; }
+  .lg { display: grid; grid-template-columns: 1.1fr 1fr; min-height: 100vh; }
+  .art { position: relative; overflow: hidden; background: radial-gradient(ellipse at 20% 10%, #3d7bff 0%, #1d3fa8 45%, #0f1d4d 100%); color: #fff; padding: 48px 56px; display: flex; flex-direction: column; }
+  .art::before { content: ""; position: absolute; inset: 0; background-image: linear-gradient(rgba(255,255,255,.07) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.07) 1px, transparent 1px); background-size: 36px 36px; mask-image: radial-gradient(ellipse at 40% 50%, #000 30%, transparent 75%); }
+  .art .brand { position: relative; display: flex; align-items: center; gap: 12px; font-size: 18px; font-weight: 600; }
+  .art .brand .brand-logo { background: #fff; color: var(--brand-600); width: 34px; height: 34px; font-size: 16px; }
+  .art .center { position: relative; margin: auto 0; }
+  .art h2 { font-size: 36px; line-height: 1.3; margin: 0 0 14px; font-weight: 600; }
+  .art p { margin: 0; opacity: .75; font-size: 16px; max-width: 420px; }
+  .illu { position: relative; margin-top: 48px; height: 220px; }
+  .illu .card0 { position: absolute; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.18); backdrop-filter: blur(6px); border-radius: 14px; padding: 14px 16px; }
+  .illu .a { left: 0; top: 10px; width: 260px; animation: float 6s ease-in-out infinite; }
+  .illu .b { left: 220px; top: 110px; width: 230px; animation: float 6s ease-in-out -2s infinite; }
+  .illu .c { left: 410px; top: 20px; width: 150px; animation: float 6s ease-in-out -4s infinite; }
+  @keyframes float { 50% { transform: translateY(-10px); } }
+  .illu .mini { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin-top: 10px; }
+  .illu .mini i { height: 12px; border-radius: 3px; background: rgba(18,183,106,.85); }
+  .illu .mini i.w { background: #f79009; } .illu .mini i.o { background: rgba(255,255,255,.25); }
+  .illu small { opacity: .7; font-size: 12px; }
+  .illu b { font-family: var(--font-num); font-size: 24px; }
+  .art .foot { position: relative; font-size: 13px; opacity: .6; }
+
+  .form-side { display: flex; align-items: center; justify-content: center; padding: 48px; }
+  .box { width: 380px; }
+  .box h1 { font-size: 26px; margin: 0 0 6px; font-weight: 600; }
+  .box .sub { color: var(--text-3); margin-bottom: 28px; }
+  .box .input { height: 44px; font-size: 15px; }
+  .box .input-icon .icon { left: 12px; }
+  .box .input-icon .input { padding-left: 38px; }
+  .pw-eye { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: var(--text-4); cursor: pointer; }
+  .qr-box { text-align: center; padding: 8px 0; }
+  .qr { width: 196px; height: 196px; margin: 8px auto 16px; border: 1px solid var(--border); border-radius: 12px; padding: 14px; position: relative; }
+  .qr svg { width: 100%; height: 100%; }
+  .qr .scanline { position: absolute; left: 14px; right: 14px; height: 2px; background: var(--brand-500); box-shadow: 0 0 8px var(--brand-500); animation: scanl 2.2s ease-in-out infinite; top: 14px; }
+  @keyframes scanl { 50% { top: calc(100% - 16px); } }
+  .switch-mode { position: absolute; top: 0; right: 0; width: 64px; height: 64px; cursor: pointer; overflow: hidden; border-radius: 0 16px 0 0; }
+  .switch-mode::before { content: ""; position: absolute; top: 0; right: 0; border-style: solid; border-width: 0 64px 64px 0; border-color: transparent var(--brand-50) transparent transparent; }
+  .switch-mode .icon { position: absolute; top: 10px; right: 10px; color: var(--brand-500); width: 22px; height: 22px; }
+  .panel { position: relative; background: #fff; border: 1px solid var(--border); border-radius: 16px; padding: 32px; box-shadow: var(--shadow-lg); }
+  .demo-bar { margin-top: 20px; text-align: center; font-size: 12px; color: var(--text-4); }
+  .demo-bar button { border: 0; background: none; color: var(--text-3); cursor: pointer; text-decoration: underline; font-size: 12px; }
+  @media (max-width: 900px) { .lg { grid-template-columns: 1fr; } .art { display: none; } .form-side { padding: 24px; } .panel { box-shadow: none; border: 0; padding: 8px; } .switch-mode { display: none; } }
+</style>
+</head>
+<body>
+<div class="lg">
+  <div class="art">
+    <div class="brand"><span class="brand-logo">X</span>XCPC Hub</div>
+    <div class="center">
+      <h2>让每一场程序设计竞赛<br>都井然有序</h2>
+      <p>报名、排座、监考、气球、颁奖，所有工作人员在同一个平台协同。</p>
+      <div class="illu">
+        <div class="card0 a"><small>302 机房 · 40 个机位</small><div class="mini"><i></i><i></i><i></i><i class="w"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="o"></i><i></i><i></i><i></i></div></div>
+        <div class="card0 b"><small>气球已送达</small><div><b>728</b> <small>/ 742</small></div></div>
+        <div class="card0 c"><small>比赛剩余</small><div><b>02:41</b></div></div>
+      </div>
+    </div>
+    <div class="foot">浙江省大学生程序设计竞赛组委会</div>
+  </div>
+
+  <div class="form-side">
+    <div class="box">
+      <div class="panel">
+        <div class="switch-mode" id="sw" title="扫码登录"><i data-icon="qr"></i></div>
+
+        <div id="pw-mode">
+          <h1>工作人员登录</h1>
+          <div class="sub">使用组委会分配的账号登录</div>
+          <form class="form" onsubmit="event.preventDefault();submitLogin()">
+            <div class="alert alert-danger hidden" id="err"><i data-icon="xCircle"></i><span>账号或密码不正确，还可以尝试 4 次。</span></div>
+            <div class="field">
+              <label>账号</label>
+              <div class="input-icon"><i data-icon="user"></i><input class="input" id="u" placeholder="账号或手机号" autocomplete="username"></div>
+            </div>
+            <div class="field">
+              <div class="row-between"><label class="field-label">密码</label><a style="font-size:13px">忘记密码</a></div>
+              <div class="input-icon" style="position:relative"><i data-icon="lock"></i><input class="input" id="p" type="password" placeholder="请输入密码" autocomplete="current-password"><span class="pw-eye" id="eye"><i data-icon="eye"></i></span></div>
+            </div>
+            <label class="check"><input type="checkbox" checked>在本设备上保持登录 7 天</label>
+            <button class="btn btn-primary btn-lg btn-block" id="btn" style="height:46px">登录</button>
+          </form>
+        </div>
+
+        <div id="qr-mode" class="hidden qr-box">
+          <h1 style="font-size:22px;margin:0 0 6px;font-weight:600">扫码登录</h1>
+          <div class="sub" style="margin-bottom:0">在已登录的手机上，点击底部“扫码”</div>
+          <div class="qr"><div class="scanline"></div><svg viewBox="0 0 21 21" shape-rendering="crispEdges" id="qrsvg"></svg></div>
+          <div class="muted" style="font-size:13px">二维码 2 分钟内有效 · <a>刷新</a></div>
+          <button class="btn btn-text mt-16" id="back"><i data-icon="arrowLeft"></i>使用账号密码登录</button>
+        </div>
+      </div>
+      <div class="demo-bar">原型演示：<button onclick="showErr()">显示错误状态</button></div>
+    </div>
+  </div>
+</div>
+
+<script src="assets/app.js"></script>
+<script>
+UI.init();
+document.getElementById('sw').onclick = () => { document.getElementById('pw-mode').classList.add('hidden'); document.getElementById('qr-mode').classList.remove('hidden'); };
+document.getElementById('back').onclick = () => { document.getElementById('qr-mode').classList.add('hidden'); document.getElementById('pw-mode').classList.remove('hidden'); };
+document.getElementById('eye').onclick = () => { const p = document.getElementById('p'); p.type = p.type === 'password' ? 'text' : 'password'; };
+function showErr() { document.getElementById('err').classList.remove('hidden'); document.getElementById('p').classList.add('input-error'); document.getElementById('p').value = ''; }
+function submitLogin() {
+  const b = document.getElementById('btn');
+  if (!document.getElementById('u').value || !document.getElementById('p').value) { showErr(); return; }
+  b.disabled = true; b.textContent = '登录中…';
+  setTimeout(() => { location.href = 'console-overview.html'; }, 700);
+}
+// 简易伪二维码
+(() => {
+  let s = 3, out = '';
+  const r = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  const finder = (x, y) => `<rect x="${x}" y="${y}" width="7" height="7" fill="#101828"/><rect x="${x + 1}" y="${y + 1}" width="5" height="5" fill="#fff"/><rect x="${x + 2}" y="${y + 2}" width="3" height="3" fill="#101828"/>`;
+  for (let y = 0; y < 21; y++) for (let x = 0; x < 21; x++) {
+    const inF = (x < 8 && y < 8) || (x > 12 && y < 8) || (x < 8 && y > 12);
+    if (!inF && r() < .5) out += `<rect x="${x}" y="${y}" width="1" height="1" fill="#101828"/>`;
+  }
+  document.getElementById('qrsvg').innerHTML = out + finder(0, 0) + finder(14, 0) + finder(0, 14);
+})();
+</script>
+</body>
+</html>

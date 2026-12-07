@@ -59,6 +59,18 @@ func (h *Hub) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /presentation/admin/property/{kv}", h.handleAdminSetProperty)
 }
 
+func (h *Hub) ListClients() []PresClient {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]PresClient, 0, len(h.clients))
+	for _, c := range h.clients {
+		if !c.IsAdmin {
+			out = append(out, *c)
+		}
+	}
+	return out
+}
+
 func (h *Hub) handleWS(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	name := q.Get("name")
@@ -443,13 +455,31 @@ func (h *Hub) handleAdminClients(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(out)
 }
 
-func (h *Hub) handleAdminPresentList(w http.ResponseWriter, r *http.Request) {
-	presets := []map[string]string{
+// AdminCount 返回当前连接的播控管理端数量。
+func (h *Hub) AdminCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	n := 0
+	for _, c := range h.clients {
+		if c.IsAdmin {
+			n++
+		}
+	}
+	return n
+}
+
+// Presets 返回可推送的展示内容。
+func Presets() []map[string]string {
+	return []map[string]string{
 		{"id": "scoreboard", "name": "ICPC Scoreboard", "category": "Standings", "classname": "org.icpc.tools.presentation.contest.internal.ScoreboardPresentation"},
 		{"id": "countdown", "name": "Contest Countdown", "category": "Clock", "classname": "org.icpc.tools.presentation.contest.internal.CountdownPresentation"},
 		{"id": "floormap", "name": "Contest Floor Map", "category": "Venue", "classname": "org.icpc.tools.presentation.contest.internal.FloorMapPresentation"},
 		{"id": "judgequeue", "name": "Judge Queue", "category": "Submissions", "classname": "org.icpc.tools.presentation.contest.internal.SubmissionPresentation"},
 	}
+}
+
+func (h *Hub) handleAdminPresentList(w http.ResponseWriter, r *http.Request) {
+	presets := Presets()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(presets)
 }

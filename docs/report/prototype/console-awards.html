@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>评奖 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .stepper-ctl { display: inline-flex; align-items: center; }
+  .stepper-ctl .btn { width: 30px; padding: 0; height: 30px; }
+  .stepper-ctl .btn:first-child { border-radius: 8px 0 0 8px; }
+  .stepper-ctl .btn:last-child { border-radius: 0 8px 8px 0; }
+  .stepper-ctl .v { height: 30px; min-width: 64px; border-top: 1px solid var(--border-strong); border-bottom: 1px solid var(--border-strong); display: grid; place-items: center; font-family: var(--font-num); }
+  .quota-row { display: grid; grid-template-columns: 90px auto 1fr; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--gray-100); }
+  .quota-row:last-child { border-bottom: 0; }
+  .quota-row .eq { color: var(--text-3); font-size: 13px; }
+  .quota-row .eq b { color: var(--text-1); font-family: var(--font-num); font-weight: 600; }
+  .medal { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .m-gold { background: #e9b949; } .m-silver { background: #a9b4c2; } .m-bronze { background: #c98a55; } .m-hm { background: var(--brand-200); }
+  .tag-gold { background: #fdf6e3; color: #8a6510; border-color: #f2dc9b; }
+  .tag-silver { background: #f2f4f7; color: #475467; border-color: #d0d5dd; }
+  .tag-bronze { background: #fbf0e6; color: #8b4a17; border-color: #ecc8a6; }
+  .rule-line { display: flex; align-items: center; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--gray-100); gap: 12px; }
+  .rule-line:last-child { border-bottom: 0; }
+  .rule-line small { display: block; color: var(--text-3); font-size: 12px; }
+  .special { display: grid; grid-template-columns: 20px 1fr 200px; gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--gray-100); }
+  .special:last-child { border-bottom: 0; }
+  .cut { position: relative; }
+  .cut td { padding: 0 !important; border: 0 !important; background: transparent !important; }
+  .cut-bar { display: flex; align-items: center; gap: 10px; padding: 4px 16px; cursor: ns-resize; color: var(--brand-600); font-size: 12px; }
+  .cut-bar::before, .cut-bar::after { content: ""; flex: 1; height: 0; border-top: 2px dashed var(--brand-500); }
+  .cut-bar span { display: inline-flex; gap: 6px; align-items: center; background: var(--brand-50); border: 1px solid var(--brand-200); border-radius: 12px; padding: 1px 10px; }
+  tr.dq td { color: var(--text-4); background: var(--gray-25); }
+  tr.dq .primary-text { text-decoration: line-through; }
+  tr.manual td { background: #fffdf5; }
+  .group-head td { background: var(--bg-subtle) !important; font-weight: 600; font-size: 13px; padding: 8px 16px !important; }
+  .sticky-foot { position: sticky; bottom: 0; background: rgba(255,255,255,0.96); border-top: 1px solid var(--border); padding: 12px 24px; display: flex; justify-content: space-between; align-items: center; margin: 24px -24px -48px; backdrop-filter: blur(4px); }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+
+  <div class="page-header">
+    <div>
+      <div class="crumbs">赛后 <i data-icon="chevronRight" class="icon-sm"></i> 评奖</div>
+      <h1>评奖</h1>
+    </div>
+    <div class="actions">
+      <span class="tag tag-warn">草稿 · 未发布</span>
+      <button class="btn"><i data-icon="history"></i>历史版本</button>
+    </div>
+  </div>
+
+  <div class="card card-pad mb-16">
+    <div class="steps">
+      <div class="step done"><span class="no"><i data-icon="check" class="icon-sm"></i></span>设置规则</div>
+      <div class="step-line"></div>
+      <div class="step active"><span class="no">2</span>预览结果</div>
+      <div class="step-line"></div>
+      <div class="step"><span class="no">3</span>人工调整</div>
+      <div class="step-line"></div>
+      <div class="step"><span class="no">4</span>发布</div>
+    </div>
+  </div>
+
+  <div class="alert alert-info mb-16">
+    <i data-icon="info"></i>
+    <div>评奖基于<strong>终榜（已揭榜）</strong>计算。有效参赛 <b class="num">180</b> 队：共 186 队，排除打星队 4 队、确认违规 2 队。</div>
+  </div>
+
+  <div class="grid" style="grid-template-columns: 420px minmax(0,1fr); align-items:start">
+    <!-- 规则 -->
+    <div class="col gap-16">
+      <div class="card">
+        <div class="card-header"><h3>奖项体系</h3></div>
+        <div class="card-body">
+          <div class="grid grid-2" data-option-group="scheme" style="gap:10px">
+            <div class="option-card active"><span class="radio"></span><div><div class="title">金 / 银 / 铜牌</div><div class="desc">区域赛、省赛常用</div></div></div>
+            <div class="option-card"><span class="radio"></span><div><div class="title">一 / 二 / 三等奖</div><div class="desc">校赛、选拔赛常用</div></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3>名额</h3>
+          <div class="segmented"><button class="active">按比例</button><button>按固定数量</button></div>
+        </div>
+        <div class="card-body" style="padding-top:6px;padding-bottom:6px">
+          <div class="quota-row"><span class="row"><i class="medal m-gold"></i>金牌</span>
+            <div class="stepper-ctl"><button class="btn" onclick="adj(this,-1)"><i data-icon="minus" class="icon-sm"></i></button><span class="v" data-pct="10">10%</span><button class="btn" onclick="adj(this,1)"><i data-icon="plus" class="icon-sm"></i></button></div>
+            <span class="eq">= <b>18</b> 队</span></div>
+          <div class="quota-row"><span class="row"><i class="medal m-silver"></i>银牌</span>
+            <div class="stepper-ctl"><button class="btn" onclick="adj(this,-1)"><i data-icon="minus" class="icon-sm"></i></button><span class="v" data-pct="20">20%</span><button class="btn" onclick="adj(this,1)"><i data-icon="plus" class="icon-sm"></i></button></div>
+            <span class="eq">= <b>36</b> 队</span></div>
+          <div class="quota-row"><span class="row"><i class="medal m-bronze"></i>铜牌</span>
+            <div class="stepper-ctl"><button class="btn" onclick="adj(this,-1)"><i data-icon="minus" class="icon-sm"></i></button><span class="v" data-pct="30">30%</span><button class="btn" onclick="adj(this,1)"><i data-icon="plus" class="icon-sm"></i></button></div>
+            <span class="eq">= <b>54</b> 队</span></div>
+          <div class="quota-row"><span class="row"><i class="medal m-hm"></i>优胜奖</span>
+            <div class="stepper-ctl"><button class="btn" onclick="adj(this,-1)"><i data-icon="minus" class="icon-sm"></i></button><span class="v" data-pct="10">10%</span><button class="btn" onclick="adj(this,1)"><i data-icon="plus" class="icon-sm"></i></button></div>
+            <span class="eq">= <b>18</b> 队</span></div>
+          <div class="muted" style="font-size:12px;padding:8px 0">名额向上取整；末位同题同罚时的队伍并列获奖。</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h3>附加规则</h3></div>
+        <div class="card-body" style="padding-top:4px;padding-bottom:4px">
+          <div class="rule-line"><div>至少通过 1 题<small>未通过任何题目的队伍不参与评奖</small></div><span class="switch on"></span></div>
+          <div class="rule-line"><div>同校获奖上限<small>每校获得金牌的队伍数，0 表示不限</small></div>
+            <div class="stepper-ctl"><button class="btn"><i data-icon="minus" class="icon-sm"></i></button><span class="v">0</span><button class="btn"><i data-icon="plus" class="icon-sm"></i></button></div></div>
+          <div class="rule-line"><div>排除打星队<small>打星队保留排名展示，不占用名额</small></div><span class="switch on"></span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h3>特别奖</h3></div>
+        <div class="card-body" style="padding-top:4px;padding-bottom:4px">
+          <div class="special"><input type="checkbox" checked><span>最快解题</span><select class="select"><option>每题首个通过</option><option>全场首个通过</option></select></div>
+          <div class="special"><input type="checkbox" checked><span>最佳女队</span><select class="select"><option>女队中排名最高</option></select></div>
+          <div class="special"><input type="checkbox" checked><span>最佳新生队</span><select class="select"><option>全员为一年级</option></select></div>
+          <div class="special"><input type="checkbox"><span>顽强拼搏</span><select class="select"><option>最后一小时通过</option><option>提交次数最多</option></select></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 预览 -->
+    <div class="card card-flush">
+      <div class="card-header">
+        <h3>结果预览</h3>
+        <div class="extra">
+          <span class="row" style="font-size:13px;gap:12px">
+            <span class="row gap-4"><i class="medal m-gold"></i>18</span>
+            <span class="row gap-4"><i class="medal m-silver"></i>36</span>
+            <span class="row gap-4"><i class="medal m-bronze"></i>54</span>
+            <span class="row gap-4"><i class="medal m-hm"></i>18</span>
+          </span>
+          <div class="input-icon" style="width:200px"><i data-icon="search"></i><input class="input" placeholder="搜索队伍或学校"></div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th style="width:64px">排名</th><th>队伍</th><th>通过 / 罚时</th><th>奖项</th><th class="cell-actions">操作</th></tr></thead>
+          <tbody>
+            <tr class="group-head"><td colspan="5"><span class="row"><i class="medal m-gold"></i>金牌 · 18 队</span></td></tr>
+            <tr><td class="num">1</td><td><div class="primary-text">星辰大海</div><div class="secondary-text">浙江大学</div></td><td class="num">11 / 1032</td><td><span class="tag tag-gold">金牌</span> <span class="tag tag-info">最快解题 A、F</span></td><td class="cell-actions"><button class="btn btn-text btn-sm">调整奖项</button></td></tr>
+            <tr><td class="num">2</td><td><div class="primary-text">AC 自动机</div><div class="secondary-text">杭州电子科技大学</div></td><td class="num">11 / 1187</td><td><span class="tag tag-gold">金牌</span></td><td class="cell-actions"><button class="btn btn-text btn-sm">调整奖项</button></td></tr>
+            <tr><td class="num">3</td><td><div class="primary-text">三人行必有我师</div><div class="secondary-text">浙江工业大学</div></td><td class="num">10 / 865</td><td><span class="tag tag-gold">金牌</span> <span class="tag tag-info">最佳女队</span></td><td class="cell-actions"><button class="btn btn-text btn-sm">调整奖项</button></td></tr>
+            <tr class="dq"><td class="num">—</td><td><div class="primary-text">二分查找人生</div><div class="secondary-text">某职业技术学院</div></td><td class="num">10 / 902</td><td><span class="tag tag-danger">取消资格</span><div class="secondary-text mt-8" style="color:var(--danger)">确认违规：赛中访问未授权网站 · 王主任 11:42 裁定</div></td><td class="cell-actions"><button class="btn btn-text btn-sm">查看证据</button></td></tr>
+            <tr><td class="num">17</td><td><div class="primary-text">动态规划大师</div><div class="secondary-text">宁波大学</div></td><td class="num">8 / 941</td><td><span class="tag tag-gold">金牌</span></td><td class="cell-actions"><button class="btn btn-text btn-sm">调整奖项</button></td></tr>
+            <tr><td class="num">18</td><td><div class="primary-text">冲就完事</div><div class="secondary-text">浙江理工大学</div></td><td class="num">8 / 977</td><td><span class="tag tag-gold">金牌</span></td><td class="cell-actions"><button class="btn btn-text btn-sm">调整奖项</button></td></tr>
+            <tr class="cut"><td colspan="5"><div class="cut-bar" title="上下拖动调整金 / 银分界"><span><i data-icon="chevronsUpDown" class="icon-sm"></i>金 / 银分界 · 拖动调整</span></div></td></tr>
+            <tr class="group-head"><td colspan="5"><span class="row"><i class="medal m-silver"></i>银牌 · 36 队</span></td></tr>
+            <tr class="manual"><td class="num">19</td><td><div class="primary-text">咕咕咕</div><div class="secondary-text">温州大学</div></td><td class="num">8 / 977</td><td><span class="tag tag-silver">银牌</span> <span class="tag tag-warn">已手动调整</span><div class="secondary-text mt-8">与第 18 名同题同罚时，按末题通过时间判定 · 林知远</div></td><td class="cell-actions"><select class="select" style="width:104px;height:28px;font-size:13px"><option>银牌</option><option>金牌</option><option>铜牌</option><option>优胜奖</option><option>无</option></select></td></tr>
+            <tr><td class="num">20</td><td><div class="primary-text">Hello World</div><div class="secondary-text">浙江师范大学</div></td><td class="num">8 / 1012</td><td><span class="tag tag-silver">银牌</span> <span class="tag tag-info">最佳新生队</span></td><td class="cell-actions"><button class="btn btn-text btn-sm">调整奖项</button></td></tr>
+            <tr><td class="num">21</td><td><div class="primary-text">不会就猜</div><div class="secondary-text">中国计量大学</div></td><td class="num">7 / 698</td><td><span class="tag tag-silver">银牌</span></td><td class="cell-actions"><button class="btn btn-text btn-sm">调整奖项</button></td></tr>
+            <tr><td colspan="5" class="muted" style="text-align:center;font-size:13px">还有 141 队 · <a href="#">展开全部</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="sticky-foot">
+    <span class="muted">规则修改后预览自动刷新 · 1 处人工调整</span>
+    <div class="row">
+      <button class="btn">保存草稿</button>
+      <button class="btn btn-primary" onclick="UI.openModal('publish')"><i data-icon="send"></i>发布结果</button>
+    </div>
+  </div>
+
+</div></main>
+
+<div class="mask" id="publish" onclick="if(event.target===this)UI.closeModal('publish')">
+  <div class="modal">
+    <div class="modal-head"><div><h3>发布评奖结果？</h3><p>发布后，获奖信息会同步到公开榜单、颁奖大屏和证书签发。</p></div></div>
+    <div class="modal-body">
+      <dl class="desc-list">
+        <dt>金 / 银 / 铜</dt><dd class="num">18 / 36 / 54 队</dd>
+        <dt>优胜奖</dt><dd class="num">18 队</dd>
+        <dt>特别奖</dt><dd>最快解题 11 项、最佳女队、最佳新生队</dd>
+        <dt>人工调整</dt><dd>1 处（第 19 名）</dd>
+      </dl>
+      <div class="alert alert-warn mt-16"><i data-icon="alert"></i><div>发布后 <strong>30 分钟内</strong>可撤回；之后如需修改，须作废已签发的证书。</div></div>
+      <div class="field mt-16"><label>输入“发布”以确认</label><input class="input" placeholder="发布"></div>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('publish')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('publish');UI.toast('评奖结果已发布，30 分钟内可撤回','ok',true)">发布结果</button></div></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>原型说明 · 评奖</b>左侧改规则右侧即时预览；分界线可拖动；取消资格来自告警终判，不可在此手改；人工调整必须填写理由。双击收起。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'awards' }); UI.init();
+function adj(btn, d) {
+  const v = btn.parentElement.querySelector('.v');
+  const p = Math.max(0, +v.dataset.pct + d * 5);
+  v.dataset.pct = p; v.textContent = p + '%';
+  btn.closest('.quota-row').querySelector('.eq b').textContent = Math.ceil(180 * p / 100);
+}
+</script>
+</body>
+</html>

@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import platform
+import random
 import socket
 import ssl
 import struct
+import subprocess
 import threading
 import time
 import urllib.error
@@ -30,6 +33,10 @@ WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 class WebSocketClosedError(ConnectionError):
     """Raised when the RFC 6455 WebSocket connection closes or fails handshake."""
+
+
+class MaintenancePinUnavailableError(RuntimeError):
+    """The current contest's maintenance PIN could not be checked."""
 
 
 class StdlibWebSocketClient:
@@ -52,6 +59,14 @@ class StdlibWebSocketClient:
             path = f"{path}?{parsed.query}"
 
         raw_sock = socket.create_connection((host, port), timeout=self.timeout)
+        try:
+            raw_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except Exception:
+            pass
+        try:
+            raw_sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        except Exception:
+            pass
         if is_tls:
             ctx = ssl.create_default_context()
             raw_sock = ctx.wrap_socket(raw_sock, server_hostname=host)
@@ -98,8 +113,8 @@ class StdlibWebSocketClient:
             raise WebSocketClosedError("Invalid Sec-WebSocket-Accept from server")
 
         self._leftover = bytearray(leftover)
-        # Use a longer read timeout for steady-state frame loop (server pings every 25s)
-        self._sock.settimeout(65.0)
+        # Steady-state read window; on timeout we send an active WS Ping probe before giving up.
+        self._sock.settimeout(35.0)
 
     def _recv_exact(self, n: int) -> bytes:
         out = bytearray()
@@ -118,8 +133,21 @@ class StdlibWebSocketClient:
 
     def recv_text(self) -> str:
         fragments: bytearray = bytearray()
+        probed_after_timeout = False
         while True:
-            hdr = self._recv_exact(2)
+            try:
+                hdr = self._recv_exact(2)
+                probed_after_timeout = False
+            except socket.timeout:
+                if probed_after_timeout or self._closed or self._sock is None:
+                    raise WebSocketClosedError("WebSocket liveness ping timed out")
+                # Probe once with WS Ping to survive transient packet loss without dropping connection
+                probed_after_timeout = True
+                self.send_ping()
+                self._sock.settimeout(12.0)
+                continue
+            if self._sock is not None:
+                self._sock.settimeout(35.0)
             b0, b1 = hdr[0], hdr[1]
             fin = (b0 & 0x80) != 0
             opcode = b0 & 0x0F
@@ -181,7 +209,12 @@ class StdlibWebSocketClient:
             frame.extend(masked_payload)
             self._sock.sendall(bytes(frame))
 
-    def close(self) -> None:
+    def close(self, graceful: bool = False) -> None:
+        if graceful and not self._closed and self._sock is not None:
+            try:
+                self._send_frame(0x8, struct.pack("!H", 1000))
+            except Exception:
+                pass
         self._closed = True
         sock = self._sock
         self._sock = None
@@ -220,7 +253,7 @@ class ControlPlaneAgent:
         room_id: str = "",
         client_id: str = "",
         mode: str = "balloon_printer",
-        staff_token: str = "tok_admin_default_2026",
+        staff_token: str = "",
         on_status_change: Optional[Callable[[], None]] = None,
     ) -> None:
         self.coordinator = coordinator
@@ -245,9 +278,132 @@ class ControlPlaneAgent:
         self._ws: Optional[StdlibWebSocketClient] = None
         self._stop_event = threading.Event()
         self._bg_threads: list[threading.Thread] = []
+        self._graceful_exit: bool = False
+        self._launcher_pid: int = int(os.environ.get("XCPC_LAUNCHER_PID") or 0)
+        self._launcher_exe: str = os.environ.get("XCPC_LAUNCHER_EXE", "").strip()
+        self._launcher_args_raw: str = os.environ.get("XCPC_LAUNCHER_ARGS_JSON", "[]")
+        self._exit_marker_path: str = os.environ.get("XCPC_EXIT_MARKER_PATH", "").strip()
 
         # Hook balloon print completion callback so every printed ticket triggers POST /printed
         self.coordinator.on_balloon_printed = self._on_local_balloon_printed
+        # 小票改为服务器渲染的位图（与控制台位图模板一致）；离线时退回本地文本排版
+        self.coordinator.receipt_fetcher = self.fetch_receipt_raster
+
+    def fetch_receipt_raster(self, task: Dict[str, Any], is_reprint: bool = False) -> Optional[bytes]:
+        """GET /api/v1/balloons/{id}/receipt?format=escpos —— 返回 ESC/POS 光栅字节；失败返回 None。"""
+        task_id = str(task.get("id") or "")
+        if not task_id or not self.server_url:
+            return None
+        q = "format=escpos"
+        if is_reprint:
+            q += "&reprint=1"
+        url = f"{self.server_url}/api/v1/balloons/{urllib.parse.quote(task_id, safe='')}/receipt?{q}"
+        headers = {"User-Agent": f"xcpc-{self.mode}/2.0"}
+        if self.staff_token:
+            headers["Authorization"] = f"Bearer {self.staff_token}"
+        try:
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                ctype = resp.headers.get("Content-Type", "")
+                raw = resp.read()
+            # 只接受以 ESC @ 开头的光栅数据，防止把错误页当作打印数据
+            if "octet-stream" not in ctype or not raw.startswith(b"\x1b@"):
+                return None
+            return raw
+        except Exception as exc:
+            self.last_error = f"位图小票获取失败，改用文本排版: {exc}"
+            return None
+
+    def fetch_receipt_png(self, task_id: str) -> Optional[bytes]:
+        """GET /api/v1/balloons/{id}/receipt?format=png —— 与实际出纸相同模板的位图预览；失败返回 None。"""
+        if not task_id or not self.server_url:
+            return None
+        url = f"{self.server_url}/api/v1/balloons/{urllib.parse.quote(task_id, safe='')}/receipt?format=png"
+        headers = {"User-Agent": f"xcpc-{self.mode}/2.0"}
+        if self.staff_token:
+            headers["Authorization"] = f"Bearer {self.staff_token}"
+        try:
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                ctype = resp.headers.get("Content-Type", "")
+                raw = resp.read()
+            if "image/png" not in ctype or not raw.startswith(b"\x89PNG"):
+                return None
+            return raw
+        except Exception:
+            return None
+
+    @staticmethod
+    def _hash_maintenance_pin(pin: str) -> str:
+        return hashlib.sha256(f"xcpc-maint-pin-v1:{pin.strip()}".encode("utf-8")).hexdigest()
+
+    def _cache_maintenance_pin(self, plain_pin: str = "", pin_sha256: str = "", from_ws_push: bool = False) -> None:
+        cache_key = "admin_pin:" + json.dumps([self.server_url, self.contest_id])
+        ws_sha_key = f"ws_global_pin_sha256:{self.server_url}"
+        if plain_pin.strip():
+            clean = plain_pin.strip()
+            self.coordinator.store.set_config(cache_key, clean)
+            if from_ws_push:
+                self.coordinator.store.set_config(ws_sha_key, self._hash_maintenance_pin(clean))
+        elif len(pin_sha256.strip()) == 64 and from_ws_push:
+            self.coordinator.store.set_config(ws_sha_key, pin_sha256.strip().lower())
+
+    def sync_maintenance_pin_meta(self) -> None:
+        """Pulls the latest global maintenance password SHA-256 digest from server when connected via WS."""
+        if not self.server_url:
+            return
+        q = f"?contest_id={urllib.parse.quote(self.contest_id, safe='')}" if self.contest_id else ""
+        try:
+            meta = self._http_json("GET", f"/api/v1/proctor/maintenance-pin-meta{q}", timeout=2.5)
+            if isinstance(meta, dict) and isinstance(meta.get("pin_sha256"), str):
+                self._cache_maintenance_pin(pin_sha256=meta["pin_sha256"], from_ws_push=True)
+        except Exception:
+            pass
+
+    def verify_admin_pin(self, entered_pin: str) -> bool:
+        """验证全局统一维护口令（服务端已将 /client-admin-pin 统一映射到全局维护密码，并支持 WS 实时推送更新）。"""
+        if not self.server_url or not self.contest_id:
+            raise MaintenancePinUnavailableError("请先使用对应赛事的打印站启动包连接服务器。")
+
+        candidate = entered_pin.strip()
+        cache_key = "admin_pin:" + json.dumps([self.server_url, self.contest_id])
+        ws_sha_key = f"ws_global_pin_sha256:{self.server_url}"
+        pin = ""
+        try:
+            data = self._http_json(
+                "GET",
+                f"/api/v1/contests/{urllib.parse.quote(self.contest_id, safe='')}/client-admin-pin",
+                timeout=2.0,
+            )
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code in (401, 403):
+                raise MaintenancePinUnavailableError("打印站凭据缺失、失效或无权访问本赛事，请通过对应赛事的启动包重新启动。") from exc
+            if exc.code == 404:
+                raise MaintenancePinUnavailableError("服务器未找到当前赛事的维护口令，请核对打印站的服务器和赛事。") from exc
+            if exc.code < 500:
+                raise MaintenancePinUnavailableError("服务器暂时无法验证维护口令，请稍后重试。") from exc
+            pin = self.coordinator.store.get_config(cache_key, "")
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            pin = self.coordinator.store.get_config(cache_key, "")
+        except (ValueError, OSError) as exc:
+            raise MaintenancePinUnavailableError("读取维护口令失败，请检查打印站与服务器的连接。") from exc
+        else:
+            pin = data.get("client_admin_pin", "") if isinstance(data, dict) else ""
+            pin = pin.strip() if isinstance(pin, str) else ""
+            self.coordinator.store.set_config(cache_key, pin)
+            if not pin:
+                raise MaintenancePinUnavailableError("当前赛事尚未提供维护口令，请核对后台维护密码设置。")
+            return hmac.compare_digest(candidate.encode("utf-8"), pin.encode("utf-8"))
+
+        if isinstance(pin, str) and pin:
+            return hmac.compare_digest(candidate.encode("utf-8"), pin.encode("utf-8"))
+
+        ws_sha = str(self.coordinator.store.get_config(ws_sha_key, "") or "").strip()
+        if len(ws_sha) == 64:
+            return hmac.compare_digest(self._hash_maintenance_pin(candidate).encode("ascii"), ws_sha.lower().encode("ascii"))
+
+        raise MaintenancePinUnavailableError("服务器暂时不可用，本机还没有当前赛事的维护口令缓存。")
 
     def calibrated_now_ms(self) -> int:
         return int(time.time() * 1000 + self.ntp_offset_ms)
@@ -301,8 +457,9 @@ class ControlPlaneAgent:
             return None
 
     def bootstrap_from_server(self) -> None:
-        """Pulls contest signoff_mode, receipt template, and existing tasks (safe if server is offline)."""
+        """Pulls contest signoff_mode, receipt template, global maintenance PIN hash, and existing tasks."""
         self.sync_server_time()
+        self.sync_maintenance_pin_meta()
 
         # 1. Contest metadata (signoff_mode & pause state)
         try:
@@ -419,6 +576,103 @@ class ControlPlaneAgent:
         self.send_telemetry_now()
         return flushed
 
+    def mark_balloon_delivered(self, task_id_or_scan: str) -> Dict[str, Any]:
+        """Marks a balloon task as delivered (`POST /api/v1/balloons/{id}/delivered`), updating local history."""
+        key = task_id_or_scan.strip()
+        if not key:
+            raise ValueError("请输入或扫描气球单号")
+        # Support scanning QR payload `XCPC1:BAL:<task_id>:...` or short suffix
+        if ":BAL:" in key:
+            parts = key.split(":")
+            if len(parts) >= 3:
+                key = parts[2]
+        rows = self.coordinator.store.list_history(limit=500)
+        matched_id = key
+        matched_row: Optional[Dict[str, Any]] = None
+        for r in rows:
+            rid = str(r.get("id") or r.get("task_id") or "")
+            scode = str(r.get("scan_code") or "")
+            if rid == key or (len(key) >= 6 and rid.endswith(key)) or (scode and scode == key):
+                matched_id = rid
+                matched_row = r
+                break
+
+        updated = self._http_json(
+            "POST",
+            f"/api/v1/balloons/{urllib.parse.quote(matched_id, safe='')}/delivered",
+            body={},
+            timeout=4.0,
+        )
+        if isinstance(updated, dict) and updated.get("id"):
+            self.coordinator.store.upsert_history_from_server(updated, job_kind="balloon")
+        elif matched_row is not None:
+            matched_row["status"] = "DELIVERED"
+            self.coordinator.store.upsert_history_from_server(matched_row, job_kind="balloon")
+        self._emit_status()
+        return updated if isinstance(updated, dict) else {"id": matched_id, "status": "DELIVERED"}
+
+    def mark_graceful_exit(self) -> None:
+        """Writes `graceful_exit.flag` so `xcpc-launcher.exe` terminates synchronously (#22)."""
+        self._graceful_exit = True
+        if self._exit_marker_path:
+            try:
+                os.makedirs(os.path.dirname(self._exit_marker_path), exist_ok=True)
+                with open(self._exit_marker_path, "w", encoding="utf-8") as fp:
+                    fp.write(f"graceful_exit:{int(time.time())}\n")
+            except Exception:
+                pass
+        self.stop()
+
+    @staticmethod
+    def _is_pid_alive(pid: int) -> bool:
+        if pid <= 0:
+            return False
+        if os.name == "nt":
+            try:
+                import ctypes
+
+                PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+                STILL_ACTIVE = 259
+                kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+                handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, int(pid))
+                if not handle:
+                    return False
+                code = ctypes.c_ulong(0)
+                ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+                kernel32.CloseHandle(handle)
+                return bool(ok) and code.value == STILL_ACTIVE
+            except Exception:
+                return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def _reverse_watchdog_loop(self) -> None:
+        """Monitors `XCPC_LAUNCHER_PID`; if launcher is killed while client is running normally, revives it (#22)."""
+        if self._launcher_pid <= 0 or not self._launcher_exe or not os.path.exists(self._launcher_exe):
+            return
+        while not self._stop_event.wait(2.0):
+            if self._graceful_exit:
+                return
+            if not self._is_pid_alive(self._launcher_pid):
+                if self._graceful_exit:
+                    return
+                try:
+                    base_args = json.loads(self._launcher_args_raw)
+                    if not isinstance(base_args, list):
+                        base_args = []
+                except Exception:
+                    base_args = []
+                cmd = [str(self._launcher_exe)] + [str(a) for a in base_args] + ["--attach-child-pid", str(os.getpid())]
+                creationflags = 0x08000000 if os.name == "nt" else 0
+                try:
+                    proc = subprocess.Popen(cmd, creationflags=creationflags)
+                    self._launcher_pid = proc.pid
+                except Exception:
+                    pass
+
     def request_reprint(self, task_id: str) -> str:
         """Triggers server `/api/v1/balloons/{id}/reprint` if online; always guarantees immediate local reprint!"""
         res = self.coordinator.reprint_by_task_id(task_id)
@@ -512,6 +766,11 @@ class ControlPlaneAgent:
             elif action == "UPDATE_RECEIPT_TEMPLATE":
                 tpl = self.coordinator.update_template(payload)
                 ack_payload["paper_width_mm"] = tpl.paper_width_mm
+            elif action == "SET_AUDIO_MUTE":
+                muted = bool(payload.get("muted", False))
+                if getattr(self.coordinator, "audio_announcer", None) is not None:
+                    self.coordinator.audio_announcer.set_muted(muted)
+                ack_payload["muted"] = muted
             elif action in ("SET_PAUSE", "PAUSE_BALLOON_PRINT"):
                 paused_val = bool(payload.get("paused", True))
                 flushed = self.coordinator.set_paused(paused_val)
@@ -521,6 +780,11 @@ class ControlPlaneAgent:
                 outcome = self.coordinator.handle_code_pdf_task(payload)
                 ack_payload["outcome"] = outcome
                 ack_payload["job_id"] = payload.get("id", "")
+            elif action == "UPDATE_MAINTENANCE_PIN":
+                plain_pin = str(payload.get("client_admin_pin") or "")
+                pin_sha = str(payload.get("pin_sha256") or "")
+                self._cache_maintenance_pin(plain_pin=plain_pin, pin_sha256=pin_sha, from_ws_push=True)
+                ack_payload["pin_synced"] = True
             else:
                 ack_payload["ignored"] = True
         except Exception as exc:
@@ -545,15 +809,32 @@ class ControlPlaneAgent:
         self._bg_threads = [t_ws, t_hb]
         t_ws.start()
         t_hb.start()
+        if self._launcher_pid > 0 and self._launcher_exe:
+            t_wd = threading.Thread(target=self._reverse_watchdog_loop, daemon=True, name="xcpc-rev-watchdog")
+            self._bg_threads.append(t_wd)
+            t_wd.start()
 
     def stop(self) -> None:
         self._stop_event.set()
         if self._ws is not None:
-            self._ws.close()
+            self._ws.close(graceful=True)
+
+    def apply_connection(self, server_url: str, contest_id: str, room_id: str) -> None:
+        """设置页修改服务器 / 赛事 / 机房后调用：更新参数并断开当前连接，由重连循环用新地址重连。"""
+        self.server_url = (server_url or self.server_url).rstrip("/")
+        self.contest_id = contest_id or self.contest_id
+        self.room_id = room_id
+        ws = self._ws
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
 
     def _ws_loop(self) -> None:
         self.bootstrap_from_server()
-        backoff = 1.5
+        backoff = 0.5
+        last_connected_drop_at = 0.0
         while not self._stop_event.is_set():
             ws = StdlibWebSocketClient(self.build_ws_url(), timeout=8.0)
             try:
@@ -562,7 +843,8 @@ class ControlPlaneAgent:
                 self.ws_connected = True
                 self.http_online = True
                 self.last_error = ""
-                backoff = 1.5
+                backoff = 0.5
+                last_connected_drop_at = 0.0
                 self._emit_status()
 
                 # Send initial HELLO frame required by `server/internal/control/control_hub.go`
@@ -584,14 +866,24 @@ class ControlPlaneAgent:
                     if ack is not None:
                         ws.send_json(ack)
             except Exception as exc:
-                self.ws_connected = False
+                now_ts = time.monotonic()
+                if self.ws_connected and last_connected_drop_at == 0.0:
+                    last_connected_drop_at = now_ts
                 self._ws = None
                 self.last_error = str(exc)
-                self._emit_status()
                 ws.close()
-                if self._stop_event.wait(backoff):
+                # Debounce brief packet-loss reconnects (< 3.5s) before flipping UI badge offline
+                if last_connected_drop_at == 0.0 or (now_ts - last_connected_drop_at) >= 3.5 or self._stop_event.is_set():
+                    self.ws_connected = False
+                    self._emit_status()
+                wait_sec = max(0.3, backoff * (0.82 + random.random() * 0.36))
+                if self._stop_event.wait(wait_sec):
+                    self.ws_connected = False
                     break
-                backoff = min(backoff * 1.6, 10.0)
+                if last_connected_drop_at > 0.0 and (time.monotonic() - last_connected_drop_at) >= 3.5 and self.ws_connected:
+                    self.ws_connected = False
+                    self._emit_status()
+                backoff = min(backoff * 1.7, 10.0)
 
     def _telemetry_loop(self) -> None:
         ticks = 0
@@ -602,6 +894,7 @@ class ControlPlaneAgent:
                 self.flush_printed_callbacks()
             if ticks % 5 == 0:
                 self.sync_server_time()
+                self.sync_maintenance_pin_meta()
 
     def _emit_status(self) -> None:
         if self.on_status_change:

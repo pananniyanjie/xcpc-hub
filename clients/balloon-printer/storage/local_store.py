@@ -437,6 +437,7 @@ class PrintCoordinator:
         contest_id: str = "demo2026",
         on_balloon_printed: Optional[Callable[[str, Dict[str, Any]], None]] = None,
         on_state_changed: Optional[Callable[[], None]] = None,
+        audio_announcer: Optional[Any] = None,
     ) -> None:
         self.store = store
         self.escpos = escpos_dispatcher
@@ -444,8 +445,14 @@ class PrintCoordinator:
         self.contest_id = contest_id
         self.on_balloon_printed = on_balloon_printed
         self.on_state_changed = on_state_changed
+        self.audio_announcer = audio_announcer
         self.paper_out: bool = False
+        # 最近一次打印失败原因（缺纸 / 卡纸 / 连接断开等）；为空表示正常
+        self.last_fault: str = ""
         self._op_lock = threading.RLock()
+        # 服务器位图回执获取函数（由控制通道代理注入）：返回 ESC/POS 光栅字节；None 表示离线，退回文本排版
+        self.receipt_fetcher: Optional[Callable[[Dict[str, Any], bool], Optional[bytes]]] = None
+        self.last_print_mode: str = ""
 
     @property
     def paused(self) -> bool:
@@ -472,6 +479,8 @@ class PrintCoordinator:
     def set_paper_out(self, paper_out: bool) -> int:
         with self._op_lock:
             self.paper_out = bool(paper_out)
+            if not self.paper_out:
+                self.last_fault = ""
             flushed = 0
             if not self.paper_out and not self.paused:
                 flushed = self.flush_pending_queue()
@@ -499,10 +508,23 @@ class PrintCoordinator:
 
             if self.paused or self.paper_out:
                 enq = self.store.enqueue_pending(task_copy, job_kind="balloon", is_reprint=is_reprint)
+                if enq and self.audio_announcer is not None and not is_reprint:
+                    self.audio_announcer.announce_balloon(task_copy)
                 self._notify_ui()
                 return "QUEUED" if enq else "DUPLICATE_IGNORED"
 
-            self._execute_balloon_print_locked(task_copy, is_reprint=is_reprint)
+            try:
+                self._execute_balloon_print_locked(task_copy, is_reprint=is_reprint)
+            except Exception as exc:
+                # 打印机异常：任务留在本地队列，暂停出纸并提示，处理后点“继续打印”补出
+                self._mark_fault(exc)
+                enq = self.store.enqueue_pending(task_copy, job_kind="balloon", is_reprint=is_reprint)
+                if enq and self.audio_announcer is not None and not is_reprint:
+                    self.audio_announcer.announce_balloon(task_copy)
+                self._notify_ui()
+                return "QUEUED"
+            if self.audio_announcer is not None:
+                self.audio_announcer.announce_balloon(task_copy)
             self._notify_ui()
             return "PRINTED"
 
@@ -524,13 +546,25 @@ class PrintCoordinator:
 
             if self.paused or self.paper_out:
                 enq = self.store.enqueue_pending(job_copy, job_kind="code_pdf", is_reprint=is_reprint)
+                if enq and self.audio_announcer is not None and hasattr(self.audio_announcer, "announce_code_print") and not is_reprint:
+                    self.audio_announcer.announce_code_print(job_copy)
                 self._notify_ui()
                 return "QUEUED" if enq else "DUPLICATE_IGNORED"
 
             if self.pdf_spooler is None:
                 raise RuntimeError("PdfLaserSpooler is not configured")
-            self.pdf_spooler.process_print_job(job_copy)
+            try:
+                self.pdf_spooler.process_print_job(job_copy)
+            except Exception as exc:
+                self._mark_fault(exc)
+                enq = self.store.enqueue_pending(job_copy, job_kind="code_pdf", is_reprint=is_reprint)
+                if enq and self.audio_announcer is not None and hasattr(self.audio_announcer, "announce_code_print") and not is_reprint:
+                    self.audio_announcer.announce_code_print(job_copy)
+                self._notify_ui()
+                return "QUEUED"
             self.store.record_printed(job_copy, job_kind="code_pdf", is_reprint=is_reprint)
+            if self.audio_announcer is not None and hasattr(self.audio_announcer, "announce_code_print"):
+                self.audio_announcer.announce_code_print(job_copy)
             self._notify_ui()
             return "PRINTED"
 
@@ -546,12 +580,17 @@ class PrintCoordinator:
                     self.store.remove_pending_seq(seq)
                     continue
 
-                if job_kind == "code_pdf":
-                    if self.pdf_spooler is not None:
-                        self.pdf_spooler.process_print_job(payload)
-                        self.store.record_printed(payload, job_kind="code_pdf", is_reprint=is_reprint)
-                else:
-                    self._execute_balloon_print_locked(payload, is_reprint=is_reprint)
+                try:
+                    if job_kind == "code_pdf":
+                        if self.pdf_spooler is not None:
+                            self.pdf_spooler.process_print_job(payload)
+                            self.store.record_printed(payload, job_kind="code_pdf", is_reprint=is_reprint)
+                    else:
+                        self._execute_balloon_print_locked(payload, is_reprint=is_reprint)
+                except Exception as exc:
+                    # 留在队列中，等待处理后再次“继续打印”
+                    self._mark_fault(exc)
+                    break
 
                 self.store.remove_pending_seq(seq)
                 flushed += 1
@@ -559,11 +598,22 @@ class PrintCoordinator:
 
     def _execute_balloon_print_locked(self, task: Dict[str, Any], is_reprint: bool) -> None:
         tpl = self.get_template().to_dict()
-        self.escpos.print_balloon_ticket(task, tpl)
+        raster: Optional[bytes] = None
+        if self.receipt_fetcher is not None:
+            try:
+                raster = self.receipt_fetcher(task, is_reprint)
+            except Exception:
+                raster = None
+        self.escpos.print_balloon_ticket(task, tpl, raster=raster)
+        self.last_print_mode = "raster" if raster else "text"
         self.store.record_printed(task, job_kind="balloon", is_reprint=is_reprint)
         task_id = str(task.get("id") or "")
         if self.on_balloon_printed and task_id:
             self.on_balloon_printed(task_id, task)
+
+    def _mark_fault(self, exc: Exception) -> None:
+        self.paper_out = True
+        self.last_fault = str(exc) or exc.__class__.__name__
 
     def _notify_ui(self) -> None:
         if self.on_state_changed:

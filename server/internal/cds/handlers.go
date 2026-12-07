@@ -5,11 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
-
-	"xcpc-hub/server/internal/bus"
 )
 
 var standardJudgementTypes = []map[string]interface{}{
@@ -128,14 +125,19 @@ func (e *Engine) handleListContests(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	defer rows.Close()
-	list := make([]map[string]interface{}, 0)
+	// 先读完赛事编号再逐个构建，避免结果集未关闭时再占用连接
+	var ids []string
 	for rows.Next() {
 		var cid string
 		if rows.Scan(&cid) == nil {
-			if obj, err := e.buildContestObject(cid); err == nil {
-				list = append(list, obj)
-			}
+			ids = append(ids, cid)
+		}
+	}
+	rows.Close()
+	list := make([]map[string]interface{}, 0)
+	for _, cid := range ids {
+		if obj, err := e.buildContestObject(cid); err == nil {
+			list = append(list, obj)
 		}
 	}
 	writeJSON(w, http.StatusOK, list)
@@ -245,7 +247,7 @@ func (e *Engine) handleLanguageByID(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) listProblems(cid string) ([]map[string]interface{}, error) {
-	rows, err := e.Store.DB.Query(`SELECT id, label, name, ordinal, rgb, color_name, time_limit_ms FROM problems WHERE contest_id = ? ORDER BY ordinal, label`, cid)
+	rows, err := e.Store.DB.Query(`SELECT id, label, name, ordinal, rgb, color_name, time_limit_ms, test_data_count FROM problems WHERE contest_id = ? ORDER BY ordinal, label`, cid)
 	if err != nil {
 		return nil, err
 	}
@@ -254,19 +256,25 @@ func (e *Engine) listProblems(cid string) ([]map[string]interface{}, error) {
 	for rows.Next() {
 		var id, lbl, name, rgb, cname string
 		var ord, tl int
-		if rows.Scan(&id, &lbl, &name, &ord, &rgb, &cname, &tl) == nil {
-			out = append(out, map[string]interface{}{
-				"id":         id,
-				"label":      lbl,
-				"name":       name,
-				"ordinal":    ord,
-				"rgb":        rgb,
-				"color":      cname,
-				"time_limit": float64(tl) / 1000.0,
-			})
+		var testCount sql.NullInt64
+		if err := rows.Scan(&id, &lbl, &name, &ord, &rgb, &cname, &tl, &testCount); err != nil {
+			return nil, err
 		}
+		item := map[string]interface{}{
+			"id":         id,
+			"label":      lbl,
+			"name":       name,
+			"ordinal":    ord,
+			"rgb":        rgb,
+			"color":      cname,
+			"time_limit": float64(tl) / 1000.0,
+		}
+		if testCount.Valid {
+			item["test_data_count"] = testCount.Int64
+		}
+		out = append(out, item)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (e *Engine) handleProblems(w http.ResponseWriter, r *http.Request) {
@@ -330,17 +338,44 @@ func (e *Engine) handleGroupByID(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) listOrganizations(cid string) []map[string]interface{} {
-	rows, err := e.Store.DB.Query(`SELECT id, icpc_id, name, formal_name, country, logo_url FROM organizations WHERE contest_id = ? ORDER BY id`, cid)
+	// 榜单显示名称：full 全称 / display 显示名称（默认）/ short 简称（学校与单位页设置，存于 locale_template.org_display）
+	boardName := "display"
+	var localeRaw string
+	_ = e.Store.DB.QueryRow(`SELECT COALESCE(locale_template,'{}') FROM contests WHERE id = ?`, cid).Scan(&localeRaw)
+	var doc struct {
+		OrgDisplay struct {
+			BoardName string `json:"board_name"`
+		} `json:"org_display"`
+	}
+	if json.Unmarshal([]byte(localeRaw), &doc) == nil && doc.OrgDisplay.BoardName != "" {
+		boardName = doc.OrgDisplay.BoardName
+	}
+	rows, err := e.Store.DB.Query(`SELECT id, icpc_id, name, formal_name, country, logo_url, COALESCE(display_name,''), COALESCE(short_name,''), COALESCE(name_en,''), COALESCE(short_name_en,''), COALESCE(logo_dark,''), COALESCE(brand_color,'') FROM organizations WHERE contest_id = ? ORDER BY id`, cid)
 	out := []map[string]interface{}{}
 	if err != nil {
 		return out
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, icpcID, name, fname, country, logo string
-		if rows.Scan(&id, &icpcID, &name, &fname, &country, &logo) == nil {
+		var id, icpcID, name, fname, country, logo, disp, short, nameEn, shortEn, logoDark, brand string
+		if rows.Scan(&id, &icpcID, &name, &fname, &country, &logo, &disp, &short, &nameEn, &shortEn, &logoDark, &brand) == nil {
 			if fname == "" {
 				fname = name
+			}
+			if disp == "" {
+				disp = name
+			}
+			switch boardName {
+			case "full":
+				name = fname
+			case "short":
+				if short != "" {
+					name = short
+				} else {
+					name = disp
+				}
+			default:
+				name = disp
 			}
 			if logo == "" {
 				logo = fmt.Sprintf("/api/v1/media/badge/%s/%s.svg", cid, id)
@@ -356,6 +391,16 @@ func (e *Engine) listOrganizations(cid string) []map[string]interface{} {
 			}
 			if country != "" {
 				m["country"] = country
+			}
+			// 扩展字段：大屏中英文与滚榜光效使用
+			m["short_name"] = short
+			m["name_en"] = nameEn
+			m["short_name_en"] = shortEn
+			if logoDark != "" {
+				m["logo_dark"] = logoDark
+			}
+			if brand != "" {
+				m["brand_color"] = brand
 			}
 			out = append(out, m)
 		}
@@ -518,7 +563,7 @@ func (e *Engine) handleJudgementByID(w http.ResponseWriter, r *http.Request) {
 
 func (e *Engine) handleClarifications(w http.ResponseWriter, r *http.Request) {
 	cid := r.PathValue("cid")
-	rows, err := e.Store.DB.Query(`SELECT id, title, content, created_at FROM broadcasts WHERE contest_id = ? ORDER BY created_at ASC`, cid)
+	rows, err := e.Store.DB.Query(`SELECT id, title, content, created_at FROM broadcasts WHERE contest_id = ? AND COALESCE(room_id,'') = '' AND COALESCE(target_rooms,'[]') IN ('[]','') AND COALESCE(target_teams,'[]') IN ('[]','') ORDER BY created_at ASC`, cid)
 	out := []map[string]interface{}{}
 	if err == nil {
 		defer rows.Close()
@@ -610,167 +655,6 @@ func (e *Engine) handleProjectedScoreboard(w http.ResponseWriter, r *http.Reques
 
 func (e *Engine) handleEmptyArray(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, []interface{}{})
-}
-
-// handleEventFeed serves CLICS 2023-06 NDJSON event-feed with topological bootstrap, since_token resume, role freeze filtering, and 15s keepalive newlines.
-func (e *Engine) handleEventFeed(w http.ResponseWriter, r *http.Request) {
-	cid := r.PathValue("cid")
-	_, role := e.ResolveCaller(r)
-	stream := r.URL.Query().Get("stream") != "false"
-
-	sinceSeq := int64(0)
-	tokParam := r.URL.Query().Get("since_token")
-	if tokParam == "" {
-		tokParam = r.URL.Query().Get("since_id")
-	}
-	if tokParam != "" {
-		numStr := strings.TrimPrefix(tokParam, "cds")
-		if seq, err := strconv.ParseInt(numStr, 10, 64); err == nil {
-			sinceSeq = seq
-		}
-	}
-
-	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-
-	flusher, _ := w.(http.Flusher)
-
-	// Subscribe BEFORE reading backlog so zero events are missed in the gap
-	var subID uint64
-	var liveCh <-chan bus.FeedEvent
-	if stream {
-		subID, liveCh = e.Bus.SubscribeFeed(cid, 1024)
-		defer e.Bus.UnsubscribeFeed(subID)
-	}
-
-	// If no clics_events exist yet for this contest, emit synthetic initial metadata snapshot
-	var totalStored int
-	_ = e.Store.DB.QueryRow(`SELECT COUNT(*) FROM clics_events WHERE contest_id = ?`, cid).Scan(&totalStored)
-	if totalStored == 0 && sinceSeq == 0 {
-		e.seedInitialContestFeedEvents(cid)
-	}
-
-	contestFrozen := e.IsContestFrozenForPublic(cid)
-	lastSentSeq := sinceSeq
-
-	sendDBBatch := func(afterSeq int64) int64 {
-		rows, err := e.Store.DB.Query(`
-			SELECT seq, token, event_type, entity_id, data_json, is_frozen
-			FROM clics_events WHERE contest_id = ? AND seq > ? ORDER BY seq ASC
-		`, cid, afterSeq)
-		if err != nil {
-			return afterSeq
-		}
-		defer rows.Close()
-		cur := afterSeq
-		for rows.Next() {
-			var seq int64
-			var tok, evType, dataRaw string
-			var entID sql.NullString
-			var frz int
-			if rows.Scan(&seq, &tok, &evType, &entID, &dataRaw, &frz) == nil {
-				var idPtr *string
-				if entID.Valid {
-					s := entID.String
-					idPtr = &s
-				}
-				ev := e.SanitizeEventForRole(cid, bus.FeedEvent{
-					Seq: seq, ContestID: cid, Token: tok, Type: evType, ID: idPtr,
-					Data: json.RawMessage(dataRaw), IsFrozen: frz == 1,
-				}, role, contestFrozen)
-				line, _ := json.Marshal(ev)
-				_, _ = w.Write(line)
-				_, _ = w.Write([]byte("\n"))
-				cur = seq
-			}
-		}
-		if flusher != nil {
-			flusher.Flush()
-		}
-		return cur
-	}
-
-	lastSentSeq = sendDBBatch(lastSentSeq)
-	if !stream {
-		return
-	}
-
-	keepalive := time.NewTicker(15 * time.Second)
-	defer keepalive.Stop()
-	ctx := r.Context()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case ev, ok := <-liveCh:
-			if !ok {
-				return
-			}
-			if ev.Seq <= lastSentSeq {
-				continue
-			}
-			contestFrozen = e.IsContestFrozenForPublic(cid)
-			sanitized := e.SanitizeEventForRole(cid, ev, role, contestFrozen)
-			line, _ := json.Marshal(sanitized)
-			if _, err := w.Write(line); err != nil {
-				return
-			}
-			_, _ = w.Write([]byte("\n"))
-			if flusher != nil {
-				flusher.Flush()
-			}
-			lastSentSeq = ev.Seq
-		case <-keepalive.C:
-			// Catch up in case channel dropped under extreme burst, then send newline heartbeat
-			lastSentSeq = sendDBBatch(lastSentSeq)
-			if _, err := w.Write([]byte("\n")); err != nil {
-				return
-			}
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
-	}
-}
-
-func (e *Engine) seedInitialContestFeedEvents(cid string) {
-	if st, err := e.GetContestState(cid); err == nil {
-		_, _ = e.AppendEvent(cid, "state", nil, st, false)
-	}
-	if cObj, err := e.buildContestObject(cid); err == nil {
-		_, _ = e.AppendEvent(cid, "contest", &cid, cObj, false)
-	}
-	for _, jt := range standardJudgementTypes {
-		id := jt["id"].(string)
-		_, _ = e.AppendEvent(cid, "judgement-types", &id, jt, false)
-	}
-	for _, lang := range standardLanguages {
-		id := lang["id"].(string)
-		_, _ = e.AppendEvent(cid, "languages", &id, lang, false)
-	}
-	for _, g := range e.listGroups(cid) {
-		id := g["id"].(string)
-		_, _ = e.AppendEvent(cid, "groups", &id, g, false)
-	}
-	for _, o := range e.listOrganizations(cid) {
-		id := o["id"].(string)
-		_, _ = e.AppendEvent(cid, "organizations", &id, o, false)
-	}
-	if probs, err := e.listProblems(cid); err == nil {
-		for _, p := range probs {
-			id := p["id"].(string)
-			_, _ = e.AppendEvent(cid, "problems", &id, p, false)
-		}
-	}
-	if teams, err := e.BuildGraftedTeams(cid, true); err == nil {
-		for _, t := range teams {
-			id := t["id"].(string)
-			_, _ = e.AppendEvent(cid, "teams", &id, t, false)
-		}
-	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {

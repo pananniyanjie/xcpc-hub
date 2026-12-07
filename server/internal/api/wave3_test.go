@@ -187,9 +187,9 @@ func TestFullLifecycleEndToEnd(t *testing.T) {
 	if xlsxResp.StatusCode != 200 || len(xlsxRaw) < 1000 {
 		t.Fatalf("excel export failed: status=%d len=%d", xlsxResp.StatusCode, len(xlsxRaw))
 	}
-	_, cmdCenterRaw := doReq("GET", "/api/v1/command-center/yuying2026", nil)
-	if !strings.Contains(string(cmdCenterRaw), `"contest_view"`) || !strings.Contains(string(cmdCenterRaw), `"system_view"`) || !strings.Contains(string(cmdCenterRaw), `"proctor_view"`) {
-		t.Fatalf("command center 3-domain response incomplete: %s", string(cmdCenterRaw))
+	_, cmdCenterRaw := doReq("GET", "/api/v1/contests/yuying2026/screen/command", nil)
+	if !strings.Contains(string(cmdCenterRaw), `"alerts"`) || !strings.Contains(string(cmdCenterRaw), `"rooms"`) {
+		t.Fatalf("command screen response incomplete: %s", string(cmdCenterRaw))
 	}
 }
 

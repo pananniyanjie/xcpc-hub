@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>队伍与报名 - XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .dropzone { border: 1.5px dashed var(--border-strong); border-radius: var(--radius-lg); padding: 36px 24px; text-align: center; background: var(--gray-25); cursor: pointer; transition: all .15s; }
+  .dropzone:hover { border-color: var(--brand-500); background: var(--brand-50); }
+  .dropzone .ill { width: 48px; height: 48px; border-radius: 12px; background: var(--brand-50); color: var(--brand-500); display: grid; place-items: center; margin: 0 auto 10px; }
+  .file-chip { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+  .map-row { display: grid; grid-template-columns: 1fr 24px 1fr; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
+  .err-cell .input { height: 28px; font-size: 13px; }
+  .done-ill { width: 64px; height: 64px; border-radius: 50%; background: var(--ok-bg); color: var(--ok); display: grid; place-items: center; margin: 8px auto 14px; }
+  .done-ill .icon { width: 32px; height: 32px; }
+  .team-link { color: var(--text-1); font-weight: 500; }
+  .team-link:hover { color: var(--brand-500); }
+  .or-line { display: flex; align-items: center; gap: 12px; color: var(--text-4); font-size: 12px; margin: 18px 0; }
+  .or-line::before, .or-line::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+  <div class="page-header">
+    <div><div class="crumbs">赛前准备</div><h1>队伍与报名</h1></div>
+    <div class="actions">
+      <button class="btn"><i data-icon="download"></i>导出</button>
+      <button class="btn"><i data-icon="plus"></i>添加队伍</button>
+      <button class="btn btn-primary" onclick="openImport()"><i data-icon="upload"></i>导入队伍</button>
+    </div>
+  </div>
+
+  <div class="alert alert-warn mb-16"><i data-icon="alert"></i><div class="grow">有 <strong>4 支队伍</strong>的报名待审核。报名将于 12月4日 18:00 截止。</div><a href="#" style="white-space:nowrap">只看待审核</a></div>
+
+  <div class="grid grid-4 mb-16">
+    <div class="card stat"><div class="label">队伍总数</div><div class="value">190</div><div class="foot">来自 38 所学校</div></div>
+    <div class="card stat"><div class="label">已通过</div><div class="value">186</div><div class="foot">待审核 4 · 已退回 2</div></div>
+    <div class="card stat"><div class="label">已排座</div><div class="value">186<small>/ 186</small></div><div class="foot"><div class="progress ok grow"><i style="width:100%"></i></div></div></div>
+    <div class="card stat"><div class="label">已签到</div><div class="value">179<small>/ 186</small></div><div class="foot"><div class="progress grow"><i style="width:96%"></i></div></div></div>
+  </div>
+
+  <div class="card">
+    <div class="toolbar">
+      <div class="input-icon" style="width:280px"><i data-icon="search"></i><input class="input" placeholder="搜索队名、学校、队员、学号"></div>
+      <div class="filters">
+        <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>学校</span>
+        <span class="filter-chip applied">报名状态：全部 <i data-icon="chevronDown" class="icon-sm"></i></span>
+        <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>检录状态</span>
+        <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>标签</span>
+        <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>机房</span>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th class="cell-check"><input type="checkbox"></th><th>队伍</th><th>队员</th><th>教练</th><th>机位</th><th>检录</th><th>报名</th><th></th></tr></thead>
+        <tbody id="team-body"></tbody>
+      </table>
+    </div>
+    <div class="row-between" style="padding:12px 16px"><span class="muted" style="font-size:13px">共 190 支队伍</span>
+      <div class="row"><button class="btn btn-sm"><i data-icon="chevronLeft"></i></button><span class="num" style="font-size:13px">1 / 10</span><button class="btn btn-sm"><i data-icon="chevronRight"></i></button></div></div>
+  </div>
+</div></main>
+
+<!-- 导入队伍 -->
+<div class="mask" id="import-modal">
+  <div class="modal modal-lg">
+    <div class="modal-head"><div><h3>导入队伍</h3><p>从 Excel 批量导入，或复制其他赛事的队伍</p></div><button class="icon-btn" onclick="UI.closeModal('import-modal')"><i data-icon="x"></i></button></div>
+    <div style="padding:16px 24px 0">
+      <div class="steps" id="isteps">
+        <div class="step active" data-s="1"><span class="no">1</span>上传文件</div><div class="step-line"></div>
+        <div class="step" data-s="2"><span class="no">2</span>检查数据</div><div class="step-line"></div>
+        <div class="step" data-s="3"><span class="no">3</span>完成</div>
+      </div>
+    </div>
+    <div class="modal-body" style="min-height:400px">
+      <div id="i1">
+        <div class="dropzone" onclick="this.classList.add('hidden');document.getElementById('picked').classList.remove('hidden')">
+          <div class="ill"><i data-icon="upload" class="icon-lg"></i></div>
+          <div style="font-weight:500">拖入文件，或点击选择</div>
+          <div class="muted" style="font-size:13px;margin-top:4px">支持 .xlsx、.csv，单个文件不超过 10 MB</div>
+        </div>
+        <div class="file-chip hidden" id="picked"><i data-icon="fileText" class="icon-lg"></i><div class="grow"><div>2026省赛报名汇总.xlsx</div><div class="muted" style="font-size:12px">186 行 · 48 KB</div></div><button class="btn btn-text btn-sm">更换</button></div>
+        <div class="row mt-12" style="font-size:13px"><i data-icon="download" class="icon-sm"></i><a href="#">下载导入模板</a><span class="muted">· 包含队名、学校、教练、3 名队员及学号、标签</span></div>
+        <div class="or-line">或</div>
+        <div class="field"><label>从其他赛事复制</label>
+          <div class="row"><select class="select" style="flex:1"><option>2026 省赛热身赛（190 支队伍，已结束）</option><option>2026 校赛 · 新生组（64 支队伍）</option></select><button class="btn">复制</button></div>
+          <span class="hint">同时复制队伍账号和排座，复制后可在列表中调整</span>
+        </div>
+      </div>
+      <div id="i2" class="hidden">
+        <div class="row gap-16 mb-16">
+          <span class="status ok">可导入 183 行</span><span class="status danger">有问题 3 行</span><span class="muted" style="font-size:13px">修正后重新检查，或跳过有问题的行</span>
+        </div>
+        <div class="card card-flush mb-16">
+          <table class="table table-compact">
+            <thead><tr><th style="width:70px">行号</th><th>问题</th><th>修改</th></tr></thead>
+            <tbody>
+              <tr><td class="num">第 23 行</td><td><div>学号重复</div><div class="secondary-text">“202401017”与第 8 行重复（陈思源）</div></td><td class="err-cell"><input class="input input-error mono" value="202401017"></td></tr>
+              <tr><td class="num">第 57 行</td><td><div>缺少学校</div><div class="secondary-text">队伍“贪心不足”未填写学校</div></td><td class="err-cell"><select class="select" style="height:28px;font-size:13px"><option>选择学校…</option><option>宁波大学</option><option>温州大学</option></select></td></tr>
+              <tr><td class="num">第 140 行</td><td><div>队员超过 3 人</div><div class="secondary-text">“图论小队”填写了 4 名队员</div></td><td class="err-cell"><button class="btn btn-sm">编辑队员</button></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <details>
+          <summary style="cursor:pointer;font-size:13px;color:var(--text-2)">字段对应关系（已自动识别 9 / 9 列）</summary>
+          <div class="mt-12" style="max-width:480px">
+            <div class="map-row"><span class="tag">队伍名称</span><i data-icon="arrowRight" class="icon-sm"></i><span>队名</span></div>
+            <div class="map-row"><span class="tag">所属院校</span><i data-icon="arrowRight" class="icon-sm"></i><span>学校</span></div>
+            <div class="map-row"><span class="tag">指导老师</span><i data-icon="arrowRight" class="icon-sm"></i><span>教练</span></div>
+            <div class="map-row"><span class="tag">队员1姓名</span><i data-icon="arrowRight" class="icon-sm"></i><span>队员 1</span></div>
+            <div class="map-row"><span class="tag">是否女队</span><i data-icon="arrowRight" class="icon-sm"></i><span>标签 · 女队</span></div>
+          </div>
+        </details>
+      </div>
+      <div id="i3" class="hidden" style="text-align:center;padding-top:20px">
+        <div class="done-ill"><i data-icon="check"></i></div>
+        <h3 style="margin:0 0 6px;font-weight:600">已导入 183 支队伍</h3>
+        <div class="muted">跳过 3 行，可下载跳过记录后修正再导入</div>
+        <div class="row mt-16" style="justify-content:center"><button class="btn btn-sm"><i data-icon="download"></i>下载跳过记录</button></div>
+        <div class="card card-pad mt-24" style="text-align:left;max-width:440px;margin-left:auto;margin-right:auto">
+          <div class="muted" style="font-size:13px;margin-bottom:10px">下一步</div>
+          <div class="checklist">
+            <div class="ci"><span class="ci-icon done"><i data-icon="check" class="icon-sm"></i></span><div class="t">导入队伍</div></div>
+            <div class="ci"><span class="ci-icon todo"><i data-icon="grid" class="icon-sm"></i></span><div class="t">为队伍排座<small>按学校隔开，自动生成</small></div><a class="btn btn-sm btn-primary" href="console-seating.html">去排座</a></div>
+            <div class="ci"><span class="ci-icon todo"><i data-icon="fileText" class="icon-sm"></i></span><div class="t">打印桌签和密码条</div><a class="btn btn-sm" href="console-materials.html">物料打印</a></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-text hidden" id="ibtn-prev" onclick="igo(istep-1)"><i data-icon="chevronLeft"></i>上一步</button>
+      <div class="right">
+        <button class="btn" id="ibtn-cancel" onclick="UI.closeModal('import-modal')">取消</button>
+        <button class="btn hidden" id="ibtn-skip" onclick="igo(3)">跳过问题行并导入</button>
+        <button class="btn btn-primary" id="ibtn-next" onclick="inext()">下一步</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 退回 -->
+<div class="mask" id="reject-modal">
+  <div class="modal modal-sm">
+    <div class="modal-head"><div><h3>退回报名</h3><p>“快速幂” · 温州大学</p></div></div>
+    <div class="modal-body"><div class="form">
+      <div class="field"><label>退回原因</label>
+        <select class="select"><option>队员学号与学籍不符</option><option>队员信息不完整</option><option>超过本校名额</option><option>其他</option></select></div>
+      <div class="field"><label>补充说明</label><textarea class="textarea" rows="3" placeholder="将通过短信发给报名联系人"></textarea></div>
+    </div></div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('reject-modal')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('reject-modal');UI.toast('已退回，已通知报名联系人')">退回</button></div></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>原型说明 · 队伍与报名</b>替代原“粘贴 CSV 文本”。导入改为上传文件 → 预检并就地修正 → 完成后引导去排座。待审核的行可直接通过或退回。点击队名进入队伍档案。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'teams' });
+const data = [
+  ['快速幂','温州大学','郑八、冯九、褚十','周老师','','未签到','pending',['新生']],
+  ['莫队算法','浙江大学','卫一、蒋二、沈三','孙老师','','未签到','pending',[]],
+  ['位运算达人','宁波大学','韩四、杨五、朱六','钱老师','','未签到','pending',['女队']],
+  ['三个臭皮匠','浙江工业大学','秦七、尤八、许九','张老师','','未签到','pending',['打星']],
+  ['星辰大海','浙江工业大学','林一、王二、陈三','张老师','302-017','比赛中','ok',[]],
+  ['AC 自动机','杭州电子科技大学','赵四、孙五、周六','李老师','302-009','比赛中','ok',['女队']],
+  ['二分查找人生','浙江理工大学','吴七、郑八、冯九','王老师','303-004','比赛中','ok',[]],
+  ['动态规划大师','浙江工业大学','陈十、卫一、蒋二','张老师','302-022','比赛中','ok',['新生']],
+  ['线段树之歌','浙江大学','何三、吕四、施五','孙老师','304-011','未签到','ok',[]],
+  ['贪心不足','宁波大学','张六、孔七、曹八','钱老师','303-018','比赛中','ok',['打星']],
+];
+const checkin = { '比赛中': 'tag-ok', '未签到': 'tag-warn' };
+document.getElementById('team-body').innerHTML = data.map(([n, s, m, c, seat, ck, st, tags]) => `
+  <tr>
+    <td class="cell-check"><input type="checkbox"></td>
+    <td><a class="team-link" href="console-team.html">${n}</a> ${tags.map(t => `<span class="tag ${t === '打星' ? 'tag-idle' : 'tag-info'}" style="margin-left:4px">${t}</span>`).join('')}<div class="secondary-text">${s}</div></td>
+    <td style="font-size:13px">${m}</td>
+    <td style="font-size:13px">${c}</td>
+    <td class="num">${seat || '<span class="subtle">未排座</span>'}</td>
+    <td>${st === 'pending' ? '<span class="subtle">—</span>' : `<span class="tag ${checkin[ck]}">${ck}</span>`}</td>
+    <td>${st === 'pending' ? '<span class="status warn">待审核</span>' : '<span class="status ok">已通过</span>'}</td>
+    <td class="cell-actions">${st === 'pending'
+      ? `<button class="btn btn-sm" onclick="UI.openModal('reject-modal')">退回</button> <button class="btn btn-sm btn-primary" onclick="approve(this)">通过</button>`
+      : `<a class="btn btn-text btn-sm" href="console-team.html">档案</a><button class="btn btn-text btn-sm"><i data-icon="more"></i></button>`}</td>
+  </tr>`).join('');
+
+function approve(btn) {
+  const tr = btn.closest('tr');
+  const st = tr.querySelector('.status');
+  st.className = 'status ok'; st.textContent = '已通过';
+  btn.parentElement.innerHTML = '';
+  UI.toast('已通过报名', 'ok', true);
+}
+let istep = 1;
+function openImport() { igo(1); UI.openModal('import-modal'); }
+function igo(s) {
+  istep = s;
+  [1,2,3].forEach(i => document.getElementById('i'+i).classList.toggle('hidden', i !== s));
+  document.querySelectorAll('#isteps .step').forEach(el => { const n = +el.dataset.s; el.classList.toggle('active', n === s); el.classList.toggle('done', n < s); });
+  document.getElementById('ibtn-prev').classList.toggle('hidden', s !== 2);
+  document.getElementById('ibtn-skip').classList.toggle('hidden', s !== 2);
+  document.getElementById('ibtn-cancel').classList.toggle('hidden', s === 3);
+  document.getElementById('ibtn-next').textContent = s === 1 ? '下一步' : s === 2 ? '重新检查' : '完成';
+}
+function inext() {
+  if (istep === 1) igo(2);
+  else if (istep === 2) igo(3);
+  else UI.closeModal('import-modal');
+}
+UI.init();
+</script>
+</body>
+</html>

@@ -18,6 +18,7 @@ import (
 	"xcpc-hub/server/internal/cds"
 	"xcpc-hub/server/internal/control"
 	"xcpc-hub/server/internal/pdfutil"
+	"xcpc-hub/server/internal/printtpl"
 	"xcpc-hub/server/internal/scan"
 	"xcpc-hub/server/internal/storage"
 )
@@ -74,6 +75,22 @@ func DefaultTemplate() DefaultReceiptTemplate {
 
 // HandleFirstSolveAC is invoked atomically whenever an AC judgement arrives on the CDS engine.
 func (s *Service) HandleFirstSolveAC(contestID, submissionID, teamID, problemID string, isFirstBlood bool) {
+	// Respect participation_way & balloon_config scope/issuer (Doc 14 §B.2 & §D.2.2, F-GP-01, F-CL-09)
+	var pWay, balCfgRaw string
+	_ = s.Store.DB.QueryRow(`SELECT COALESCE(participation_way,'offline') FROM teams WHERE contest_id=? AND id=?`, contestID, teamID).Scan(&pWay)
+	_ = s.Store.DB.QueryRow(`SELECT COALESCE(balloon_config,'{}') FROM contests WHERE id=?`, contestID).Scan(&balCfgRaw)
+	var balCfg struct {
+		IncludeOnline bool   `json:"include_online"`
+		Issuer        string `json:"issuer"` // local | xcpc-tools
+	}
+	_ = json.Unmarshal([]byte(balCfgRaw), &balCfg)
+	if pWay == "online" && !balCfg.IncludeOnline {
+		return
+	}
+	if balCfg.Issuer == "xcpc-tools" {
+		return
+	}
+
 	var probLabel, rgb, colorName string
 	err := s.Store.DB.QueryRow(`SELECT label, rgb, color_name FROM problems WHERE contest_id=? AND id=?`,
 		contestID, problemID).Scan(&probLabel, &rgb, &colorName)
@@ -150,6 +167,9 @@ func (s *Service) MarkBalloonPrinted(taskID string) error {
 		`, now, now, taskID)
 	} else if curStatus == "PENDING" {
 		_, err = s.Store.DB.Exec(`UPDATE balloon_tasks SET status='PRINTED', printed_at=? WHERE id=?`, now, taskID)
+	} else if curStatus == "CLAIMED" {
+		// 打印前就被领取/改派的任务：只补记打印时间，保持“派送中”
+		_, err = s.Store.DB.Exec(`UPDATE balloon_tasks SET printed_at=COALESCE(printed_at, ?) WHERE id=?`, now, taskID)
 	}
 	s.Bus.PublishSystem(bus.SystemEvent{ContestID: contestID, Topic: "balloon", Payload: s.GetBalloonTaskDetail(taskID)})
 	return err
@@ -161,10 +181,16 @@ func (s *Service) MarkBalloonDelivered(taskID, riderID string) error {
 		return err
 	}
 	now := time.Now().Format(time.RFC3339)
-	_, err := s.Store.DB.Exec(`
-		UPDATE balloon_tasks SET status='DELIVERED', rider_id=CASE WHEN ? != '' THEN ? ELSE rider_id END, delivered_at=?
-		WHERE id=?
-	`, riderID, riderID, now, taskID)
+	// 不改写领取人（rider_id），确认送达的人另记 delivered_by：撤销送达时才能正确退回原状态
+	res, err := s.Store.DB.Exec(`
+		UPDATE balloon_tasks SET status='DELIVERED', delivered_by=?, delivered_at=?
+		WHERE id=? AND status != 'DELIVERED'
+	`, riderID, now, taskID)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n == 0 {
+			return errors.New("该气球已送达")
+		}
+	}
 	s.Bus.PublishSystem(bus.SystemEvent{ContestID: contestID, Topic: "balloon", Payload: s.GetBalloonTaskDetail(taskID)})
 	return err
 }
@@ -211,7 +237,7 @@ func (s *Service) SetBalloonPrintPaused(contestID, roomID string, paused bool) (
 
 	flushed := 0
 	if !paused && s.CtrlHub != nil {
-		rows, err := s.Store.DB.Query(`SELECT id, room_id FROM balloon_tasks WHERE contest_id=? AND status='PENDING' ORDER BY created_at ASC`, contestID)
+		rows, err := s.Store.DB.Query(`SELECT id, room_id FROM balloon_tasks WHERE contest_id=? AND printed_at IS NULL AND status IN ('PENDING','CLAIMED') ORDER BY created_at ASC`, contestID)
 		if err == nil {
 			var ids []struct{ id, room string }
 			for rows.Next() {
@@ -262,15 +288,15 @@ func (s *Service) GetReceiptTemplate(contestID string) json.RawMessage {
 }
 
 func (s *Service) GetBalloonTaskDetail(taskID string) map[string]interface{} {
-	var id, cid, subID, tid, pid, plabel, rgb, cname, rid, rname, scode, status, rider, scanCode, cat string
+	var id, cid, subID, tid, pid, plabel, rgb, cname, rid, rname, scode, status, rider, scanCode, cat, failReason string
 	var fb, reprints int
 	var pat, dat sql.NullString
 	err := s.Store.DB.QueryRow(`
 		SELECT id, contest_id, submission_id, team_id, problem_id, problem_label, rgb, color_name,
-		       room_id, room_name, seat_code, is_first_blood, status, rider_id, reprint_count, scan_code,
-		       created_at, printed_at, delivered_at
+		       room_id, room_name, seat_code, is_first_blood, status, CASE WHEN status = 'DELIVERED' AND rider_id = '' THEN COALESCE(delivered_by,'') ELSE rider_id END, reprint_count, scan_code,
+		       created_at, printed_at, delivered_at, COALESCE(fail_reason,'')
 		FROM balloon_tasks WHERE id=?
-	`, taskID).Scan(&id, &cid, &subID, &tid, &pid, &plabel, &rgb, &cname, &rid, &rname, &scode, &fb, &status, &rider, &reprints, &scanCode, &cat, &pat, &dat)
+	`, taskID).Scan(&id, &cid, &subID, &tid, &pid, &plabel, &rgb, &cname, &rid, &rname, &scode, &fb, &status, &rider, &reprints, &scanCode, &cat, &pat, &dat, &failReason)
 	if err != nil {
 		return nil
 	}
@@ -304,6 +330,7 @@ func (s *Service) GetBalloonTaskDetail(taskID string) map[string]interface{} {
 		"created_at":     cat,
 		"printed_at":     pat.String,
 		"delivered_at":   dat.String,
+		"fail_reason":    failReason,
 	}
 }
 
@@ -313,8 +340,24 @@ func (s *Service) SubmitCodePrint(contestID, teamID, filename, language, sourceC
 		return nil, errors.New("source code is empty")
 	}
 	var maxPages, cooldownSec int
-	_ = s.Store.DB.QueryRow(`SELECT code_print_max_pages, code_print_cooldown_sec FROM contests WHERE id=?`,
-		contestID).Scan(&maxPages, &cooldownSec)
+	var cfgRaw string
+	_ = s.Store.DB.QueryRow(`SELECT code_print_max_pages, code_print_cooldown_sec, COALESCE(print_config,'') FROM contests WHERE id=?`,
+		contestID).Scan(&maxPages, &cooldownSec, &cfgRaw)
+	// 控制台“代码打印 → 规则设置”保存在 print_config；旧字段作为兜底
+	cfg := struct {
+		MaxTeamPages   int   `json:"max_team_pages"`
+		MaxSinglePages int   `json:"max_single_pages"`
+		CoverPage      *bool `json:"cover_page"`
+		CooldownSec    int   `json:"cooldown_sec"`
+	}{}
+	_ = json.Unmarshal([]byte(cfgRaw), &cfg)
+	if cfg.MaxTeamPages > 0 {
+		maxPages = cfg.MaxTeamPages
+	}
+	if cfg.CooldownSec > 0 {
+		cooldownSec = cfg.CooldownSec
+	}
+	withCover := cfg.CoverPage == nil || *cfg.CoverPage
 	if maxPages <= 0 {
 		maxPages = 50
 	}
@@ -332,6 +375,9 @@ func (s *Service) SubmitCodePrint(contestID, teamID, filename, language, sourceC
 		FROM print_jobs WHERE contest_id=? AND team_id=? AND status != 'REJECTED'
 	`, contestID, teamID).Scan(&usedPages, &lastCreated)
 
+	if cfg.MaxSinglePages > 0 && estPages > cfg.MaxSinglePages {
+		return nil, fmt.Errorf("单次打印不能超过 %d 页（本次约 %d 页），请拆分后再提交", cfg.MaxSinglePages, estPages)
+	}
 	if usedPages+estPages > maxPages {
 		return nil, fmt.Errorf("超出单队打印总页数上限 (%d/%d 页)", usedPages, maxPages)
 	}
@@ -360,7 +406,8 @@ func (s *Service) SubmitCodePrint(contestID, teamID, filename, language, sourceC
 	pdfRel := fmt.Sprintf("/api/v1/prints/%s/pdf", jobID)
 	pdfDisk := filepath.Join(pdfsDir, jobID+".pdf")
 
-	if pdfBytes, err := renderCodePrintPDF(jobID, roomName, seatCode, teamID, teamName, filename, language, scanCode, lines); err == nil {
+	coverTpl, _ := printtpl.LoadCover(s.Store.DB, contestID)
+	if pdfBytes, err := RenderCodePrintPDF(coverTpl, jobID, roomName, seatCode, teamID, teamName, filename, language, scanCode, lines, withCover); err == nil {
 		_ = os.WriteFile(pdfDisk, pdfBytes, 0644)
 	}
 
@@ -510,70 +557,109 @@ func (s *Service) ReprintCodeJob(jobID string) (map[string]interface{}, error) {
 	return payload, nil
 }
 
-func renderCodePrintPDF(jobID, roomName, seatCode, teamID, teamName, filename, language, scanCode string, lines []string) ([]byte, error) {
+// RenderCodePrintPDF 按封面模板渲染代码打印 PDF（也用于模板编辑页的预览）
+func RenderCodePrintPDF(tpl printtpl.CoverTemplate, jobID, roomName, seatCode, teamID, teamName, filename, language, scanCode string, lines []string, withCover bool) ([]byte, error) {
 	pdf := gofpdf.New("P", "mm", "A4", "")
 	pdf.SetAutoPageBreak(true, 14)
-	pdf.AddPage()
 	fontFam, hasCJK := pdfutil.BindCJKFont(pdf)
-
-	// Big Cover Banner Header for fast runner delivery
-	pdf.SetFillColor(240, 244, 255)
-	pdf.Rect(10, 10, 190, 36, "FD")
-	pdf.SetTextColor(15, 23, 42)
-	pdf.SetFont(fontFam, "B", 22)
-	pdf.SetXY(14, 13)
-	seatBanner := "SEAT: " + seatCode
-	if roomName != "" {
-		seatBanner = roomName + "  " + seatCode
-	}
+	var conv func(string) string
 	if !hasCJK {
-		seatBanner = toASCIIPrintable(seatBanner)
+		conv = toASCIIPrintable
 	}
-	pdf.CellFormat(148, 11, seatBanner, "", 0, "L", false, 0, "")
-	pdf.SetFont(fontFam, "", 10)
-	pdf.SetXY(14, 26)
-	teamHeader := fmt.Sprintf("队伍: %s (%s) | 文件: %s (%s)", teamName, teamID, filename, language)
-	if !hasCJK {
-		teamHeader = fmt.Sprintf("Job: %s | Team: %s | File: %s (%s)", jobID, teamID, filename, language)
+	if tpl.Footer != "" {
+		footer := tpl.Footer
+		pdf.SetFooterFunc(func() {
+			pdf.SetY(-10)
+			pdf.SetFont(fontFam, "", 8)
+			pdf.SetTextColor(100, 116, 139)
+			txt := printtpl.Expand(footer, map[string]string{"seat": seatCode, "room": roomName, "team": teamName, "team_id": teamID, "file": filename, "lang": language, "job": jobID})
+			if conv != nil {
+				txt = conv(txt)
+			}
+			pdf.CellFormat(0, 5, fmt.Sprintf("%s    %d", txt, pdf.PageNo()), "", 0, "C", false, 0, "")
+		})
 	}
-	pdf.CellFormat(148, 6, teamHeader, "", 0, "L", false, 0, "")
-	pdf.SetXY(14, 34)
-	subHeader := "打印时间: " + time.Now().Format("15:04:05") + " | 扫码核销派送或卡纸一键重打"
-	if !hasCJK {
-		subHeader = "Printed at: " + time.Now().Format("15:04:05") + " | Scan QR to confirm delivery or reprint"
+	pdf.AddPage()
+	vars := map[string]string{
+		"seat": seatCode, "room": roomName, "team": teamName, "team_id": teamID, "file": filename, "lang": language,
+		"time": time.Now().Format("15:04:05"), "job": jobID, "pages": fmt.Sprint(len(lines)),
 	}
-	pdf.CellFormat(148, 6, subHeader, "", 0, "L", false, 0, "")
+	if seatCode == "UNASSIGNED" {
+		vars["seat"] = "未排座"
+	}
+	codeTop := 52.0
+	if !withCover {
+		// 不打印封面：只保留一行机位抬头和小二维码（派送核销仍需扫码）
+		head := printtpl.Expand(tpl.CompactHeader, vars)
+		if conv != nil {
+			head = conv(head)
+		}
+		pdf.SetTextColor(15, 23, 42)
+		pdf.SetFont(fontFam, "B", 12)
+		pdf.SetXY(10, 10)
+		pdf.CellFormat(170, 8, head, "B", 0, "L", false, 0, "")
+		if tpl.CompactQR {
+			if qrBytes, err := scan.RenderQRPNG(scanCode, 120); err == nil {
+				opt := gofpdf.ImageOptions{ImageType: "PNG", ReadDpi: true}
+				pdf.RegisterImageOptionsReader("prt_qr", opt, bytes.NewReader(qrBytes))
+				pdf.ImageOptions("prt_qr", 184, 6, 16, 16, false, opt, 0, "")
+			}
+		}
+		codeTop = 24
+	} else {
+		bannerH := tpl.BannerH
+		if tpl.BannerColor != "" {
+			bg := printtpl.RGB(tpl.BannerColor, [3]int{240, 244, 255})
+			pdf.SetFillColor(bg[0], bg[1], bg[2])
+			pdf.Rect(10, 10, printtpl.CoverWidth, bannerH, "F")
+		}
+		pdf.ClipRect(10, 10, printtpl.CoverWidth, bannerH, false)
+		printtpl.DrawElems(pdf, 10, 10, tpl.Elements, printtpl.DrawOpts{
+			FontFam: fontFam, Vars: vars, Conv: conv,
+			QR: func(qx, qy, size float64) {
+				if qrBytes, err := scan.RenderQRPNG(scanCode, 180); err == nil {
+					opt := gofpdf.ImageOptions{ImageType: "PNG", ReadDpi: true}
+					pdf.RegisterImageOptionsReader("prt_qr", opt, bytes.NewReader(qrBytes))
+					pdf.ImageOptions("prt_qr", qx, qy, size, size, false, opt, 0, "")
+				}
+			},
+		})
+		pdf.ClipEnd()
+		codeTop = 10 + bannerH + 6
+	}
 
-	if qrBytes, err := scan.RenderQRPNG(scanCode, 180); err == nil {
-		opt := gofpdf.ImageOptions{ImageType: "PNG", ReadDpi: true}
-		pdf.RegisterImageOptionsReader("prt_qr", opt, bytes.NewReader(qrBytes))
-		pdf.ImageOptions("prt_qr", 168, 12, 29, 29, false, opt, 0, "")
+	pdf.SetXY(10, codeTop)
+	pdf.SetFont(fontFam, "", tpl.CodeFontSize)
+	lineH := tpl.CodeFontSize * 0.3528 * 1.45
+	maxChars := int(190 / (tpl.CodeFontSize * 0.3528 * 0.6))
+	if tpl.ShowLineNumbers {
+		maxChars -= 7
 	}
-
-	pdf.SetXY(10, 52)
-	pdf.SetFont(fontFam, "", 9)
 	for i, rawLine := range lines {
-		line := strings.ReplaceAll(strings.TrimRight(rawLine, "\r"), "\t", "    ")
-		if !hasCJK {
-			line = toASCIIPrintable(line)
+		line := strings.ReplaceAll(strings.TrimRight(rawLine, ""), "	", "    ")
+		if conv != nil {
+			line = conv(line)
 		}
 		trimmed := strings.TrimSpace(line)
-		// Syntax-aware color coding: comments green, preprocessor purple, keywords navy, normal slate
-		switch {
-		case strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "# "):
-			pdf.SetTextColor(21, 128, 61)
-		case strings.HasPrefix(trimmed, "#include") || strings.HasPrefix(trimmed, "#define") || strings.HasPrefix(trimmed, "import ") || strings.HasPrefix(trimmed, "package "):
-			pdf.SetTextColor(126, 34, 206)
-		case hasLeadingKeyword(trimmed):
-			pdf.SetTextColor(29, 78, 216)
-		default:
-			pdf.SetTextColor(15, 23, 42)
+		pdf.SetTextColor(15, 23, 42)
+		if tpl.SyntaxColor {
+			switch {
+			case strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "# "):
+				pdf.SetTextColor(21, 128, 61)
+			case strings.HasPrefix(trimmed, "#include") || strings.HasPrefix(trimmed, "#define") || strings.HasPrefix(trimmed, "import ") || strings.HasPrefix(trimmed, "package "):
+				pdf.SetTextColor(126, 34, 206)
+			case hasLeadingKeyword(trimmed):
+				pdf.SetTextColor(29, 78, 216)
+			}
 		}
 		runes := []rune(line)
-		if len(runes) > 96 {
-			line = string(runes[:96]) + "..."
+		if maxChars > 10 && len(runes) > maxChars {
+			line = string(runes[:maxChars]) + "..."
 		}
-		pdf.CellFormat(190, 4.6, fmt.Sprintf("%4d | %s", i+1, line), "", 1, "L", false, 0, "")
+		if tpl.ShowLineNumbers {
+			line = fmt.Sprintf("%4d | %s", i+1, line)
+		}
+		pdf.CellFormat(190, lineH, line, "", 1, "L", false, 0, "")
 	}
 	pdf.SetTextColor(15, 23, 42)
 

@@ -18,6 +18,7 @@ struct ServiceRuntime {
     proxy_addr: String,
     apply_os: bool,
     backend_name: &'static str,
+    os_policy_result: Option<bool>,
     last_client_heartbeat: Instant,
     tamper_heal_count: u32,
 }
@@ -124,11 +125,6 @@ fn handle_ipc_client(stream: TcpStream, rt: Arc<Mutex<ServiceRuntime>>) {
             } else if let Some(hub) = trimmed.strip_prefix("HUB:") {
                 gate.policy.hub_host = policy::strip_port(hub.trim()).to_string();
                 need_reapply = true;
-            } else if let Some(port_s) = trimmed.strip_prefix("HLS_PORT:") {
-                if let Ok(p) = port_s.trim().parse::<u16>() {
-                    gate.policy.hls_listen_port = p;
-                    need_reapply = true;
-                }
             } else if let Some(learn) = trimmed.strip_prefix("LEARNING:") {
                 gate.policy.learning_passthrough = learn.trim().eq_ignore_ascii_case("ON");
                 need_reapply = true;
@@ -158,7 +154,11 @@ fn handle_ipc_client(stream: TcpStream, rt: Arc<Mutex<ServiceRuntime>>) {
                 need_reapply = true;
             } else if trimmed == "RESTORE" {
                 gate.policy.enforce_mode = EnforceMode::Disabled;
-                need_reapply = true;
+                if srv.apply_os {
+                    let _ = firewall::restore_os_state(&srv.proxy_addr);
+                }
+                srv.os_policy_result = None;
+                need_reapply = false;
             }
 
             if trimmed == "DRAIN_EVENTS" {
@@ -172,15 +172,16 @@ fn handle_ipc_client(stream: TcpStream, rt: Arc<Mutex<ServiceRuntime>>) {
                     .collect();
                 format!("{{\"ok\":true,\"domains\":[{}]}}", doms.join(","))
             } else {
-                if need_reapply {
-                    let (backend, _) =
-                        firewall::apply_os_policy(&gate.policy, &srv.proxy_addr, srv.apply_os);
-                    srv.backend_name = backend;
+                let active = gate.policy.is_actively_blocking();
+                if srv.apply_os && need_reapply && (active || srv.os_policy_result.is_some()) {
+                    let applied = firewall::apply_os_policy(&gate.policy, &srv.proxy_addr);
+                    srv.os_policy_result = if active || !applied { Some(applied) } else { None };
                 }
                 format!(
-                    "{{\"ok\":true,\"stage\":\"{}\",\"enforced\":{},\"learning\":{},\"policy_version\":{},\"backend\":\"{}\",\"proxy\":\"{}\",\"blocked\":{},\"allowed\":{},\"tamper_heals\":{}}}",
+                    "{{\"ok\":true,\"stage\":\"{}\",\"enforced\":{},\"apply_failed\":{},\"learning\":{},\"policy_version\":{},\"backend\":\"{}\",\"proxy\":\"{}\",\"blocked\":{},\"allowed\":{},\"tamper_heals\":{}}}",
                     gate.policy.exam_stage,
-                    gate.policy.is_actively_blocking(),
+                    active && srv.os_policy_result == Some(true),
+                    srv.os_policy_result == Some(false),
                     gate.policy.learning_passthrough,
                     gate.policy.policy_version,
                     srv.backend_name,
@@ -200,6 +201,7 @@ fn main() {
     let mut ipc_addr = "127.0.0.1:19528".to_string();
     let mut proxy_bind = "127.0.0.1:19530".to_string();
     let mut apply_os = env::var("XCPC_GUARD_APPLY_OS").map(|v| v == "1").unwrap_or(false);
+    let mut restore_only = false;
 
     let args: Vec<String> = env::args().collect();
     for i in 0..args.len() {
@@ -209,7 +211,14 @@ fn main() {
             proxy_bind = args[i + 1].clone();
         } else if args[i] == "--apply-os" {
             apply_os = true;
+        } else if args[i] == "--restore-only" {
+            restore_only = true;
         }
+    }
+
+    if restore_only {
+        let _ = firewall::restore_os_state(&proxy_bind);
+        return;
     }
 
     let gate = Arc::new(Mutex::new(GateSharedState {
@@ -227,11 +236,12 @@ fn main() {
         gate: Arc::clone(&gate),
         proxy_addr: bound_proxy.clone(),
         apply_os,
-        backend_name: if cfg!(target_os = "linux") {
-            "ufw+sni_gateway"
-        } else {
-            "wfp_advfw+sni_gateway"
+        backend_name: match (apply_os, env::consts::OS) {
+            (true, "linux") => "ufw+sni_gateway",
+            (true, "windows") => "wfp_advfw+sni_gateway",
+            _ => "sni_gateway_only",
         },
+        os_policy_result: None,
         last_client_heartbeat: Instant::now(),
         tamper_heal_count: 0,
     }));
@@ -241,8 +251,13 @@ fn main() {
     thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(2));
         let mut srv = rt_watch.lock().unwrap();
+        if srv.os_policy_result != Some(true) {
+            continue;
+        }
         let pol_clone = srv.gate.lock().unwrap().policy.clone();
-        if firewall::detect_tamper_and_heal(&pol_clone, &srv.proxy_addr, srv.apply_os) {
+        let Some(healed) = firewall::detect_tamper_and_heal(&pol_clone, &srv.proxy_addr) else { continue };
+        srv.os_policy_result = Some(healed);
+        if healed {
             srv.tamper_heal_count += 1;
             let mut g = srv.gate.lock().unwrap();
             g.audit_events.push(
@@ -284,7 +299,8 @@ mod tests {
             gate: Arc::clone(&gate),
             proxy_addr: "127.0.0.1:19530".to_string(),
             apply_os: false,
-            backend_name: "wfp_advfw+sni_gateway",
+            backend_name: "sni_gateway_only",
+            os_policy_result: None,
             last_client_heartbeat: Instant::now(),
             tamper_heal_count: 0,
         }));
@@ -304,7 +320,9 @@ mod tests {
         writeln!(cli, "STAGE:RUNNING").unwrap();
         let mut line = String::new();
         rdr.read_line(&mut line).unwrap();
-        assert!(line.contains("\"enforced\":true"));
+        assert!(line.contains("\"enforced\":false"));
+        assert!(line.contains("\"apply_failed\":false"));
+        assert!(line.contains("\"backend\":\"sni_gateway_only\""));
 
         line.clear();
         writeln!(

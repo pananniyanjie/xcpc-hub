@@ -12,9 +12,11 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest.mock import patch
 
-from agent.control_ws import WS_GUID, ControlPlaneAgent, StdlibWebSocketClient
+from agent.control_ws import WS_GUID, ControlPlaneAgent, MaintenancePinUnavailableError, StdlibWebSocketClient
 from printer.escpos_driver import (
     ESC_INIT,
     FS_CHINESE_ON,
@@ -26,6 +28,7 @@ from printer.escpos_driver import (
     Tcp9100Backend,
     build_balloon_escpos_bytes,
 )
+from printer.audio_announcer import AudioAnnouncer
 from printer.pdf_spooler import PdfLaserSpooler
 from printer.template_renderer import (
     ReceiptTemplate,
@@ -250,6 +253,34 @@ class TestTemplateRendererAndControlAgent(unittest.TestCase):
         bars = build_code128_bars("bal_9f8a21c0")
         self.assertGreater(len(bars), 20)
 
+    def test_maintenance_pin_uses_live_value_or_same_contest_offline_cache(self) -> None:
+        store = LocalStore(":memory:")
+        self.addCleanup(store.close)
+        coord = PrintCoordinator(store=store, escpos_dispatcher=EscPosDispatcher("memory"))
+        agent = ControlPlaneAgent(coordinator=coord, server_url="https://fixture.invalid", contest_id="first")
+
+        with patch.object(agent, "_http_json", return_value={"client_admin_pin": "fixture-one"}) as request:
+            self.assertTrue(agent.verify_admin_pin("fixture-one"))
+            request.assert_called_once_with("GET", "/api/v1/contests/first/client-admin-pin", timeout=2.0)
+            request.return_value = {"client_admin_pin": "测试fixture-two"}
+            self.assertFalse(agent.verify_admin_pin("fixture-one"))
+            self.assertTrue(agent.verify_admin_pin(" 测试fixture-two "))
+
+            request.side_effect = TimeoutError()
+            self.assertTrue(agent.verify_admin_pin("测试fixture-two"))
+            agent.apply_connection(agent.server_url, "second", "")
+            with self.assertRaisesRegex(MaintenancePinUnavailableError, "还没有当前赛事"):
+                agent.verify_admin_pin("测试fixture-two")
+
+            agent.apply_connection("https://other-fixture.invalid", "first", "")
+            with self.assertRaisesRegex(MaintenancePinUnavailableError, "还没有当前赛事"):
+                agent.verify_admin_pin("测试fixture-two")
+
+            agent.apply_connection("https://fixture.invalid", "first", "")
+            request.side_effect = urllib.error.HTTPError(agent.server_url, 401, "unauthorized", {}, None)
+            with self.assertRaisesRegex(MaintenancePinUnavailableError, "凭据"):
+                agent.verify_admin_pin("测试fixture-two")
+
     def test_control_agent_commands_pdf_spooler_and_ws_handshake(self) -> None:
         printed_hits: list[str] = []
         fake_pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"
@@ -431,6 +462,35 @@ class TestTemplateRendererAndControlAgent(unittest.TestCase):
 
         self.assertEqual(json.loads(received_client_msg[0])["kind"], "HELLO")
         self.assertEqual(json.loads(msg)["action"], "SET_PAUSE")
+
+    def test_audio_announcer_first_blood_and_remote_mute(self) -> None:
+        store = LocalStore(":memory:")
+        escpos = EscPosDispatcher("memory")
+        audio = AudioAnnouncer(muted=False, dry_run=True)
+        coord = PrintCoordinator(store=store, escpos_dispatcher=escpos, audio_announcer=audio)
+        agent = ControlPlaneAgent(coordinator=coord, server_url="http://127.0.0.1:8080")
+
+        coord.handle_balloon_task(
+            {"id": "bal_a1", "seat_code": "A-01", "problem_label": "A", "color_name": "红", "is_first_blood": False}
+        )
+        coord.handle_balloon_task(
+            {"id": "bal_b1", "seat_code": "B-02", "problem_label": "B", "color_name": "金", "is_first_blood": True}
+        )
+        self.assertEqual(len(audio.history), 2)
+        self.assertEqual(audio.history[0].kind, "normal")
+        self.assertEqual(audio.history[1].kind, "first_blood")
+        self.assertIn("全场首杀", audio.history[1].text)
+
+        ack = agent.handle_command_frame(
+            {"kind": "CMD", "msg_id": "m1", "action": "SET_AUDIO_MUTE", "payload": {"muted": True}}
+        )
+        assert ack is not None
+        self.assertTrue(audio.muted)
+        coord.handle_balloon_task(
+            {"id": "bal_c1", "seat_code": "C-03", "problem_label": "C", "color_name": "蓝", "is_first_blood": False}
+        )
+        self.assertEqual(len(audio.history), 2)
+        store.close()
 
 
 if __name__ == "__main__":

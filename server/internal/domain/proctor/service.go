@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -31,20 +32,26 @@ type Service struct {
 	Bus             *bus.EventBus
 	CtrlHub         *control.Hub
 	SuperPassSecret string
+	now             func() time.Time
+	OnAlertCreated  func(contestID, teamID, seatCode, deviceID, severity, title string)
+	// OnAlertHit 同一告警在去重窗口内再次命中（持续型事件仍在发生），用于延长事件录制（06 §5.3）。
+	OnAlertHit func(contestID, teamID, alertID string)
 }
 
-func NewService(store *storage.Store, evBus *bus.EventBus, cdsEng *cds.Engine, ctrlHub *control.Hub, superPass string) *Service {
+func NewService(store *storage.Store, evBus *bus.EventBus, cdsEng *cds.Engine, ctrlHub *control.Hub, superPass string, now func() time.Time) *Service {
 	svc := &Service{
 		Store:           store,
 		Bus:             evBus,
 		CtrlHub:         ctrlHub,
 		SuperPassSecret: superPass,
+		now:             now,
 	}
 	if cdsEng != nil {
 		cdsEng.OnSubAudit = svc.CheckSubmissionIPAnomaly
 	}
 	if ctrlHub != nil {
 		ctrlHub.SetEventHandler(svc.HandleClientControlEvent)
+		ctrlHub.SetPresenceHandler(svc.handleDevicePresence)
 	}
 	return svc
 }
@@ -99,15 +106,19 @@ func (s *Service) AdvanceCheckinStage(contestID, teamID, targetStage string, ver
 		}
 	}
 
-	now := time.Now().Format(time.RFC3339)
 	checkedAt := sql.NullString{}
-	if targetStage == "COUNTDOWN_LOCKED" || targetStage == "RUNNING" {
-		checkedAt = sql.NullString{String: now, Valid: true}
+	if checkinComplete(targetStage) {
+		checkedAt = sql.NullString{String: s.now().Format(time.RFC3339Nano), Valid: true}
 	}
 	_, err = s.Store.DB.Exec(`
-		UPDATE teams SET checkin_stage=?, checked_in_at=COALESCE(?, checked_in_at)
+		UPDATE teams SET
+		    checked_in_at = CASE
+		        WHEN checkin_stage IN ('COUNTDOWN_LOCKED', 'RUNNING') THEN COALESCE(NULLIF(checked_in_at, ''), ?, checked_in_at)
+		        ELSE COALESCE(?, checked_in_at)
+		    END,
+		    checkin_stage = ?
 		WHERE contest_id=? AND id=?
-	`, targetStage, checkedAt, contestID, teamID)
+	`, checkedAt, checkedAt, targetStage, contestID, teamID)
 	if err != nil {
 		return "", err
 	}
@@ -239,96 +250,74 @@ func (s *Service) CheckSubmissionIPAnomaly(contestID, submissionID, teamID, clie
 	}
 }
 
-// ScanAbnormalOffline detects single-PC cable-pull (when >=70% of peers in the same room remain online while an active contestant PC drops offline).
-func (s *Service) ScanAbnormalOffline(contestID string) int {
-	var stage string
-	if err := s.Store.DB.QueryRow(`SELECT exam_stage FROM contests WHERE id=?`, contestID).Scan(&stage); err != nil || stage != "RUNNING" {
-		return 0
-	}
-	rows, err := s.Store.DB.Query(`
-		SELECT d.client_id, d.room_id, COALESCE(st.seat_code, ''), COALESCE(sa.team_id, ''), d.status, d.last_seen_at
-		FROM devices d
-		LEFT JOIN seats st ON st.id = d.seat_id
-		LEFT JOIN seat_assignments sa ON sa.contest_id = ? AND sa.seat_id = d.seat_id
-		WHERE d.client_type = 'exam' AND d.room_id != ''
-	`, contestID)
-	if err != nil {
-		return 0
-	}
-	defer rows.Close()
-
-	type devRec struct {
-		ClientID, RoomID, SeatCode, TeamID, Status, LastSeen string
-	}
-	byRoom := map[string][]devRec{}
-	for rows.Next() {
-		var dr devRec
-		if rows.Scan(&dr.ClientID, &dr.RoomID, &dr.SeatCode, &dr.TeamID, &dr.Status, &dr.LastSeen) == nil {
-			byRoom[dr.RoomID] = append(byRoom[dr.RoomID], dr)
-		}
-	}
-
-	alertsTriggered := 0
-	for roomID, list := range byRoom {
-		if len(list) < 2 {
-			continue
-		}
-		onlineCnt := 0
-		for _, d := range list {
-			if d.Status == "online" {
-				onlineCnt++
-			}
-		}
-		// Only flag single-PC offline if room network switch itself is healthy (>= 60% room online)
-		if float64(onlineCnt)/float64(len(list)) < 0.6 {
-			continue
-		}
-		for _, d := range list {
-			if d.Status != "online" && d.TeamID != "" {
-				_, created := s.RecordAlert(contestID, roomID, d.SeatCode, d.TeamID, d.ClientID, "HIGH", "ABNORMAL_OFFLINE",
-					fmt.Sprintf("比赛期间单机异常掉线，疑似拔网线或强退 (%s)", d.SeatCode),
-					map[string]string{"last_seen_at": d.LastSeen}, "", 0)
-				if created {
-					alertsTriggered++
-				}
-			}
-		}
-	}
-	return alertsTriggered
+// RecordAlert deduplicates identical alerts within 60 seconds to prevent alert storms,
+// respects per-team mute_similar dismissals (06 §3.1), and triggers 10m-backfill event recording (06 §5.3).
+func (s *Service) RecordAlert(contestID, roomID, seatCode, teamID, deviceID, severity, alertType, title string, detail interface{}, screenshotURL string, videoOffsetSec int) (string, bool) {
+	id, created, _ := s.recordAlert("", contestID, roomID, seatCode, teamID, deviceID, severity, alertType, title, detail, screenshotURL, videoOffsetSec)
+	return id, created
 }
 
-// RecordAlert deduplicates identical alerts within 60 seconds to prevent alert storms.
-func (s *Service) RecordAlert(contestID, roomID, seatCode, teamID, deviceID, severity, alertType, title string, detail interface{}, screenshotURL string, videoOffsetSec int) (string, bool) {
-	cutoff := time.Now().Add(-60 * time.Second).Format(time.RFC3339)
-	var existingID string
-	err := s.Store.DB.QueryRow(`
-		SELECT id FROM proctor_alerts
-		WHERE contest_id=? AND team_id=? AND alert_type=? AND title=? AND updated_at >= ?
-		LIMIT 1
-	`, contestID, teamID, alertType, title, cutoff).Scan(&existingID)
-
-	now := time.Now().Format(time.RFC3339)
-	if err == nil && existingID != "" {
-		_, _ = s.Store.DB.Exec(`UPDATE proctor_alerts SET hit_count = hit_count + 1, updated_at = ? WHERE id = ?`, now, existingID)
-		return existingID, false
+func (s *Service) recordAlert(id, contestID, roomID, seatCode, teamID, deviceID, severity, alertType, title string, detail interface{}, screenshotURL string, videoOffsetSec int) (string, bool, error) {
+	if teamID != "" {
+		var muted int
+		if err := s.Store.DB.QueryRow(`SELECT COUNT(*) FROM proctor_alerts WHERE contest_id=? AND team_id=? AND alert_type=? AND mute_similar=1`, contestID, teamID, alertType).Scan(&muted); err != nil {
+			return "", false, err
+		}
+		if muted > 0 {
+			return "", false, nil
+		}
+	}
+	now := time.Now()
+	nowText := now.Format(time.RFC3339)
+	insert := "INSERT OR IGNORE INTO"
+	if id == "" {
+		// Streaming detectors coalesce repeated hits. Journaled transitions each have their own ID.
+		cutoff := now.Add(-60 * time.Second).Format(time.RFC3339)
+		var existingID string
+		err := s.Store.DB.QueryRow(`
+			SELECT id FROM proctor_alerts
+			WHERE contest_id=? AND team_id=? AND alert_type=? AND title=? AND updated_at >= ?
+			LIMIT 1
+		`, contestID, teamID, alertType, title, cutoff).Scan(&existingID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", false, err
+		}
+		if existingID != "" {
+			if _, err := s.Store.DB.Exec(`UPDATE proctor_alerts SET hit_count = hit_count + 1, updated_at = ? WHERE id = ?`, nowText, existingID); err != nil {
+				return "", false, err
+			}
+			if s.OnAlertHit != nil {
+				s.OnAlertHit(contestID, teamID, existingID)
+			}
+			return existingID, false, nil
+		}
+		id = randID("alt")
+		insert = "INSERT INTO"
 	}
 
-	id := randID("alt")
 	detRaw, _ := json.Marshal(detail)
-	_, _ = s.Store.DB.Exec(`
-		INSERT INTO proctor_alerts (id, contest_id, room_id, seat_code, team_id, device_id, severity, alert_type, title, detail_json, screenshot_url, video_offset_sec, hit_count, status, created_at, updated_at)
+	result, err := s.Store.DB.Exec(storage.TranslateQueryForDriver(s.Store.Driver, insert+` proctor_alerts (id, contest_id, room_id, seat_code, team_id, device_id, severity, alert_type, title, detail_json, screenshot_url, video_offset_sec, hit_count, status, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'OPEN', ?, ?)
-	`, id, contestID, roomID, seatCode, teamID, deviceID, severity, alertType, title, string(detRaw), screenshotURL, videoOffsetSec, now, now)
+	`), id, contestID, roomID, seatCode, teamID, deviceID, severity, alertType, title, string(detRaw), screenshotURL, videoOffsetSec, nowText, nowText)
+	if err != nil {
+		return "", false, err
+	}
+	if n, err := result.RowsAffected(); n == 0 || err != nil {
+		return id, false, err
+	}
 
 	s.Bus.PublishSystem(bus.SystemEvent{
 		ContestID: contestID,
 		Topic:     "proctor",
 		Payload: map[string]interface{}{
 			"id": id, "room_id": roomID, "seat_code": seatCode, "team_id": teamID,
-			"severity": severity, "alert_type": alertType, "title": title, "video_offset_sec": videoOffsetSec, "created_at": now,
+			"severity": severity, "alert_type": alertType, "title": title, "video_offset_sec": videoOffsetSec, "created_at": nowText,
 		},
 	})
-	return id, true
+	if s.OnAlertCreated != nil {
+		s.OnAlertCreated(contestID, teamID, seatCode, deviceID, severity, title)
+	}
+	return id, true, nil
 }
 
 func (s *Service) CreateHelpdeskTicket(contestID, roomID, seatCode, teamID, deviceID, category, msg string) (string, error) {
@@ -393,11 +382,46 @@ func (s *Service) HandleClientControlEvent(client control.HelloPayload, frame co
 			Detail         map[string]interface{} `json:"detail"`
 		}
 		if json.Unmarshal(frame.Payload, &ev) == nil && ev.AlertType != "" {
+			kind := strings.TrimSpace(ev.AlertType)
+			if _, tracked := examActivityKinds[kind]; tracked {
+				if client.ClientType == "exam" && isCookieActivity(kind) {
+					if _, err := s.recordExamActivity(client.ContestID, client.ClientID, kind, s.now(), nil, ev.Detail, ev.VideoOffsetSec); err != nil {
+						log.Printf("[监考] 记录设备 %s 的 %s 失败：%v", client.ClientID, kind, err)
+					}
+				}
+				return
+			}
 			if ev.Severity == "" {
 				ev.Severity = "HIGH"
 			}
-			s.RecordAlert(client.ContestID, client.RoomID, ev.SeatCode, ev.TeamID, client.ClientID,
-				ev.Severity, ev.AlertType, ev.Title, ev.Detail, ev.ScreenshotURL, ev.VideoOffsetSec)
+			roomID := client.RoomID
+			seatCode := strings.TrimSpace(ev.SeatCode)
+			teamID := strings.TrimSpace(ev.TeamID)
+			if client.ClientID != "" && (roomID == "" || seatCode == "" || teamID == "") {
+				var dbRoom, dbSeatCode, dbTeam string
+				_ = s.Store.DB.QueryRow(`
+					SELECT COALESCE(st.room_id, d.room_id, ''), COALESCE(st.seat_code, ''), COALESCE(sa.team_id, '')
+					FROM devices d
+					LEFT JOIN seats st ON st.id = d.seat_id
+					LEFT JOIN seat_assignments sa ON sa.seat_id = d.seat_id AND sa.contest_id = COALESCE(NULLIF(?, ''), d.contest_id)
+					WHERE d.client_id = ?
+				`, client.ContestID, client.ClientID).Scan(&dbRoom, &dbSeatCode, &dbTeam)
+				if roomID == "" {
+					roomID = dbRoom
+				}
+				if seatCode == "" {
+					seatCode = dbSeatCode
+				}
+				if teamID == "" {
+					teamID = dbTeam
+				}
+			}
+			title := strings.TrimSpace(ev.Title)
+			if title == "" {
+				title = ev.AlertType
+			}
+			s.RecordAlert(client.ContestID, roomID, seatCode, teamID, client.ClientID,
+				ev.Severity, ev.AlertType, title, ev.Detail, ev.ScreenshotURL, ev.VideoOffsetSec)
 		}
 	}
 }

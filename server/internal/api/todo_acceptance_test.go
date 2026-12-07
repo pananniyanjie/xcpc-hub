@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"xcpc-hub/server/internal/config"
 	"xcpc-hub/server/internal/storage"
@@ -23,10 +24,14 @@ func newTestAPIServer(t *testing.T) (*Server, *http.ServeMux) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	cfg := config.Load()
+	// 每个测试独立的数据目录，避免录像、截图等文件跨测试 / 跨次运行残留
+	cfg.DataDir = t.TempDir()
 	srv, err := NewServer(cfg, st)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
+	// Keep anti-flap grace short in acceptance tests so ws.Close() assertions finish quickly.
+	srv.CtrlHub.SetDisconnectGrace(120 * time.Millisecond)
 	mux := http.NewServeMux()
 	srv.RegisterAllRoutes(mux)
 	return srv, mux
@@ -196,8 +201,8 @@ func TestOpenAPICoverageAndScopedTokenEnforcement(t *testing.T) {
 	}
 
 	// Seed scoped test accounts cleanly
-	_, _ = srv.Store.DB.Exec(`INSERT INTO portal_users (id, username, password_hash, role, room_scopes, api_token, display_name, created_at) VALUES ('u_coach', 'coach_t', 'h', 'coach', '[]', 'tok_test_coach', 'Coach', '2026-11-30T00:00:00Z')`)
-	_, _ = srv.Store.DB.Exec(`INSERT INTO portal_users (id, username, password_hash, role, room_scopes, api_token, display_name, created_at) VALUES ('u_bal', 'bal_t', 'h', 'balloon', '[]', 'tok_test_balloon', 'Balloon', '2026-11-30T00:00:00Z')`)
+	seedStaffAccount(t, srv.Store, "u_coach", "coach_t", "tok_test_coach", "role_coach", "", nil)
+	seedStaffAccount(t, srv.Store, "u_bal", "bal_t", "tok_test_balloon", "role_balloon_coord", "", nil)
 
 	// 4. Coach role rejected with 403 on staff endpoint
 	reqCoach := httptest.NewRequest("GET", "/api/v1/contests/"+cid+"/proctor/alerts", nil)
@@ -226,10 +231,7 @@ func TestOpenAPICoverageAndScopedTokenEnforcement(t *testing.T) {
 	}
 
 	// 6. Room-scoped proctor token allowed on room_302, forbidden on room_303
-	_, _ = srv.Store.DB.Exec(`
-		INSERT INTO portal_users (id, username, password_hash, role, room_scopes, api_token, display_name, created_at)
-		VALUES ('usr_proc_302', 'proc302', 'h', 'proctor', '["room_302"]', 'tok_proc_302', '302监考', '2026-11-30T00:00:00Z')
-	`)
+	seedStaffAccount(t, srv.Store, "usr_proc_302", "proc302", "tok_proc_302", "role_proctor", "", []string{"room_302"})
 	reqRoomOK := httptest.NewRequest("GET", "/api/v1/contests/"+cid+"/proctor/alerts?room_id=room_302", nil)
 	reqRoomOK.Header.Set("Authorization", "Bearer tok_proc_302")
 	rec = httptest.NewRecorder()
@@ -378,7 +380,10 @@ func TestWave3MaterialsCheckinGuardAndCertVerify(t *testing.T) {
 	// 3. Certificate issuance & public verification (valid vs forged)
 	_ = srv.CDS.IngestUpstreamEvent(cid, "submissions", strPtr("s1"), []byte(`{"id":"s1","team_id":"M01","problem_id":"prob_A","language_id":"cpp","time":"2026-11-30T09:10:00+08:00","contest_time":"0:10:00.000"}`))
 	_ = srv.CDS.IngestUpstreamEvent(cid, "judgements", strPtr("j1"), []byte(`{"id":"j1","submission_id":"s1","judgement_type_id":"AC","start_time":"2026-11-30T09:10:01+08:00","end_time":"2026-11-30T09:10:01+08:00"}`))
-	doPost("/api/v1/contests/mat2026/awards/compute", `{"scheme":"PRIZE","use_percentage":false,"tier1_quota":1}`)
+	// 证书只能在评奖结果正式发布后签发（P3 评奖发布流程）
+	if pub := doPost("/api/v1/contests/mat2026/awards/publish", `{"confirm":"发布","pools":[{"id":"pool_main_mat2026","name":"全部队伍","rule":{"scheme":"PRIZE","mode":"fixed","quotas":{"t1":1},"require_ac":true}}]}`); pub.Code != 200 {
+		t.Fatalf("publish awards failed: %d %s", pub.Code, pub.Body.String())
+	}
 	certRec := doPost("/api/v1/contests/mat2026/certificates/issue", `{}`)
 	if certRec.Code != 200 {
 		t.Fatalf("issue certs failed: %d %s", certRec.Code, certRec.Body.String())

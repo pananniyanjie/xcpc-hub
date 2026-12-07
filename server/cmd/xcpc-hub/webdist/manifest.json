@@ -1,0 +1,15 @@
+{
+  "name": "XCPC Hub 竞赛协同工作台",
+  "short_name": "XCPC Hub",
+  "start_url": "/m",
+  "display": "standalone",
+  "background_color": "#F5F6F8",
+  "theme_color": "#3370FF",
+  "icons": [
+    {
+      "src": "/brand/xcpc-logo.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

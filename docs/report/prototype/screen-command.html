@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>指挥大屏 · XCPC Hub 原型</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .top { position: absolute; left: 32px; right: 32px; top: 20px; height: 68px; display: flex; align-items: center; gap: 28px; z-index: 5; }
+  .top .title { font-size: 30px; font-weight: 700; letter-spacing: .2em; padding: 0 40px; position: absolute; left: 50%; transform: translateX(-50%); top: 6px; text-align: center; }
+  .top .title small { display: block; font-size: 14px; letter-spacing: .1em; color: #8fa8d0; font-weight: 400; margin-top: 2px; }
+  .top .title::before, .top .title::after { content: ""; position: absolute; top: 22px; width: 260px; height: 2px; background: linear-gradient(90deg, transparent, #00d2ff); }
+  .top .title::before { right: 100%; } .top .title::after { left: 100%; transform: scaleX(-1); }
+  .top .grp { display: flex; gap: 22px; align-items: center; font-size: 15px; }
+  .top .grp .k { color: #8fa8d0; font-size: 13px; }
+  .top .grp .v { font-size: 22px; }
+  .top .right { margin-left: auto; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border-radius: 13px; font-size: 14px; border: 1px solid rgba(34,227,154,.45); color: #22e39a; background: rgba(34,227,154,.08); }
+  .chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; }
+
+  .col { position: absolute; top: 104px; bottom: 24px; display: flex; flex-direction: column; gap: 20px; }
+  .c1 { left: 32px; width: 500px; } .c2 { left: 556px; width: 808px; } .c3 { right: 32px; width: 500px; }
+
+  /* 左 */
+  .ring-row { display: flex; align-items: center; gap: 24px; padding: 18px 22px; }
+  .ring { position: relative; width: 170px; height: 170px; flex: none; }
+  .ring svg { transform: rotate(-90deg); }
+  .ring .in { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; }
+  .ring .in b { font-size: 40px; line-height: 1; }
+  .ring .in small { display: block; color: #8fa8d0; font-size: 13px; margin-top: 4px; }
+  .kv { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 14px 10px; }
+  .kv div small { display: block; color: #8fa8d0; font-size: 13px; }
+  .kv div b { font-size: 28px; font-weight: 600; }
+  .chart { padding: 10px 16px 6px; }
+  .legend2 { display: flex; gap: 18px; font-size: 13px; color: #8fa8d0; padding: 8px 22px 0; }
+  .legend2 i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+  .thru { padding: 16px 22px; display: flex; flex-direction: column; gap: 18px; }
+  .thru .r .h { display: flex; justify-content: space-between; font-size: 15px; margin-bottom: 8px; }
+  .thru .bar { height: 10px; border-radius: 5px; background: rgba(64,158,255,.14); overflow: hidden; position: relative; }
+  .thru .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; background: linear-gradient(90deg, #1e90ff, #00d2ff); box-shadow: 0 0 12px rgba(0,210,255,.6); }
+  .thru .bar i.w { background: linear-gradient(90deg, #ff8a00, #ffb020); box-shadow: 0 0 12px rgba(255,176,32,.5); }
+  .thru .sub { font-size: 13px; color: #8fa8d0; margin-top: 6px; display: flex; justify-content: space-between; }
+
+  /* 中 */
+  .venue { flex: 1; display: flex; flex-direction: column; }
+  .vsum { display: grid; grid-template-columns: repeat(5, 1fr); padding: 16px 22px 6px; gap: 10px; }
+  .vsum div { text-align: center; padding: 10px 0; border: 1px solid rgba(64,158,255,.16); background: rgba(30,144,255,.05); }
+  .vsum div b { display: block; font-size: 32px; font-weight: 600; }
+  .vsum div small { color: #8fa8d0; font-size: 13px; }
+  .rooms { flex: 1; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 16px; padding: 16px 22px 22px; transition: all .6s var(--ease); }
+  .room { border: 1px solid rgba(64,158,255,.2); background: rgba(3,10,26,.5); padding: 12px 14px; display: flex; flex-direction: column; transition: all .6s var(--ease); position: relative; }
+  .room .rh { display: flex; justify-content: space-between; font-size: 16px; margin-bottom: 10px; }
+  .room .rh small { color: #8fa8d0; font-size: 13px; }
+  .room .pod { height: 8px; margin: 0 30% 10px; background: rgba(143,168,208,.25); border-radius: 2px; }
+  .dots { flex: 1; display: grid; gap: 6px; align-content: center; }
+  .dot { aspect-ratio: 1.6; border-radius: 3px; background: rgba(34,227,154,.55); box-shadow: 0 0 6px rgba(34,227,154,.35); position: relative; display: grid; place-items: center; font-size: 10px; color: transparent; font-family: var(--font-num); }
+  .dot.warn { background: #ffb020; box-shadow: 0 0 10px rgba(255,176,32,.7); }
+  .dot.danger { background: #ff4d5e; box-shadow: 0 0 14px rgba(255,77,94,.9); animation: blink 1s steps(2,start) infinite; }
+  .dot.off { background: rgba(143,168,208,.25); box-shadow: none; }
+  .dot.spare { background: transparent; border: 1px dashed rgba(64,158,255,.5); box-shadow: none; }
+  @keyframes blink { 50% { opacity: .25; } }
+  .rooms.zoom { grid-template-columns: 2.6fr 1fr; grid-template-rows: 1fr 1fr 1fr; }
+  .rooms.zoom .room.r302 { grid-row: 1 / 4; border-color: #ff4d5e; box-shadow: 0 0 30px rgba(255,77,94,.35), inset 0 0 30px rgba(255,77,94,.1); }
+  .rooms.zoom .room.r302 .dot { color: rgba(255,255,255,.85); }
+  .rooms.zoom .room.r302 .dot.danger { color: #fff; font-weight: 700; }
+  .vlegend { display: flex; justify-content: center; gap: 22px; font-size: 13px; color: #8fa8d0; padding-bottom: 14px; }
+  .vlegend i { display: inline-block; width: 14px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+
+  /* 右 */
+  .sev { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 16px 22px; }
+  .sev div { padding: 12px; border: 1px solid; text-align: center; }
+  .sev div b { display: block; font-size: 34px; font-weight: 600; line-height: 1.1; }
+  .sev div small { font-size: 13px; color: #8fa8d0; }
+  .sev .d { border-color: rgba(255,77,94,.5); background: rgba(255,77,94,.08); } .sev .d b { color: #ff4d5e; text-shadow: 0 0 16px rgba(255,77,94,.6); }
+  .sev .w { border-color: rgba(255,176,32,.45); background: rgba(255,176,32,.06); } .sev .w b { color: #ffb020; }
+  .sev .t { border-color: rgba(64,158,255,.35); background: rgba(30,144,255,.06); } .sev .t b { color: #00d2ff; }
+  .ev { padding: 4px 22px 12px; }
+  .ev .e { display: flex; gap: 12px; padding: 11px 0; border-bottom: 1px solid rgba(64,158,255,.1); align-items: flex-start; }
+  .ev .e .lv { flex: none; width: 46px; height: 22px; border-radius: 3px; font-size: 12px; display: grid; place-items: center; margin-top: 1px; }
+  .ev .e .lv.d { background: #ff4d5e; color: #fff; } .ev .e .lv.w { background: rgba(255,176,32,.2); color: #ffb020; border: 1px solid rgba(255,176,32,.5); }
+  .ev .e .x { flex: 1; min-width: 0; }
+  .ev .e .x b { display: block; font-size: 15px; font-weight: 500; }
+  .ev .e .x small { color: #8fa8d0; font-size: 13px; }
+  .ev .e .tm { color: #8fa8d0; font-size: 13px; }
+  .sys { padding: 14px 22px; display: flex; flex-direction: column; gap: 12px; }
+  .sys .s { display: flex; align-items: center; justify-content: space-between; font-size: 15px; }
+  .sys .s span:first-child { color: #8fa8d0; }
+  .term { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 14px 22px 4px; }
+  .term div { text-align: center; }
+  .term div b { display: block; font-size: 26px; }
+  .term div small { font-size: 13px; color: #8fa8d0; }
+
+  /* 高危聚焦 */
+  .focus-frame { position: absolute; inset: 0; pointer-events: none; z-index: 30; border: 3px solid transparent; transition: all .4s; }
+  .scr.focus .focus-frame { border-color: #ff4d5e; animation: breathe 1.4s ease-in-out infinite; }
+  @keyframes breathe { 0%, 100% { box-shadow: inset 0 0 40px rgba(255,77,94,.35), 0 0 0 rgba(0,0,0,0); } 50% { box-shadow: inset 0 0 120px rgba(255,77,94,.6); } }
+  .alarm-bar { position: absolute; left: 0; right: 0; top: 0; height: 0; overflow: hidden; z-index: 31; background: linear-gradient(90deg, #a1121f, #ff4d5e, #a1121f); display: flex; align-items: center; transition: height .35s var(--ease); }
+  .scr.focus .alarm-bar { height: 56px; }
+  .alarm-bar .tag0 { flex: none; padding: 0 22px; font-size: 20px; font-weight: 700; letter-spacing: .2em; background: rgba(0,0,0,.25); height: 100%; display: flex; align-items: center; gap: 10px; }
+  .alarm-bar .run { flex: 1; overflow: hidden; white-space: nowrap; }
+  .alarm-bar .run span { display: inline-block; padding-left: 100%; font-size: 22px; font-weight: 600; animation: tick2 10s linear infinite; }
+  @keyframes tick2 { to { transform: translateX(-100%); } }
+  .scr.focus .top { opacity: .35; }
+</style>
+</head>
+<body class="scr-body">
+<div class="scr-viewport">
+  <div class="scr" id="scr">
+    <div class="scr-grid"></div>
+    <canvas class="scr-particles" id="pt" width="1920" height="1080"></canvas>
+    <div class="focus-frame"></div>
+    <div class="alarm-bar"><div class="tag0">高危告警</div><div class="run"><span>302-017　星辰大海 · 浙江工业大学　检测到未授权浏览器访问 chat.example.com　　已通知 302 机房监考与纪律裁判</span></div></div>
+
+    <div class="scr-demo"><span>原型演示</span><button id="fx">触发高危聚焦</button></div>
+
+    <div class="top">
+      <div class="grp">
+        <div><div class="k">赛事阶段</div><span class="chip">进行中</span></div>
+        <div><div class="k">比赛剩余</div><div class="v scr-num scr-glow" id="remain">03:18:44</div></div>
+        <div><div class="k">距封榜</div><div class="v scr-num" id="frz">01:41:16</div></div>
+      </div>
+      <div class="title">赛事指挥中心<small>2026 浙江省大学生程序设计竞赛</small></div>
+      <div class="grp right">
+        <div><div class="k">上游评测</div><span class="chip">同步正常 · 延迟 0.8s</span></div>
+        <div><div class="k">时钟同步</div><span class="chip">偏差 &lt; 5ms</span></div>
+        <div><div class="k">北京时间</div><div class="v scr-num" id="now">10:41:16</div></div>
+      </div>
+    </div>
+
+    <!-- 左：赛务 -->
+    <div class="col c1">
+      <div class="scr-panel">
+        <div class="scr-ptitle">检录与参赛<small>186 支队伍</small></div>
+        <div class="ring-row">
+          <div class="ring">
+            <svg width="170" height="170" viewBox="0 0 170 170">
+              <circle cx="85" cy="85" r="72" fill="none" stroke="rgba(64,158,255,.15)" stroke-width="14"/>
+              <circle cx="85" cy="85" r="72" fill="none" stroke="#22e39a" stroke-width="14" stroke-linecap="round" stroke-dasharray="452" stroke-dashoffset="7" style="filter:drop-shadow(0 0 8px rgba(34,227,154,.7))"/>
+            </svg>
+            <div class="in"><div><b class="scr-num">98.4<span style="font-size:20px">%</span></b><small>已检录</small></div></div>
+          </div>
+          <div class="kv">
+            <div><small>已检录</small><b class="scr-num">183</b></div>
+            <div><small>未到场</small><b class="scr-num scr-warn">3</b></div>
+            <div><small>已有通过</small><b class="scr-num">179</b></div>
+            <div><small>零题队伍</small><b class="scr-num scr-muted">7</b></div>
+          </div>
+        </div>
+      </div>
+      <div class="scr-panel">
+        <div class="scr-ptitle">提交趋势<small>每 10 分钟</small></div>
+        <div class="legend2"><span><i style="background:#1e90ff"></i>提交 <b class="scr-num" style="color:#e6f1ff">2,318</b></span><span><i style="background:#22e39a"></i>通过 <b class="scr-num" style="color:#e6f1ff">742</b></span></div>
+        <div class="chart"><svg id="trend" width="468" height="230"></svg></div>
+      </div>
+      <div class="scr-panel" style="flex:1">
+        <div class="scr-ptitle">气球与打印</div>
+        <div class="thru">
+          <div class="r"><div class="h"><span>气球派送</span><span class="scr-num">728 / 742</span></div><div class="bar"><i style="width:98%"></i></div><div class="sub"><span>待送 <b class="scr-warn scr-num">14</b></span><span>平均送达 <b class="scr-num" style="color:#e6f1ff">3 分 40 秒</b></span></div></div>
+          <div class="r"><div class="h"><span>代码打印</span><span class="scr-num">96 / 101</span></div><div class="bar"><i style="width:95%"></i></div><div class="sub"><span>排队 <b class="scr-num" style="color:#e6f1ff">5</b></span><span>平均送达 <b class="scr-num" style="color:#e6f1ff">4 分 12 秒</b></span></div></div>
+          <div class="r"><div class="h"><span>302 气球打印站</span><span class="scr-warn">缺纸已暂停</span></div><div class="bar"><i class="w" style="width:40%"></i></div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 中：场馆态势 -->
+    <div class="col c2">
+      <div class="scr-panel venue">
+        <div class="scr-ptitle">场馆态势<small>4 个机房 · 186 个机位</small></div>
+        <div class="vsum">
+          <div><b class="scr-num scr-ok">178</b><small>正常</small></div>
+          <div><b class="scr-num scr-warn">4</b><small>关注</small></div>
+          <div><b class="scr-num scr-danger">1</b><small>高危</small></div>
+          <div><b class="scr-num scr-muted">1</b><small>离线</small></div>
+          <div><b class="scr-num" style="color:#7fb4ff">2</b><small>未使用</small></div>
+        </div>
+        <div class="rooms" id="rooms"></div>
+        <div class="vlegend">
+          <span><i style="background:#22e39a"></i>正常</span><span><i style="background:#ffb020"></i>关注</span><span><i style="background:#ff4d5e"></i>高危</span><span><i style="background:rgba(143,168,208,.35)"></i>离线</span><span><i style="border:1px dashed #409eff"></i>未使用</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右：监考与系统 -->
+    <div class="col c3">
+      <div class="scr-panel">
+        <div class="scr-ptitle">告警与求助<small>待处理</small></div>
+        <div class="sev">
+          <div class="d"><b class="scr-num">1</b><small>高危</small></div>
+          <div class="w"><b class="scr-num">4</b><small>关注</small></div>
+          <div class="t"><b class="scr-num">2</b><small>求助工单</small></div>
+        </div>
+      </div>
+      <div class="scr-panel" style="flex:1">
+        <div class="scr-ptitle">最新事件</div>
+        <div class="ev">
+          <div class="e"><span class="lv d">高危</span><div class="x"><b>未授权浏览器访问</b><small>302-017 · 星辰大海</small></div><span class="tm scr-num">10:40</span></div>
+          <div class="e"><span class="lv w">关注</span><div class="x"><b>USB 存储设备接入</b><small>302-022 · 动态规划大师</small></div><span class="tm scr-num">10:35</span></div>
+          <div class="e"><span class="lv w">求助</span><div class="x"><b>键盘失灵</b><small>303-004 · 二分查找人生 · 处理中</small></div><span class="tm scr-num">10:39</span></div>
+          <div class="e"><span class="lv w">关注</span><div class="x"><b>考试机离线 32 秒</b><small>304-041 · 对拍机</small></div><span class="tm scr-num">10:28</span></div>
+          <div class="e"><span class="lv w">求助</span><div class="x"><b>申请使用洗手间</b><small>305-012 · 零号机 · 已办结</small></div><span class="tm scr-num">10:21</span></div>
+        </div>
+      </div>
+      <div class="scr-panel">
+        <div class="scr-ptitle">终端与服务</div>
+        <div class="term">
+          <div><b class="scr-num">185<span class="scr-weak" style="font-size:16px">/186</span></b><small>考试机</small></div>
+          <div><b class="scr-num">8<span class="scr-weak" style="font-size:16px">/8</span></b><small>打印站</small></div>
+          <div><b class="scr-num">3<span class="scr-weak" style="font-size:16px">/3</span></b><small>大屏</small></div>
+        </div>
+        <div class="sys">
+          <div class="s"><span>实时画面</span><span class="scr-ok">186 路可用</span></div>
+          <div class="s"><span>服务运行</span><span class="scr-num">6 小时 12 分</span></div>
+          <div class="s"><span>数据库</span><span class="scr-ok">正常 · 写入 3ms</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="assets/app.js"></script>
+<script>
+const scr = document.getElementById('scr');
+function fit() { const s = Math.min(innerWidth / 1920, innerHeight / 1080); scr.style.transform = `scale(${s})`; }
+addEventListener('resize', fit); fit();
+
+/* 粒子 */
+(() => {
+  const cv = document.getElementById('pt'), ctx = cv.getContext('2d');
+  const ps = Array.from({ length: 40 }, () => ({ x: Math.random() * 1920, y: Math.random() * 1080, r: Math.random() * 1.6 + .4, vy: -Math.random() * .3 - .05, a: Math.random() * 6 }));
+  let last = 0;
+  (function draw(t) {
+    requestAnimationFrame(draw); if (t - last < 33) return; last = t;
+    ctx.clearRect(0, 0, 1920, 1080);
+    for (const p of ps) { p.y += p.vy; p.a += .02; if (p.y < -5) { p.y = 1085; p.x = Math.random() * 1920; } ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fillStyle = `rgba(0,210,255,${.2 + .3 * Math.abs(Math.sin(p.a))})`; ctx.fill(); }
+  })(0);
+})();
+
+/* 趋势图 */
+(() => {
+  const sub = [12, 48, 96, 140, 172, 188, 196, 210, 205, 198, 214, 226, 240, 268, 301];
+  const ac = [2, 18, 34, 46, 52, 55, 57, 60, 58, 61, 63, 66, 70, 74, 76];
+  const W = 468, H = 230, pl = 36, pb = 24, pt = 10, max = 320;
+  const x = (i) => pl + (i / (sub.length - 1)) * (W - pl - 8), y = (v) => pt + (1 - v / max) * (H - pt - pb);
+  const path = (arr) => arr.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
+  let g = '';
+  [0, 100, 200, 300].forEach((v) => { g += `<line x1="${pl}" x2="${W - 8}" y1="${y(v)}" y2="${y(v)}" stroke="rgba(64,158,255,.12)"/><text x="${pl - 8}" y="${y(v) + 4}" fill="#4d6a99" font-size="11" text-anchor="end">${v}</text>`; });
+  ['0:00', '0:50', '1:40', '2:20'].forEach((l, k) => { g += `<text x="${x(k * 14 / 3)}" y="${H - 6}" fill="#4d6a99" font-size="11" text-anchor="middle">${l}</text>`; });
+  document.getElementById('trend').innerHTML = `
+    <defs>
+      <linearGradient id="ga" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1e90ff" stop-opacity=".45"/><stop offset="1" stop-color="#1e90ff" stop-opacity="0"/></linearGradient>
+      <linearGradient id="gb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#22e39a" stop-opacity=".35"/><stop offset="1" stop-color="#22e39a" stop-opacity="0"/></linearGradient>
+    </defs>${g}
+    <path d="${path(sub)}L${x(sub.length - 1)},${y(0)}L${x(0)},${y(0)}Z" fill="url(#ga)"/>
+    <path d="${path(ac)}L${x(ac.length - 1)},${y(0)}L${x(0)},${y(0)}Z" fill="url(#gb)"/>
+    <path d="${path(sub)}" fill="none" stroke="#1e90ff" stroke-width="2.5" style="filter:drop-shadow(0 0 6px #1e90ff)"/>
+    <path d="${path(ac)}" fill="none" stroke="#22e39a" stroke-width="2.5" style="filter:drop-shadow(0 0 6px #22e39a)"/>
+    <circle cx="${x(sub.length - 1)}" cy="${y(sub[sub.length - 1])}" r="5" fill="#00d2ff"><animate attributeName="r" values="4;8;4" dur="1.6s" repeatCount="indefinite"/></circle>`;
+})();
+
+/* 机房点阵 */
+const ROOMS = [
+  { id: '302', name: '实训楼 302', rows: 5, cols: 8, st: { 16: 'danger', 21: 'warn', 39: 'spare' } },
+  { id: '303', name: '实训楼 303', rows: 6, cols: 8, st: { 3: 'warn', 47: 'spare' } },
+  { id: '304', name: '实训楼 304', rows: 6, cols: 9, st: { 40: 'off', 12: 'warn' } },
+  { id: '305', name: '实训楼 305', rows: 5, cols: 9, st: { 11: 'warn' } },
+];
+document.getElementById('rooms').innerHTML = ROOMS.map((r) => {
+  const n = r.rows * r.cols;
+  const dots = Array.from({ length: n }, (_, i) => `<div class="dot ${r.st[i] || ''}">${String(i + 1).padStart(3, '0')}</div>`).join('');
+  const sum = Object.values(r.st);
+  const tag = sum.includes('danger') ? '<span class="scr-danger">高危 1</span>' : sum.includes('warn') ? `<span class="scr-warn">关注 ${sum.filter((s) => s === 'warn').length}</span>` : '<span class="scr-ok">正常</span>';
+  return `<div class="room r${r.id}"><div class="rh"><span>${r.name}</span><small>${tag}　${n} 机位</small></div><div class="pod"></div><div class="dots" style="grid-template-columns:repeat(${r.cols},1fr)">${dots}</div></div>`;
+}).join('');
+
+/* 高危聚焦演示 */
+function focusOn() {
+  scr.classList.add('focus');
+  document.getElementById('rooms').classList.add('zoom');
+  setTimeout(() => { scr.classList.remove('focus'); document.getElementById('rooms').classList.remove('zoom'); }, 7000);
+}
+document.getElementById('fx').onclick = focusOn;
+setTimeout(focusOn, 3000);
+setInterval(focusOn, 12000);
+
+/* 时钟 */
+let remain = 3 * 3600 + 18 * 60 + 44;
+const fmt = (s) => [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((v) => String(v).padStart(2, '0')).join(':');
+setInterval(() => {
+  remain--;
+  document.getElementById('remain').textContent = fmt(remain);
+  document.getElementById('frz').textContent = fmt(remain - 3600);
+  document.getElementById('now').textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+}, 1000);
+</script>
+</body>
+</html>

@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>账号与角色 - XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .drawer-wide { width: 880px; }
+  .acc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; flex: 1; min-height: 0; }
+  .acc-form { overflow-y: auto; padding: 20px 24px; border-right: 1px solid var(--border); }
+  .acc-preview { overflow-y: auto; padding: 20px; background: var(--bg-subtle); }
+  .role-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .role-card { border: 1px solid var(--border-strong); border-radius: var(--radius-lg); padding: 12px 14px; cursor: pointer; background: #fff; transition: all .15s; }
+  .role-card:hover { border-color: var(--brand-200); }
+  .role-card.active { border-color: var(--brand-500); background: var(--brand-50); box-shadow: 0 0 0 1px var(--brand-500) inset; }
+  .role-card .head { display: flex; align-items: center; gap: 8px; }
+  .role-card .head input { accent-color: var(--brand-500); width: 16px; height: 16px; margin: 0; }
+  .role-card .desc { font-size: 12px; color: var(--text-3); margin: 4px 0 0 24px; }
+  .role-card .scope { margin: 10px 0 0 24px; display: none; }
+  .role-card.active .scope { display: block; }
+  .chip-select { display: flex; flex-wrap: wrap; gap: 6px; padding: 5px 6px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: #fff; min-height: 34px; align-items: center; }
+  .chip-select .tag { background: var(--brand-50); color: var(--brand-700); }
+  .preview-nav .pg { font-size: 12px; color: var(--text-4); margin: 12px 0 4px; }
+  .preview-nav .pi { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 5px 8px; border-radius: 6px; color: var(--text-2); }
+  .preview-nav .pi.home { background: var(--brand-50); color: var(--brand-600); font-weight: 500; }
+  .pwd-box { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--warn-bg); border: 1px solid var(--warn-border); }
+  .pwd-box .mono { font-size: 15px; letter-spacing: .05em; }
+  .role-list .ri { padding: 10px 12px; border-radius: var(--radius-md); cursor: pointer; display: flex; align-items: center; gap: 10px; }
+  .role-list .ri:hover { background: var(--bg-hover); }
+  .role-list .ri.active { background: var(--bg-selected); }
+  .role-list .ri small { display: block; color: var(--text-3); font-size: 12px; }
+  .perm-table td, .perm-table th { padding: 10px 16px; }
+  .perm-table td.res { font-weight: 500; width: 120px; vertical-align: top; }
+  .perm-items { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+  .perm-items .check { font-size: 13px; }
+  .perm-items input:disabled + span { color: var(--text-2); }
+  .login-card { border: 1px dashed var(--border-strong); border-radius: 10px; padding: 10px; display: flex; gap: 10px; align-items: center; font-size: 12px; }
+  .qr-sim { width: 48px; height: 48px; background: repeating-conic-gradient(#101828 0 25%, #fff 0 50%) 0 0/8px 8px; border-radius: 4px; flex: none; }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+  <div class="page-header">
+    <div><div class="crumbs">系统</div><h1>账号与角色</h1></div>
+    <div class="actions" id="acc-actions">
+      <button class="btn"><i data-icon="upload"></i>批量导入</button>
+      <button class="btn" onclick="UI.openModal('batch-modal')"><i data-icon="users"></i>志愿者批量发号</button>
+      <button class="btn btn-primary" onclick="UI.toggleDrawer('acc-drawer')"><i data-icon="plus"></i>新建账号</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="tabs" data-group="acc">
+      <div class="tab active" data-pane="pane-users">账号 <span class="count">48</span></div>
+      <div class="tab" data-pane="pane-roles">角色 <span class="count">13</span></div>
+    </div>
+
+    <div id="pane-users" data-pane-group="acc">
+      <div class="toolbar">
+        <div class="input-icon" style="width:260px"><i data-icon="search"></i><input class="input" placeholder="搜索姓名、账号、手机号"></div>
+        <div class="filters">
+          <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>角色</span>
+          <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>机房</span>
+          <span class="filter-chip"><i data-icon="plus" class="icon-sm"></i>状态</span>
+        </div>
+      </div>
+      <table class="table">
+        <thead><tr><th>姓名</th><th>角色</th><th>负责范围</th><th>状态</th><th>最近登录</th><th></th></tr></thead>
+        <tbody id="user-body"></tbody>
+      </table>
+    </div>
+
+    <div id="pane-roles" data-pane-group="acc" class="hidden">
+      <div class="grid grid-side-main" style="gap:0">
+        <div style="border-right:1px solid var(--border);padding:12px" class="role-list">
+          <div class="nav-group-title" style="padding:4px 12px 8px">预置角色</div>
+          <div id="role-list"></div>
+          <div class="nav-group-title" style="padding:16px 12px 8px">自定义角色</div>
+          <div class="ri"><div class="grow">机房负责人<small>3 个账号</small></div></div>
+        </div>
+        <div>
+          <div class="card-header" style="border-bottom:1px solid var(--border)">
+            <div><h3 id="role-title">监考员</h3><div class="muted" style="font-size:13px;margin-top:2px">机房监考老师。巡视机位、查看实时画面、处理求助、初判告警。<span class="tag tag-idle" style="margin-left:6px"><i data-icon="lock" class="icon-sm"></i>预置角色，只读</span></div></div>
+            <div class="extra"><button class="btn"><i data-icon="copy"></i>复制为新角色</button></div>
+          </div>
+          <table class="table perm-table"><tbody id="perm-body"></tbody></table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div></main>
+
+<!-- 新建账号抽屉 -->
+<div class="drawer-mask" id="acc-drawer" onclick="if(event.target===this)UI.toggleDrawer('acc-drawer')">
+  <div class="drawer drawer-wide">
+    <div class="card-header"><h3>新建账号</h3><button class="icon-btn" onclick="UI.toggleDrawer('acc-drawer')"><i data-icon="x"></i></button></div>
+    <div class="acc-layout">
+      <div class="acc-form">
+        <div class="section-title">基本信息</div>
+        <div class="form-grid">
+          <div class="field"><label>姓名<span class="req">*</span></label><input class="input" value="陈思源"></div>
+          <div class="field"><label>账号<span class="req">*</span></label><input class="input mono" value="chensiyuan"><span class="hint">登录用，字母、数字或下划线</span></div>
+          <div class="field"><label>手机号</label><input class="input" value="138 0571 2266"><span class="hint">用于接收告警短信，可留空</span></div>
+          <div class="field"><label>密码</label>
+            <div class="segmented"><button class="active" onclick="pwd(true)">自动生成</button><button onclick="pwd(false)">手动设置</button></div>
+          </div>
+          <div class="field span-2" id="pwd-auto">
+            <div class="pwd-box"><i data-icon="key"></i><span class="mono grow">Kq7m-29xT-vB4e</span><button class="btn btn-sm" onclick="UI.toast('已复制密码')"><i data-icon="copy"></i>复制</button><button class="btn btn-text btn-sm"><i data-icon="refresh"></i></button></div>
+            <span class="hint">保存后不再显示，请现在复制并交给本人。首次登录需修改密码。</span>
+          </div>
+          <div class="field span-2 hidden" id="pwd-manual"><input class="input" type="password" placeholder="至少 8 位，包含字母和数字"></div>
+        </div>
+
+        <div class="section-title mt-24 row-between"><span>角色</span><span class="muted" style="font-size:12px;font-weight:400">可多选，权限取并集</span></div>
+        <div class="role-grid" id="role-grid"></div>
+      </div>
+      <div class="acc-preview">
+        <div class="section-title">预览</div>
+        <div class="card card-pad" style="padding:14px">
+          <div class="row"><span class="avatar">陈</span><div><div style="font-weight:500">陈思源</div><div class="muted" style="font-size:12px" id="pv-roles">技术支持 · 监考员</div></div></div>
+          <div class="muted mt-12" style="font-size:12px">登录后首页</div>
+          <div style="font-weight:500" id="pv-home">设备管理</div>
+        </div>
+        <div class="muted mt-16" style="font-size:12px">该账号将看到的菜单</div>
+        <div class="preview-nav" id="pv-nav"></div>
+      </div>
+    </div>
+    <div class="card-footer"><button class="btn" onclick="UI.toggleDrawer('acc-drawer')">取消</button><button class="btn btn-primary" onclick="UI.toggleDrawer('acc-drawer');UI.toast('已创建账号 chensiyuan')">创建账号</button></div>
+  </div>
+</div>
+
+<!-- 志愿者批量发号 -->
+<div class="mask" id="batch-modal">
+  <div class="modal">
+    <div class="modal-head"><div><h3>志愿者批量发号</h3><p>生成临时账号，打印登录卡后扫码即可在手机上登录</p></div><button class="icon-btn" onclick="UI.closeModal('batch-modal')"><i data-icon="x"></i></button></div>
+    <div class="modal-body">
+      <div id="b-form" class="form">
+        <div class="field"><label>角色</label>
+          <div class="grid grid-2" data-option-group>
+            <div class="option-card active"><span class="radio"></span><div><div class="title">派送志愿者</div><div class="desc">领取并送达气球、打印件</div></div></div>
+            <div class="option-card"><span class="radio"></span><div><div class="title">摄影师</div><div class="desc">按清单拍摄并上传照片</div></div></div>
+          </div></div>
+        <div class="field"><label>负责机房</label><div class="chip-select"><span class="tag">302 机房 <i data-icon="x" class="icon-sm"></i></span><span class="tag">303 机房 <i data-icon="x" class="icon-sm"></i></span><span class="subtle" style="font-size:13px;padding-left:4px">添加…</span></div><span class="hint">不选表示全部机房</span></div>
+        <div class="form-grid">
+          <div class="field"><label>数量</label><div class="input-group"><input class="input num" value="12"><span class="addon">个</span></div></div>
+          <div class="field"><label>账号前缀</label><input class="input mono" value="vol-"><span class="hint">生成 vol-01 至 vol-12</span></div>
+        </div>
+        <div class="field"><label>有效期至</label><div class="picker" data-datetime="2026-12-06 20:00" style="width:320px"></div><span class="hint">到期后账号自动停用</span></div>
+      </div>
+      <div id="b-done" class="hidden">
+        <div class="alert alert-ok mb-16"><i data-icon="checkCircle"></i><div>已生成 12 个账号。登录卡包含账号、密码和登录二维码，每页 8 张。</div></div>
+        <div class="grid grid-2" style="gap:10px">
+          <div class="login-card"><div class="qr-sim"></div><div><b class="mono">vol-01</b><div class="muted">派送志愿者 · 302、303</div><div class="mono">密码 7Hk2-pQ</div></div></div>
+          <div class="login-card"><div class="qr-sim"></div><div><b class="mono">vol-02</b><div class="muted">派送志愿者 · 302、303</div><div class="mono">密码 Wm8r-3a</div></div></div>
+          <div class="login-card"><div class="qr-sim"></div><div><b class="mono">vol-03</b><div class="muted">派送志愿者 · 302、303</div><div class="mono">密码 c5Ty-Ln</div></div></div>
+          <div class="login-card" style="justify-content:center;color:var(--text-3)">还有 9 张…</div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span class="muted" style="font-size:12px" id="b-tip">生成后可随时在账号列表中停用</span>
+      <div class="right">
+        <button class="btn" onclick="UI.closeModal('batch-modal')">关闭</button>
+        <button class="btn btn-primary" id="b-btn" onclick="genBatch()">生成 12 个账号</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="proto-note"><b>原型说明 · 账号与角色</b>一个账号可勾选多个角色；监考员、技术支持、派送志愿者等角色勾选后在卡片内选择负责机房，教练选择院校。右侧实时预览该账号的菜单和首页。列表中不再显示 API Token。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'accounts' });
+
+const users = [
+  ['林知远','linzhiyuan',['赛事主管','技术支持'],'全部机房','ok','刚刚'],
+  ['王建国','wangjianguo',['赛事主管','播控导演'],'全部','ok','12 分钟前'],
+  ['陈思源','chensiyuan',['技术支持','监考员'],'302、303 机房','ok','3 分钟前'],
+  ['苏沐晴','sumuqing',['监考员'],'304 机房','ok','8 分钟前'],
+  ['周文涛','zhouwentao',['纪律裁判'],'全部','ok','1 小时前'],
+  ['刘佳','liujia',['赛务专员'],'全部','ok','昨天 17:20'],
+  ['何雨','heyu',['气球协调员'],'全部','ok','20 分钟前'],
+  ['vol-01','vol-01',['派送志愿者'],'302、303 机房','ok','5 分钟前'],
+  ['张老师','zhang_zjut',['教练'],'浙江工业大学','ok','40 分钟前'],
+  ['赵敏','zhaomin',['摄影师','派送志愿者'],'全部','idle','从未登录'],
+];
+document.getElementById('user-body').innerHTML = users.map(([n,a,r,s,st,t]) => `<tr>
+  <td><div class="row gap-12"><span class="avatar">${n[0] === 'v' ? 'V' : n[0]}</span><div><div class="primary-text">${n}</div><div class="secondary-text mono">${a}</div></div></div></td>
+  <td>${r.map(x => `<span class="tag tag-info" style="margin-right:4px">${x}</span>`).join('')}</td>
+  <td style="font-size:13px">${s}</td>
+  <td>${st === 'ok' ? '<span class="status ok">启用</span>' : '<span class="status">未激活</span>'}</td>
+  <td class="muted" style="font-size:13px">${t}</td>
+  <td class="cell-actions"><button class="btn btn-text btn-sm" onclick="UI.toggleDrawer('acc-drawer')">编辑</button><button class="btn btn-text btn-sm"><i data-icon="more"></i></button></td></tr>`).join('');
+
+const ROLES = [
+  ['sysadmin','系统管理员','账号、系统设置、客户端分发',null],
+  ['director','赛事主管','赛事配置、赛程推进、全场广播',null],
+  ['tech','技术支持','设备、远程指令、机房、考试端策略','room'],
+  ['proctor','监考员','机位墙、实时画面、求助、告警初判','room'],
+  ['judge','纪律裁判','队伍档案、回放、告警终判',null],
+  ['affairs','赛务专员','报名审核、排座、物料、签到',null],
+  ['balloonlead','气球协调员','派送总览、打印站、小票模板',null],
+  ['runner','派送志愿者','扫码领取、导航、送达核销','room'],
+  ['photo','摄影师','拍摄清单、上传照片',null],
+  ['director2','播控导演','大屏场景、滚榜、颁奖',null],
+  ['coach','教练','查看本校队伍的检录与成绩','org'],
+  ['observer','观察员','只读查看赛况与大屏',null],
+];
+const picked = new Set(['tech','proctor']);
+const NAVMAP = {
+  sysadmin: { home:'赛况总览', items:['赛况总览','账号与角色','客户端分发','操作日志','系统状态'] },
+  director: { home:'赛况总览', items:['赛况总览','赛程控制','告警研判','广播与澄清','赛事设置','评奖'] },
+  tech: { home:'设备管理', items:['赛况总览','设备管理','监考中心','求助工单','机房与座位','考试端策略'] },
+  proctor: { home:'监考中心', items:['赛况总览','监考中心','告警研判','求助工单'] },
+  judge: { home:'告警研判', items:['赛况总览','告警研判','队伍与报名'] },
+  affairs: { home:'队伍与报名', items:['赛况总览','队伍与报名','排座','物料打印'] },
+  balloonlead: { home:'气球派送', items:['赛况总览','气球派送','代码打印'] },
+  runner: { home:'移动端 · 派送任务', items:['移动端 · 派送任务'] },
+  photo: { home:'移动端 · 拍摄清单', items:['移动端 · 拍摄清单'] },
+  director2: { home:'滚榜与颁奖', items:['赛况总览','滚榜与颁奖'] },
+  coach: { home:'教练视图', items:['教练视图'] },
+  observer: { home:'赛况总览', items:['赛况总览'] },
+};
+const PRIORITY = ['sysadmin','director','tech','judge','proctor','affairs','balloonlead','director2','observer','photo','runner','coach'];
+const GROUP = { '赛况总览':'赛中运行','赛程控制':'赛中运行','监考中心':'赛中运行','告警研判':'赛中运行','求助工单':'赛中运行','广播与澄清':'赛中运行','气球派送':'赛中运行','代码打印':'赛中运行','设备管理':'赛中运行',
+  '赛事设置':'赛前准备','队伍与报名':'赛前准备','机房与座位':'赛前准备','排座':'赛前准备','物料打印':'赛前准备','考试端策略':'赛前准备',
+  '评奖':'赛后','滚榜与颁奖':'赛后','账号与角色':'系统','客户端分发':'系统','操作日志':'系统','系统状态':'系统' };
+
+function scopeHtml(kind) {
+  if (kind === 'room') return `<div class="field-label" style="margin-bottom:6px">负责机房</div><div class="chip-select" onclick="event.stopPropagation()"><span class="tag">302 机房 ×</span><span class="tag">303 机房 ×</span><span class="subtle" style="font-size:12px">添加…</span></div>`;
+  if (kind === 'org') return `<div class="field-label" style="margin-bottom:6px">院校</div><div onclick="event.stopPropagation()"><select class="select"><option>浙江工业大学</option><option>杭州电子科技大学</option><option>浙江理工大学</option></select></div>`;
+  return '';
+}
+function renderRoles() {
+  document.getElementById('role-grid').innerHTML = ROLES.map(([k,n,d,s]) => `
+    <div class="role-card ${picked.has(k) ? 'active' : ''}" data-k="${k}">
+      <div class="head"><input type="checkbox" ${picked.has(k) ? 'checked' : ''}><b style="font-weight:500">${n}</b></div>
+      <div class="desc">${d}</div>
+      ${s ? `<div class="scope">${scopeHtml(s)}</div>` : ''}
+    </div>`).join('');
+  document.querySelectorAll('.role-card').forEach(c => c.addEventListener('click', () => {
+    const k = c.dataset.k; picked.has(k) ? picked.delete(k) : picked.add(k); renderRoles();
+  }));
+  // 预览
+  const ks = [...picked];
+  const names = ks.map(k => ROLES.find(r => r[0] === k)[1]);
+  document.getElementById('pv-roles').textContent = names.join(' · ') || '未选择角色';
+  const top = PRIORITY.find(p => picked.has(p));
+  document.getElementById('pv-home').textContent = top ? NAVMAP[top].home : '—';
+  const items = new Set(); ks.forEach(k => NAVMAP[k].items.forEach(i => items.add(i)));
+  const groups = {};
+  items.forEach(i => { const g = GROUP[i] || '移动端'; (groups[g] = groups[g] || []).push(i); });
+  const home = top ? NAVMAP[top].home : '';
+  document.getElementById('pv-nav').innerHTML = Object.keys(groups).length ? Object.entries(groups).map(([g, list]) =>
+    `<div class="pg">${g}</div>` + list.map(i => `<div class="pi ${i === home ? 'home' : ''}">${icon(i === home ? 'home' : 'dot','icon-sm')}${i}</div>`).join('')).join('')
+    : '<div class="muted" style="font-size:13px;margin-top:8px">请至少选择一个角色</div>';
+}
+renderRoles();
+
+function pwd(auto) {
+  document.getElementById('pwd-auto').classList.toggle('hidden', !auto);
+  document.getElementById('pwd-manual').classList.toggle('hidden', auto);
+}
+function genBatch() {
+  const done = !document.getElementById('b-done').classList.contains('hidden');
+  if (done) { UI.toast('正在生成登录卡 PDF'); return; }
+  document.getElementById('b-form').classList.add('hidden');
+  document.getElementById('b-done').classList.remove('hidden');
+  document.getElementById('b-btn').innerHTML = icon('download') + '下载登录卡 PDF';
+  document.getElementById('b-tip').textContent = '密码只在本次显示，请立即下载';
+}
+
+// 角色页签
+document.getElementById('role-list').innerHTML = ROLES.map(([k,n],i) => `<div class="ri ${k === 'proctor' ? 'active' : ''}"><div class="grow">${n}<small>${[1,3,6,9,2,4,2,14,3,2,38,4][i]} 个账号</small></div></div>`).join('');
+const PERMS = [
+  ['监考', [['机位墙',1],['实时画面',1],['检录放行',1]]],
+  ['告警', [['查看',1],['初判（关注、忽略）',1],['终判（确认违规）',0]]],
+  ['工单', [['查看',1],['接单与办结',1]]],
+  ['队伍档案', [['查看档案',1],['查看画面与回放',1]]],
+  ['设备', [['查看',1],['常规指令',1],['高危指令（重启、关机、解绑）',0]]],
+  ['广播', [['向负责机房广播',1],['全场广播',0]]],
+  ['机房', [['查看',1],['编辑平面图',0],['排座',0],['换座',1]]],
+  ['赛程', [['查看',1],['推进阶段',0],['全场暂停与恢复',0]]],
+];
+document.getElementById('perm-body').innerHTML = PERMS.map(([r, items]) => `<tr><td class="res">${r}</td><td><div class="perm-items">${items.map(([n,on]) => `<label class="check"><input type="checkbox" disabled ${on ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div></td></tr>`).join('')
+  + `<tr><td class="res">范围</td><td class="muted" style="font-size:13px">权限仅在账号绑定的机房内生效</td></tr>`;
+
+UI.init();
+</script>
+</body>
+</html>

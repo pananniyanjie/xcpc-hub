@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>赛场大屏 · XCPC Hub 原型</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .hd { position: absolute; left: 48px; right: 48px; top: 28px; height: 96px; display: flex; align-items: center; z-index: 5; }
+  .hd .l { flex: 1; }
+  .hd .l .name { font-size: 30px; font-weight: 700; letter-spacing: .06em; }
+  .hd .l .sub { margin-top: 6px; display: flex; gap: 14px; align-items: center; font-size: 16px; }
+  .stage { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 14px; border-radius: 14px; border: 1px solid rgba(34,227,154,.5); color: #22e39a; background: rgba(34,227,154,.1); font-size: 15px; }
+  .stage::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 10px currentColor; animation: scr-corner 1.6s infinite; }
+  .stage.frozen { color: #7dd3fc; border-color: rgba(125,211,252,.5); background: rgba(125,211,252,.1); }
+  .hd .c { text-align: center; width: 520px; }
+  .hd .c .k { font-size: 15px; letter-spacing: .3em; color: #8fa8d0; }
+  .hd .c .t { font-size: 64px; font-weight: 700; line-height: 1; margin-top: 4px; }
+  .hd .r { flex: 1; text-align: right; }
+  .hd .r .k { font-size: 14px; color: #8fa8d0; }
+  .hd .r .v { font-size: 30px; }
+  .hd-line { position: absolute; left: 48px; right: 48px; top: 136px; height: 2px; background: linear-gradient(90deg, transparent, rgba(0,210,255,.6), transparent); }
+  .hd-line::after { content: ""; position: absolute; top: -1px; width: 160px; height: 4px; background: #00d2ff; filter: blur(2px); animation: sweep 4s linear infinite; }
+  @keyframes sweep { from { left: 0; } to { left: calc(100% - 160px); } }
+
+  .scene { position: absolute; left: 48px; right: 48px; top: 160px; bottom: 82px; display: none; }
+  .scene.on { display: block; }
+
+  /* 榜单 */
+  .board { position: absolute; left: 0; top: 0; bottom: 0; width: 1236px; }
+  .side { position: absolute; right: 0; top: 0; bottom: 0; width: 564px; display: flex; flex-direction: column; gap: 20px; }
+  .bt-head, .bt-row { display: grid; grid-template-columns: 64px 44px 280px repeat(11, 58px) 64px 86px; align-items: center; column-gap: 0; padding: 0 14px; }
+  .bt-head { height: 40px; font-size: 14px; color: #8fa8d0; border-bottom: 1px solid rgba(64,158,255,.18); }
+  .bt-head .p { text-align: center; }
+  .bt-head .p b { display: inline-block; width: 22px; height: 22px; border-radius: 50%; line-height: 22px; color: #fff; font-size: 12px; text-shadow: 0 0 2px #000; box-shadow: 0 0 0 1px rgba(0,0,0,.6); }
+  .bt-body { position: relative; }
+  .bt-row { height: 54px; border-bottom: 1px solid rgba(64,158,255,.08); position: relative; transition: transform .6s var(--ease), background .4s; }
+  .bt-row:nth-child(even) { background: rgba(30,144,255,.035); }
+  .bt-row .rk { font-size: 24px; font-weight: 700; text-align: center; }
+  .bt-row .logo { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-size: 14px; font-weight: 700; color: #fff; border: 1px solid rgba(255,255,255,.25); }
+  .bt-row .tm { padding-left: 10px; min-width: 0; }
+  .bt-row .tm b { display: block; font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bt-row .tm small { display: block; font-size: 13px; color: #8fa8d0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cell { width: 50px; height: 38px; margin: 0 auto; border-radius: 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-family: var(--font-num); line-height: 1.1; font-size: 15px; }
+  .cell small { font-size: 11px; opacity: .8; }
+  .cell.ac { background: rgba(34,227,154,.18); border: 1px solid rgba(34,227,154,.55); color: #6ff3bf; }
+  .cell.fb { background: rgba(250,204,21,.2); border: 1.5px solid #facc15; color: #fde68a; box-shadow: 0 0 12px rgba(250,204,21,.45); }
+  .cell.try { background: rgba(255,176,32,.16); border: 1px solid rgba(255,176,32,.55); color: #ffd27a; }
+  .cell.wa { background: rgba(255,77,94,.14); border: 1px solid rgba(255,77,94,.45); color: #ff9aa4; }
+  .cell.frz { background: rgba(125,211,252,.14); border: 1px dashed rgba(125,211,252,.6); color: #bae6fd; }
+  .bt-row .sv { text-align: center; font-size: 26px; font-weight: 700; color: #00d2ff; text-shadow: 0 0 16px rgba(0,210,255,.5); }
+  .bt-row .pn { text-align: center; font-size: 18px; color: #cfe0ff; }
+  .bt-row.g1, .bt-row.g2, .bt-row.g3 { overflow: hidden; }
+  .bt-row.g1 { background: linear-gradient(90deg, rgba(234,179,8,.22), transparent 45%); }
+  .bt-row.g2 { background: linear-gradient(90deg, rgba(203,213,225,.18), transparent 45%); }
+  .bt-row.g3 { background: linear-gradient(90deg, rgba(217,119,6,.2), transparent 45%); }
+  .bt-row.g1 .rk { color: #facc15; } .bt-row.g2 .rk { color: #e2e8f0; } .bt-row.g3 .rk { color: #f59e0b; }
+  .bt-row.g1::after, .bt-row.g2::after, .bt-row.g3::after { content: ""; position: absolute; top: 0; bottom: 0; width: 120px; left: -160px; background: linear-gradient(100deg, transparent, rgba(255,255,255,.18), transparent); animation: shine 5s ease-in-out infinite; }
+  .bt-row.g2::after { animation-delay: .6s; } .bt-row.g3::after { animation-delay: 1.2s; }
+  @keyframes shine { 0%, 60% { left: -160px; } 100% { left: 110%; } }
+  .bt-row.flash { animation: rowflash 1.6s ease-out; }
+  @keyframes rowflash { 0% { background: rgba(34,227,154,.45); } 100% { } }
+  .flip { display: inline-block; animation: flip .5s ease-out; }
+  @keyframes flip { 0% { transform: rotateX(90deg); opacity: 0; } 100% { transform: none; opacity: 1; } }
+
+  .feed { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .feed-list { flex: 1; overflow: hidden; padding: 8px 14px; }
+  .fd { display: flex; align-items: center; gap: 12px; height: 54px; border-bottom: 1px solid rgba(64,158,255,.1); animation: push .5s var(--ease); }
+  @keyframes push { from { opacity: 0; transform: translateY(-20px); background: rgba(34,227,154,.25); } }
+  .fd .bal { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 14px; text-shadow: 0 0 2px #000; box-shadow: 0 0 0 1.5px rgba(0,0,0,.7), 0 0 14px var(--c); flex: none; }
+  .fd .nm { flex: 1; min-width: 0; }
+  .fd .nm b { display: block; font-size: 16px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fd .nm small { color: #8fa8d0; font-size: 12px; }
+  .fd .rs { font-size: 15px; font-weight: 600; }
+  .fd .tm { font-size: 14px; color: #8fa8d0; width: 64px; text-align: right; }
+  .fbw { height: 300px; flex: none; }
+  .fbw-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; padding: 14px; }
+  .fbc { height: 54px; border-radius: 4px; border: 1px solid rgba(250,204,21,.35); background: rgba(250,204,21,.06); display: flex; align-items: center; gap: 8px; padding: 0 8px; }
+  .fbc .bal { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 13px; text-shadow: 0 0 2px #000; box-shadow: 0 0 0 1.5px rgba(0,0,0,.7); flex: none; }
+  .fbc .x { min-width: 0; }
+  .fbc .x b { display: block; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fbc .x small { font-size: 11px; color: #c9a94d; font-family: var(--font-num); }
+  .fbc.none { border-style: dashed; border-color: rgba(64,158,255,.2); background: transparent; color: #4d6a99; font-size: 12px; }
+  .fbc.new { animation: fbnew 2s ease-out; }
+  @keyframes fbnew { 0% { box-shadow: 0 0 0 0 rgba(250,204,21,.9); background: rgba(250,204,21,.5); } 100% { box-shadow: 0 0 0 18px rgba(250,204,21,0); } }
+
+  .ticker { position: absolute; left: 48px; right: 48px; bottom: 24px; height: 44px; display: flex; align-items: center; overflow: hidden; z-index: 5; }
+  .ticker .lb { flex: none; height: 100%; display: flex; align-items: center; padding: 0 18px; background: linear-gradient(90deg, #1e90ff, #0050b3); font-weight: 600; letter-spacing: .1em; font-size: 16px; }
+  .ticker .run { flex: 1; overflow: hidden; height: 100%; border: 1px solid rgba(64,158,255,.25); border-left: 0; background: rgba(8,25,56,.7); }
+  .ticker .run div { white-space: nowrap; line-height: 42px; font-size: 17px; animation: tick 40s linear infinite; padding-left: 100%; display: inline-block; }
+  @keyframes tick { to { transform: translateX(-100%); } }
+
+  /* 一血横扫 */
+  .fb-fx { position: absolute; inset: 0; z-index: 40; pointer-events: none; display: none; }
+  .fb-fx.on { display: block; }
+  .fb-fx .band { position: absolute; left: -40%; top: 400px; width: 180%; height: 220px; background: linear-gradient(90deg, transparent, var(--c, #facc15) 45%, #fff 50%, var(--c, #facc15) 55%, transparent); opacity: .0; transform: skewY(-6deg); animation: band 2s ease-out; }
+  @keyframes band { 0% { transform: translateX(-60%) skewY(-6deg); opacity: 0; } 20% { opacity: .55; } 100% { transform: translateX(60%) skewY(-6deg); opacity: 0; } }
+  .fb-fx .txt { position: absolute; left: 0; right: 0; top: 420px; text-align: center; animation: fbtxt 2.4s ease-out forwards; }
+  .fb-fx .txt .a { font-size: 34px; letter-spacing: .6em; color: #fde68a; text-shadow: 0 0 20px rgba(250,204,21,.8); }
+  .fb-fx .txt .b { font-size: 72px; font-weight: 800; margin-top: 8px; text-shadow: 0 0 30px rgba(0,0,0,.8), 0 0 40px var(--c); }
+  .fb-fx .txt .c { font-size: 24px; color: #e6f1ff; margin-top: 6px; }
+  @keyframes fbtxt { 0% { opacity: 0; transform: scale(.7); } 15% { opacity: 1; transform: scale(1.05); } 25% { transform: none; } 80% { opacity: 1; } 100% { opacity: 0; } }
+  .fb-fx canvas { position: absolute; inset: 0; }
+
+  /* 倒计时场景 */
+  .cd { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 120px; }
+  .ring { position: relative; width: 620px; height: 620px; }
+  .ring svg { position: absolute; inset: 0; transform: rotate(-90deg); }
+  .ring .in { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .ring .in .k { font-size: 22px; letter-spacing: .4em; color: #8fa8d0; }
+  .ring .in .t { font-size: 120px; font-weight: 700; line-height: 1.1; }
+  .ring .in .s { font-size: 18px; color: #8fa8d0; }
+  .ring .orbit { position: absolute; inset: -30px; border-radius: 50%; border: 1px dashed rgba(0,210,255,.25); animation: spin 40s linear infinite; }
+  .ring .orbit::after { content: ""; position: absolute; top: -5px; left: 50%; width: 10px; height: 10px; border-radius: 50%; background: #00d2ff; box-shadow: 0 0 16px #00d2ff; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .cd-info { width: 620px; }
+  .cd-info .it { padding: 22px 0; border-bottom: 1px solid rgba(64,158,255,.15); display: flex; justify-content: space-between; align-items: baseline; font-size: 22px; }
+  .cd-info .it span:first-child { color: #8fa8d0; }
+  .cd-info .notice { margin-top: 28px; padding: 18px 22px; font-size: 19px; line-height: 1.8; }
+
+  /* 封榜 */
+  .frost { position: absolute; inset: 0; pointer-events: none; z-index: 6; display: none;
+    background: radial-gradient(ellipse at 10% 0%, rgba(186,230,253,.28), transparent 40%), radial-gradient(ellipse at 90% 100%, rgba(186,230,253,.22), transparent 45%), repeating-linear-gradient(115deg, rgba(255,255,255,.025) 0 2px, transparent 2px 9px); box-shadow: inset 0 0 160px rgba(125,211,252,.35); }
+  .frost.on { display: block; animation: fade-in 1.2s; }
+  .ribbon { position: absolute; top: 0; left: 50%; transform: translateX(-50%); z-index: 7; display: none; padding: 10px 64px; font-size: 22px; letter-spacing: .5em; color: #e0f2fe; background: linear-gradient(90deg, transparent, rgba(14,165,233,.75), transparent); border-bottom: 1px solid rgba(186,230,253,.6); text-shadow: 0 0 12px rgba(125,211,252,.9); }
+  .ribbon.on { display: block; animation: ribbon-in .8s var(--ease); }
+  @keyframes ribbon-in { from { transform: translate(-50%, -100%); } }
+
+  /* 滚榜 */
+  .resolver-hint { position: absolute; left: 0; right: 0; top: -6px; z-index: 6; display: none; text-align: center; font-size: 16px; color: #fde68a; letter-spacing: .3em; }
+  .bt-row.spot { transform: scale(1.025); z-index: 4; background: rgba(30,144,255,.28) !important; box-shadow: 0 0 0 1px #00d2ff, 0 0 30px rgba(0,210,255,.45); }
+</style>
+</head>
+<body class="scr-body">
+<div class="scr-viewport">
+  <div class="scr" id="scr">
+    <div class="scr-grid"></div>
+    <canvas class="scr-particles" id="pt" width="1920" height="1080"></canvas>
+
+    <div class="scr-demo">
+      <span>原型演示 · 正式版由控制台切换</span>
+      <button data-s="countdown">倒计时</button>
+      <button data-s="board" class="active">榜单</button>
+      <button data-s="frozen">封榜</button>
+      <button data-s="resolver">滚榜</button>
+      <button id="fb-btn">触发一血</button>
+    </div>
+
+    <div class="hd">
+      <div class="l">
+        <div class="name">2026 浙江省大学生程序设计竞赛</div>
+        <div class="sub scr-muted"><span class="stage" id="stage">进行中</span><span>浙江工业大学 屏峰校区</span><span>186 支队伍 · 11 题</span></div>
+      </div>
+      <div class="c">
+        <div class="k" id="tk">比赛剩余时间</div>
+        <div class="t scr-num scr-glow" id="remain">03:18:44</div>
+      </div>
+      <div class="r">
+        <div class="k">北京时间</div>
+        <div class="v scr-num" id="now">10:41:16</div>
+      </div>
+    </div>
+    <div class="hd-line"></div>
+
+    <!-- 倒计时 -->
+    <div class="scene" id="s-countdown">
+      <div class="cd">
+        <div class="ring">
+          <div class="orbit"></div>
+          <svg viewBox="0 0 620 620">
+            <defs><linearGradient id="rg" x1="0" x2="1"><stop offset="0" stop-color="#00d2ff"/><stop offset="1" stop-color="#1e90ff"/></linearGradient></defs>
+            <circle cx="310" cy="310" r="280" fill="none" stroke="rgba(64,158,255,.15)" stroke-width="18"/>
+            <circle id="arc" cx="310" cy="310" r="280" fill="none" stroke="url(#rg)" stroke-width="18" stroke-linecap="round" stroke-dasharray="1759" stroke-dashoffset="0" style="filter:drop-shadow(0 0 12px rgba(0,210,255,.7))"/>
+          </svg>
+          <div class="in"><div class="k">距离开赛</div><div class="t scr-num scr-glow" id="cd-t">09:58</div><div class="s">12 月 6 日 09:00 开始</div></div>
+        </div>
+        <div class="cd-info">
+          <div class="it"><span>比赛时长</span><span class="scr-num">5 小时</span></div>
+          <div class="it"><span>封榜</span><span class="scr-num">最后 1 小时</span></div>
+          <div class="it"><span>参赛队伍</span><span class="scr-num">186 支 · 4 个机房</span></div>
+          <div class="it"><span>已检录</span><span class="scr-num scr-ok">183 / 186</span></div>
+          <div class="scr-panel notice">请选手在座位上等待，比赛开始后题目将自动解锁。如遇设备问题，请举手示意监考老师。</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 榜单 / 封榜 / 滚榜 -->
+    <div class="scene on" id="s-board">
+      <div class="scr-panel board">
+        <div class="scr-ptitle">实时榜单<small id="board-sub">前 15 名 · 每 10 秒翻页</small></div>
+        <div class="resolver-hint" id="rh">正在揭晓 · 第 9 名</div>
+        <div class="bt-head" id="bh"></div>
+        <div class="bt-body" id="bb"></div>
+      </div>
+      <div class="side">
+        <div class="scr-panel feed">
+          <div class="scr-ptitle">实时评测<small>最近通过</small></div>
+          <div class="feed-list" id="feed"></div>
+        </div>
+        <div class="scr-panel fbw">
+          <div class="scr-ptitle">一血<small id="fb-count">8 / 11</small></div>
+          <div class="fbw-grid" id="fbw"></div>
+        </div>
+      </div>
+      <div class="frost" id="frost"></div>
+      <div class="ribbon" id="ribbon">已封榜 · 最后一小时榜单不再更新</div>
+    </div>
+
+    <div class="ticker">
+      <div class="lb">公告</div>
+      <div class="run"><div>C 题样例 2 输出已更正，请以电子题面为准　　·　　代码打印请使用考试端“打印”按钮，打印件将送至座位　　·　　比赛结束前一小时封榜　　·　　如需离开座位，请举手示意监考老师</div></div>
+    </div>
+
+    <div class="fb-fx" id="fbfx"><canvas id="fbcv" width="1920" height="1080"></canvas><div class="band"></div><div class="txt"><div class="a">一 血</div><div class="b" id="fbt">D 题</div><div class="c" id="fbn">AC 自动机 · 杭州电子科技大学 · 第 42 分钟</div></div></div>
+  </div>
+</div>
+
+<script src="assets/app.js"></script>
+<script>
+/* ---------- 等比缩放 ---------- */
+const scr = document.getElementById('scr');
+function fit() { const s = Math.min(innerWidth / 1920, innerHeight / 1080); scr.style.transform = `scale(${s})`; }
+addEventListener('resize', fit); fit();
+
+/* ---------- 粒子背景 ---------- */
+(() => {
+  const cv = document.getElementById('pt'), ctx = cv.getContext('2d');
+  const ps = Array.from({ length: 56 }, () => ({ x: Math.random() * 1920, y: Math.random() * 1080, r: Math.random() * 1.8 + .4, vx: (Math.random() - .5) * .25, vy: -Math.random() * .3 - .05, a: Math.random() }));
+  let last = 0;
+  function draw(t) {
+    requestAnimationFrame(draw);
+    if (t - last < 33) return; last = t;
+    ctx.clearRect(0, 0, 1920, 1080);
+    for (const p of ps) {
+      p.x += p.vx; p.y += p.vy; p.a += .02;
+      if (p.y < -10) { p.y = 1090; p.x = Math.random() * 1920; }
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7);
+      ctx.fillStyle = `rgba(0,210,255,${.25 + .35 * Math.abs(Math.sin(p.a))})`; ctx.fill();
+    }
+    for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) {
+      const dx = ps[i].x - ps[j].x, dy = ps[i].y - ps[j].y, d = dx * dx + dy * dy;
+      if (d < 14000) { ctx.strokeStyle = `rgba(30,144,255,${.12 * (1 - d / 14000)})`; ctx.beginPath(); ctx.moveTo(ps[i].x, ps[i].y); ctx.lineTo(ps[j].x, ps[j].y); ctx.stroke(); }
+    }
+  }
+  requestAnimationFrame(draw);
+})();
+
+/* ---------- 数据 ---------- */
+const P = [['A','#f04438'],['B','#ff8c00'],['C','#fac515'],['D','#12b76a'],['E','#06aed4'],['F','#3370ff'],['G','#7a5af8'],['H','#f5f5f5'],['I','#ee46bc'],['J','#8b5a2b'],['K','#111827']];
+const ORG = [['浙江大学','#1e4fa3','浙'],['浙江工业大学','#b42318','工'],['杭州电子科技大学','#0b6bcb','杭'],['宁波大学','#027a48','宁'],['浙江理工大学','#6941c6','理'],['温州大学','#c4320a','温'],['浙江师范大学','#155eef','师'],['中国计量大学','#088ab2','量'],['浙江工商大学','#b54708','商'],['浙江科技大学','#344054','科']];
+const NAMES = ['星辰大海','夜航星','AC 自动机','二分查找人生','动态规划大师','贪心不贪','线段树上的猫','对拍机','零号机','卡常大师','不开 long long','三人行','回文自动机','并查集','扫描线','莫队','树上倍增','网络流'];
+let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const teams = NAMES.map((n, i) => {
+  const o = ORG[i % ORG.length];
+  const cells = P.map((_, j) => {
+    const solvedProb = Math.max(.08, .92 - i * .04 - j * .07);
+    const r = rnd();
+    if (r < solvedProb) return { s: 'ac', t: Math.floor(15 + j * 14 + rnd() * 40 + i * 2), n: rnd() < .3 ? 2 : 1 };
+    if (r < solvedProb + .08) return { s: 'try', n: 1 + Math.floor(rnd() * 2) };
+    if (r < solvedProb + .16) return { s: 'wa', n: 1 + Math.floor(rnd() * 3) };
+    return { s: '' };
+  });
+  return { name: n, org: o[0], color: o[1], ch: o[2], cells };
+});
+const firstBlood = {};
+P.forEach((p, j) => {
+  let best = null;
+  teams.forEach((t, i) => { const c = t.cells[j]; if (c.s === 'ac' && (!best || c.t < best.t)) best = { t: c.t, i }; });
+  if (best && j !== 9 && j !== 10 && j !== 8) { firstBlood[j] = best; teams[best.i].cells[j].fb = true; }
+});
+function score(t) { let s = 0, pen = 0; t.cells.forEach((c) => { if (c.s === 'ac') { s++; pen += c.t + 20 * (c.n - 1); } }); return { s, pen }; }
+
+/* ---------- 渲染榜单 ---------- */
+document.getElementById('bh').innerHTML = `<span style="text-align:center">名次</span><span></span><span style="padding-left:10px">队伍</span>${P.map(([l, c]) => `<span class="p"><b style="background:${c}">${l}</b></span>`).join('')}<span style="text-align:center">通过</span><span style="text-align:center">罚时</span>`;
+let frozen = false, resolver = false, lastChanged = -1, prevSolved = {};
+function render() {
+  const rows = teams.map((t, i) => ({ t, i, ...score(t) })).sort((a, b) => b.s - a.s || a.pen - b.pen).slice(0, 15);
+  document.getElementById('bb').innerHTML = rows.map((r, k) => {
+    const cells = r.t.cells.map((c) => {
+      if (frozen && c.frz) return `<div class="cell frz">?<small>${c.n}</small></div>`;
+      if (c.s === 'ac') return `<div class="cell ${c.fb ? 'fb' : 'ac'}">${c.t}<small>${c.n > 1 ? '+' + (c.n - 1) : ''}</small></div>`;
+      if (c.s === 'try') return `<div class="cell try">?<small>${c.n}</small></div>`;
+      if (c.s === 'wa') return `<div class="cell wa">-${c.n}</div>`;
+      return `<div class="cell"></div>`;
+    }).join('');
+    const changed = r.i === lastChanged;
+    const solvedHtml = prevSolved[r.i] !== undefined && prevSolved[r.i] !== r.s ? `<span class="flip">${r.s}</span>` : r.s;
+    return `<div class="bt-row ${k < 3 ? 'g' + (k + 1) : ''} ${changed ? 'flash' : ''} ${resolver && k === 8 ? 'spot' : ''}">
+      <span class="rk scr-num">${k + 1}</span><span class="logo" style="background:${r.t.color}">${r.t.ch}</span>
+      <span class="tm"><b>${r.t.name}</b><small>${r.t.org}</small></span>${cells}
+      <span class="sv scr-num">${solvedHtml}</span><span class="pn scr-num">${r.pen}</span></div>`;
+  }).join('');
+  teams.forEach((t, i) => (prevSolved[i] = score(t).s));
+}
+
+/* ---------- 一血墙 ---------- */
+function renderFB(newJ) {
+  document.getElementById('fbw').innerHTML = P.map(([l, c], j) => {
+    const f = firstBlood[j];
+    if (!f) return `<div class="fbc none"><div class="bal" style="background:${c};opacity:.35">${l}</div>暂无</div>`;
+    return `<div class="fbc ${newJ === j ? 'new' : ''}"><div class="bal" style="background:${c}">${l}</div><div class="x"><b>${teams[f.i].name}</b><small>第 ${f.t} 分钟</small></div></div>`;
+  }).join('');
+  document.getElementById('fb-count').textContent = `${Object.keys(firstBlood).length} / 11`;
+}
+
+/* ---------- 评测流 ---------- */
+const feed = document.getElementById('feed');
+let contestMin = 139;
+function pushFeed(ti, j, fb) {
+  const [l, c] = P[j];
+  const el = document.createElement('div');
+  el.className = 'fd';
+  el.innerHTML = `<div class="bal" style="background:${c};--c:${c}">${l}</div><div class="nm"><b>${teams[ti].name}</b><small>${teams[ti].org}</small></div><div class="rs ${fb ? '' : 'scr-ok'}" style="${fb ? 'color:#facc15' : ''}">${fb ? '一血' : '通过'}</div><div class="tm scr-num">${String(Math.floor(contestMin / 60)).padStart(2, '0')}:${String(contestMin % 60).padStart(2, '0')}</div>`;
+  feed.prepend(el);
+  while (feed.children.length > 12) feed.lastChild.remove();
+}
+for (let k = 0; k < 10; k++) { const ti = Math.floor(rnd() * teams.length), j = Math.floor(rnd() * 8); pushFeed(ti, j, false); }
+
+/* ---------- 一血特效 ---------- */
+function fbEffect(j, ti, minute) {
+  const fx = document.getElementById('fbfx');
+  const [l, c] = P[j];
+  fx.style.setProperty('--c', c);
+  document.getElementById('fbt').textContent = `${l} 题`;
+  document.getElementById('fbn').textContent = `${teams[ti].name} · ${teams[ti].org} · 第 ${minute} 分钟`;
+  fx.classList.remove('on'); void fx.offsetWidth; fx.classList.add('on');
+  const cv = document.getElementById('fbcv'), ctx = cv.getContext('2d');
+  const parts = Array.from({ length: 140 }, () => { const a = Math.random() * 6.28, v = 4 + Math.random() * 12; return { x: 960, y: 520, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 3, r: 3 + Math.random() * 6, life: 1 }; });
+  (function step() {
+    ctx.clearRect(0, 0, 1920, 1080);
+    let alive = false;
+    for (const p of parts) {
+      p.x += p.vx; p.y += p.vy; p.vy += .25; p.vx *= .985; p.life -= .012;
+      if (p.life > 0) { alive = true; ctx.globalAlpha = p.life; ctx.fillStyle = Math.random() < .2 ? '#fff' : c; ctx.beginPath(); ctx.ellipse(p.x, p.y, p.r, p.r * 1.2, 0, 0, 7); ctx.fill(); }
+    }
+    ctx.globalAlpha = 1;
+    if (alive) requestAnimationFrame(step); else { ctx.clearRect(0, 0, 1920, 1080); fx.classList.remove('on'); }
+  })();
+}
+
+/* ---------- 模拟新通过 ---------- */
+function simulate(forceFB) {
+  if (frozen || resolver || !document.getElementById('s-board').classList.contains('on')) return;
+  contestMin++;
+  let j, ti;
+  if (forceFB) {
+    j = [8, 9, 10].find((x) => !firstBlood[x]);
+    if (j === undefined) { delete firstBlood[10]; teams.forEach((t) => { if (t.cells[10].fb) { t.cells[10].fb = false; } }); j = 10; }
+    ti = Math.floor(rnd() * 8);
+  } else {
+    ti = Math.floor(rnd() * 15);
+    const opts = teams[ti].cells.map((c, k) => (c.s !== 'ac' ? k : -1)).filter((k) => k >= 0 && firstBlood[k]);
+    if (!opts.length) return;
+    j = opts[Math.floor(rnd() * opts.length)];
+  }
+  const c = teams[ti].cells[j];
+  const prevTries = c.n || 0;
+  teams[ti].cells[j] = { s: 'ac', t: contestMin, n: prevTries + 1 };
+  let fb = false;
+  if (!firstBlood[j]) { firstBlood[j] = { t: contestMin, i: ti }; teams[ti].cells[j].fb = true; fb = true; }
+  lastChanged = ti;
+  render(); pushFeed(ti, j, fb);
+  if (fb) { renderFB(j); fbEffect(j, ti, contestMin); }
+}
+render(); renderFB();
+setInterval(() => simulate(false), 3500);
+let fbTimer = setInterval(() => simulate(true), 26000);
+document.getElementById('fb-btn').onclick = () => simulate(true);
+
+/* ---------- 时钟 ---------- */
+let remain = 3 * 3600 + 18 * 60 + 44, cd = 598;
+const fmt = (s) => [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((v) => String(v).padStart(2, '0')).join(':');
+setInterval(() => {
+  remain--; cd = Math.max(0, cd - 1);
+  document.getElementById('remain').textContent = fmt(remain);
+  document.getElementById('now').textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  document.getElementById('cd-t').textContent = `${String(Math.floor(cd / 60)).padStart(2, '0')}:${String(cd % 60).padStart(2, '0')}`;
+  document.getElementById('arc').setAttribute('stroke-dashoffset', 1759 * (1 - cd / 600));
+}, 1000);
+
+/* ---------- 场景切换（原型演示） ---------- */
+document.querySelectorAll('.scr-demo [data-s]').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('.scr-demo [data-s]').forEach((x) => x.classList.remove('active'));
+  b.classList.add('active');
+  const s = b.dataset.s;
+  document.getElementById('s-countdown').classList.toggle('on', s === 'countdown');
+  document.getElementById('s-board').classList.toggle('on', s !== 'countdown');
+  frozen = s === 'frozen'; resolver = s === 'resolver';
+  if (frozen) teams.forEach((t) => t.cells.forEach((c) => { if (c.s === 'try' || (c.s === 'wa' && rnd() < .3)) c.frz = true; }));
+  document.getElementById('frost').classList.toggle('on', frozen);
+  document.getElementById('ribbon').classList.toggle('on', frozen);
+  document.getElementById('rh').style.display = resolver ? 'block' : 'none';
+  const st = document.getElementById('stage');
+  st.className = 'stage' + (frozen || resolver ? ' frozen' : '');
+  st.textContent = { countdown: '即将开始', board: '进行中', frozen: '已封榜', resolver: '揭榜中' }[s];
+  document.getElementById('tk').textContent = s === 'countdown' ? '距离开赛' : s === 'resolver' ? '比赛已结束' : '比赛剩余时间';
+  document.getElementById('board-sub').textContent = frozen ? '封榜时数据 · 待定提交以 ? 表示' : resolver ? '按名次自下而上揭晓' : '前 15 名 · 每 10 秒翻页';
+  lastChanged = -1; render();
+}));
+</script>
+</body>
+</html>

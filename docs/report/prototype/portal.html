@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2026 浙江省大学生程序设计竞赛</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  body { background: #fff; }
+  .wrap { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+  .nav { position: sticky; top: 0; z-index: 20; background: rgba(255,255,255,.88); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
+  .nav .wrap { display: flex; align-items: center; height: 60px; gap: 32px; }
+  .nav .logo { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+  .nav .links { display: flex; gap: 24px; }
+  .nav .links a { color: var(--text-2); font-size: 15px; }
+  .nav .links a.on { color: var(--text-1); font-weight: 500; }
+  .nav .staff { margin-left: auto; font-size: 13px; color: var(--text-3); }
+
+  .hero { position: relative; overflow: hidden; background: radial-gradient(ellipse at 80% -20%, #dbe7ff 0%, transparent 55%), radial-gradient(ellipse at 0% 120%, #e0f2fe 0%, transparent 50%), #f8faff; border-bottom: 1px solid var(--border); }
+  .hero::before { content: ""; position: absolute; inset: 0; background-image: linear-gradient(rgba(51,112,255,.06) 1px, transparent 1px), linear-gradient(90deg, rgba(51,112,255,.06) 1px, transparent 1px); background-size: 32px 32px; mask-image: linear-gradient(180deg, #000, transparent); }
+  .hero .wrap { position: relative; display: grid; grid-template-columns: 1.3fr 1fr; gap: 48px; padding-top: 64px; padding-bottom: 64px; align-items: center; }
+  .hero .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--brand-600); background: #fff; border: 1px solid var(--brand-100); padding: 4px 12px; border-radius: 14px; }
+  .hero h1 { font-size: 44px; line-height: 1.2; margin: 18px 0 16px; font-weight: 700; letter-spacing: -.01em; }
+  .hero .meta { display: flex; flex-wrap: wrap; gap: 20px; color: var(--text-2); font-size: 15px; }
+  .hero .meta span { display: inline-flex; align-items: center; gap: 6px; }
+  .count { background: #fff; border: 1px solid var(--border); border-radius: 20px; padding: 28px; box-shadow: var(--shadow-lg); }
+  .count .k { color: var(--text-3); font-size: 14px; }
+  .count .cd { display: flex; gap: 12px; margin-top: 14px; }
+  .count .cd div { flex: 1; text-align: center; background: var(--gray-50); border-radius: 12px; padding: 14px 0; }
+  .count .cd b { display: block; font-family: var(--font-num); font-size: 40px; line-height: 1; font-weight: 600; }
+  .count .cd small { color: var(--text-3); font-size: 12px; }
+  .count .tl { margin-top: 20px; display: flex; justify-content: space-between; font-size: 13px; color: var(--text-3); position: relative; }
+  .count .tl::before { content: ""; position: absolute; left: 6px; right: 6px; top: 6px; height: 2px; background: var(--gray-200); }
+  .count .tl div { position: relative; text-align: center; padding-top: 18px; }
+  .count .tl div::before { content: ""; position: absolute; left: 50%; top: 1px; transform: translateX(-50%); width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2px solid var(--gray-300); }
+  .count .tl div.done::before { background: var(--brand-500); border-color: var(--brand-500); }
+  .count .tl div.now::before { border-color: var(--brand-500); box-shadow: 0 0 0 4px var(--brand-100); }
+  .count .tl div.now { color: var(--brand-600); font-weight: 500; }
+
+  .entries { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: -36px; position: relative; z-index: 2; }
+  .entry { background: #fff; border: 1px solid var(--border); border-radius: 16px; padding: 22px; box-shadow: var(--shadow-md); cursor: pointer; transition: transform .2s var(--ease), box-shadow .2s; }
+  .entry:hover { transform: translateY(-3px); box-shadow: var(--shadow-xl); }
+  .entry .ic { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; }
+  .entry .ic .icon { width: 22px; height: 22px; }
+  .entry h3 { margin: 16px 0 4px; font-size: 17px; font-weight: 600; }
+  .entry p { margin: 0; color: var(--text-3); font-size: 14px; }
+  .entry .go { margin-top: 14px; font-size: 14px; color: var(--brand-500); display: flex; align-items: center; gap: 4px; }
+  .entry.off { opacity: .6; }
+
+  section.blk { padding: 56px 0 0; }
+  .blk h2 { font-size: 24px; margin: 0 0 6px; font-weight: 600; }
+  .blk .lead { color: var(--text-3); margin: 0 0 24px; }
+  .seat-box { display: grid; grid-template-columns: 380px 1fr; gap: 20px; }
+  .search-big { display: flex; gap: 8px; }
+  .search-big .input { height: 46px; font-size: 16px; border-radius: 12px; padding-left: 40px; }
+  .search-big .btn { height: 46px; border-radius: 12px; padding: 0 22px; font-size: 15px; }
+  .res { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .res .r { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; cursor: pointer; }
+  .res .r.on { border-color: var(--brand-500); background: var(--brand-50); box-shadow: 0 0 0 1px var(--brand-500) inset; }
+  .res .r .seat { font-family: var(--font-num); font-size: 26px; font-weight: 700; color: var(--brand-600); }
+  .map { position: relative; border: 1px solid var(--border); border-radius: 16px; background: var(--gray-25); padding: 24px; min-height: 420px; }
+  .map .mh { display: flex; justify-content: space-between; margin-bottom: 16px; }
+  .map .podium { width: 260px; height: 28px; margin: 0 auto 22px; border-radius: 6px; background: var(--gray-200); color: var(--text-3); font-size: 12px; display: grid; place-items: center; }
+  .mg { display: grid; grid-template-columns: repeat(8, 1fr); gap: 10px; }
+  .mg .s { height: 40px; border-radius: 6px; background: #fff; border: 1px solid var(--gray-200); font-family: var(--font-num); font-size: 12px; color: var(--text-4); display: grid; place-items: center; transition: all .4s; }
+  .mg .s.hit { background: var(--brand-500); border-color: var(--brand-500); color: #fff; font-weight: 600; transform: scale(1.12); box-shadow: 0 0 0 6px rgba(51,112,255,.2); animation: hit 1.6s infinite; }
+  @keyframes hit { 0% { box-shadow: 0 0 0 0 rgba(51,112,255,.55); } 100% { box-shadow: 0 0 0 18px rgba(51,112,255,0); } }
+  .mg .aisle { grid-column: 1/-1; height: 4px; }
+  .map .doors { display: flex; justify-content: space-between; margin-top: 18px; font-size: 12px; color: var(--ok); }
+  .map .pin { position: absolute; pointer-events: none; transition: all .6s var(--ease); }
+  .map .pin .lbl { background: var(--gray-900); color: #fff; font-size: 13px; padding: 6px 10px; border-radius: 8px; white-space: nowrap; transform: translate(-50%, -100%); position: absolute; }
+  .map .pin .lbl::after { content: ""; position: absolute; left: 50%; bottom: -5px; transform: translateX(-50%) rotate(45deg); width: 10px; height: 10px; background: var(--gray-900); }
+
+  .news { border: 1px solid var(--border); border-radius: 16px; }
+  .news .n { display: flex; gap: 16px; padding: 18px 22px; border-bottom: 1px solid var(--gray-100); align-items: baseline; }
+  .news .n:last-child { border-bottom: 0; }
+  .news .n time { font-family: var(--font-num); color: var(--text-3); width: 96px; flex: none; font-size: 14px; }
+  .news .n b { font-weight: 500; }
+  footer { margin-top: 72px; padding: 32px 0 48px; border-top: 1px solid var(--border); color: var(--text-3); font-size: 13px; }
+  footer .wrap { display: flex; justify-content: space-between; }
+
+  @media (max-width: 860px) {
+    .nav .links { display: none; }
+    .hero .wrap { grid-template-columns: 1fr; padding-top: 36px; gap: 28px; }
+    .hero h1 { font-size: 30px; }
+    .entries { grid-template-columns: 1fr 1fr; margin-top: 24px; }
+    .seat-box { grid-template-columns: 1fr; }
+    .mg { gap: 6px; }
+  }
+</style>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <div class="logo"><span class="brand-logo">X</span>浙江省赛</div>
+    <nav class="links"><a class="on">赛事主页</a><a href="#seat">寻座</a><a>榜单</a><a>报名</a><a>证书核验</a></nav>
+    <a class="staff" href="login.html">工作人员登录</a>
+  </div>
+</header>
+
+<div class="hero">
+  <div class="wrap">
+    <div>
+      <span class="eyebrow"><span class="status ok"></span>检录进行中</span>
+      <h1>2026 浙江省大学生<br>程序设计竞赛</h1>
+      <div class="meta">
+        <span><i data-icon="calendar"></i>12 月 6 日 09:00 – 14:00</span>
+        <span><i data-icon="mapPin"></i>浙江工业大学 屏峰校区 实训楼</span>
+        <span><i data-icon="users"></i>186 支队伍</span>
+      </div>
+    </div>
+    <div class="count">
+      <div class="k">距离比赛开始</div>
+      <div class="cd"><div><b id="h">00</b><small>时</small></div><div><b id="m">29</b><small>分</small></div><div><b id="s">58</b><small>秒</small></div></div>
+      <div class="tl">
+        <div class="done">报名</div><div class="done">排座</div><div class="now">检录</div><div>比赛</div><div>颁奖</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="wrap">
+  <div class="entries">
+    <div class="entry" onclick="location.hash='seat'"><div class="ic" style="background:var(--brand-50);color:var(--brand-500)"><i data-icon="mapPin"></i></div><h3>寻座</h3><p>输入姓名或学号，查看机房与座位</p><div class="go">去查询<i data-icon="arrowRight" class="icon-sm"></i></div></div>
+    <div class="entry"><div class="ic" style="background:var(--ok-bg);color:var(--ok)"><i data-icon="trophy"></i></div><h3>榜单</h3><p>比赛开始后实时更新</p><div class="go">查看榜单<i data-icon="arrowRight" class="icon-sm"></i></div></div>
+    <div class="entry off"><div class="ic" style="background:var(--gray-100);color:var(--text-3)"><i data-icon="edit"></i></div><h3>报名</h3><p>报名已于 11 月 20 日截止</p><div class="go" style="color:var(--text-4)">已截止</div></div>
+    <div class="entry"><div class="ic" style="background:#f4f3ff;color:#6941c6"><i data-icon="award"></i></div><h3>证书核验</h3><p>输入证书编号或扫描二维码</p><div class="go">去核验<i data-icon="arrowRight" class="icon-sm"></i></div></div>
+  </div>
+
+  <section class="blk" id="seat">
+    <h2>寻座</h2>
+    <p class="lead">支持姓名、学号、队名。找到后按平面图前往座位。</p>
+    <div class="seat-box">
+      <div>
+        <form class="search-big" onsubmit="event.preventDefault();locate()">
+          <div class="input-icon grow"><i data-icon="search"></i><input class="input" id="q" placeholder="输入姓名、学号或队名" value="林一"></div>
+          <button class="btn btn-primary">查询</button>
+        </form>
+        <div class="res" id="res"></div>
+      </div>
+      <div class="map" id="map">
+        <div class="mh"><b id="mname">实训楼 302 机房</b><span class="muted" style="font-size:13px">3 楼 · 东侧</span></div>
+        <div class="podium">讲台</div>
+        <div class="mg" id="mg"></div>
+        <div class="doors"><span>← 前门</span><span>后门 →</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="blk">
+    <h2>公告</h2>
+    <p class="lead">比赛当天的重要通知会同时推送到考试机和赛场大屏。</p>
+    <div class="news">
+      <div class="n"><time>12-06 08:20</time><div><b>检录已开始</b><div class="muted" style="font-size:14px;margin-top:2px">请携带学生证，在实训楼一楼大厅检录后入场。</div></div></div>
+      <div class="n"><time>12-05 18:00</time><div><b>座位已公布</b><div class="muted" style="font-size:14px;margin-top:2px">可在本页寻座查询，也可在机房门口查看张贴名单。</div></div></div>
+      <div class="n"><time>12-01 10:00</time><div><b>热身赛安排</b><div class="muted" style="font-size:14px;margin-top:2px">12 月 5 日 14:00 – 15:30，在比赛座位进行，用于熟悉环境。</div></div></div>
+    </div>
+  </section>
+</div>
+
+<footer><div class="wrap"><span>浙江省大学生程序设计竞赛组委会</span><span><a href="login.html">工作人员登录</a></span></div></footer>
+
+<script src="assets/app.js"></script>
+<script>
+UI.init();
+const mg = document.getElementById('mg');
+for (let r = 0; r < 5; r++) {
+  for (let c = 0; c < 8; c++) {
+    const n = r * 8 + (r % 2 ? 8 - c : c + 1);
+    const d = document.createElement('div');
+    d.className = 's'; d.dataset.code = '302-' + String(n).padStart(3, '0'); d.textContent = String(n).padStart(3, '0');
+    mg.appendChild(d);
+  }
+  if (r === 1) { const a = document.createElement('div'); a.className = 'aisle'; mg.appendChild(a); }
+}
+const DATA = [
+  { seat: '302-017', team: '星辰大海', who: '林一 · 王二 · 陈三', org: '浙江工业大学' },
+  { seat: '302-030', team: '一林之隔', who: '林一帆 · 赵柯 · 孙宁', org: '浙江理工大学' },
+];
+function locate() {
+  const res = document.getElementById('res');
+  res.innerHTML = DATA.map((d, i) => `<div class="r ${i === 0 ? 'on' : ''}" data-i="${i}"><div class="row-between"><span class="seat">${d.seat}</span><span class="tag tag-info">实训楼 302</span></div><div style="font-weight:500;margin-top:4px">${d.team}</div><div class="muted" style="font-size:13px">${d.who} · ${d.org}</div></div>`).join('');
+  res.querySelectorAll('.r').forEach((el) => el.onclick = () => { res.querySelectorAll('.r').forEach((x) => x.classList.remove('on')); el.classList.add('on'); hit(DATA[+el.dataset.i].seat); });
+  hit(DATA[0].seat);
+}
+function hit(code) {
+  mg.querySelectorAll('.s').forEach((s) => s.classList.toggle('hit', s.dataset.code === code));
+}
+locate();
+let t = 29 * 60 + 58;
+setInterval(() => { t--; document.getElementById('m').textContent = String(Math.floor(t / 60)).padStart(2, '0'); document.getElementById('s').textContent = String(t % 60).padStart(2, '0'); }, 1000);
+</script>
+</body>
+</html>

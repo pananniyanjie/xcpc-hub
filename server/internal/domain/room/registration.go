@@ -117,7 +117,7 @@ func (s *Service) ListRegistrationSeats(contestID, roomFilter string) (Registrat
 		LEFT JOIN teams t ON t.contest_id = sa.contest_id AND t.id = sa.team_id
 		LEFT JOIN organizations o ON o.contest_id = t.contest_id AND o.id = t.org_id
 		LEFT JOIN devices d ON d.seat_id = st.id AND d.client_type = 'exam'
-		WHERE st.status != 'disabled'
+		WHERE st.status != 'disabled' AND COALESCE(r.enabled, 1) = 1
 	`
 	args := []interface{}{contestID}
 	if roomFilter != "" {
@@ -125,13 +125,8 @@ func (s *Service) ListRegistrationSeats(contestID, roomFilter string) (Registrat
 		args = append(args, roomFilter)
 	}
 
-	rows, err := s.Store.DB.Query(q, args...)
-	if err != nil {
-		return RegistrationSeatsSnapshot{}, err
-	}
-	defer rows.Close()
-
 	// Preload team members for big-font volunteer confirmation display
+	// 先读完队员再打开机位结果集：两个结果集同时打开会占两个连接，签到高峰并发时连接池会卡死。
 	membersByTeam := map[string][]string{}
 	pRows, pErr := s.Store.DB.Query(`
 		SELECT team_id, name FROM persons WHERE contest_id = ? AND role = 'contestant' ORDER BY id ASC
@@ -145,6 +140,12 @@ func (s *Service) ListRegistrationSeats(contestID, roomFilter string) (Registrat
 		}
 		pRows.Close()
 	}
+
+	rows, err := s.Store.DB.Query(q, args...)
+	if err != nil {
+		return RegistrationSeatsSnapshot{}, err
+	}
+	defer rows.Close()
 
 	var all []RegistrationSeatItem
 	seenSeat := map[string]bool{}

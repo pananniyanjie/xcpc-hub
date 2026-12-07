@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>滚榜与颁奖 · XCPC Hub</title>
+<link rel="stylesheet" href="assets/app.css">
+<style>
+  .screen-card { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 12px; cursor: pointer; background: #fff; transition: all .15s; position: relative; }
+  .screen-card:hover { border-color: var(--brand-200); }
+  .screen-card.active { border-color: var(--brand-500); box-shadow: 0 0 0 1px var(--brand-500) inset; }
+  .screen-card .sel { position: absolute; top: 18px; left: 18px; z-index: 2; }
+  .mini { aspect-ratio: 16/9; border-radius: 8px; background: radial-gradient(circle at 50% 0%, #0b2456, #030a1a 70%); position: relative; overflow: hidden; color: #e6f1ff; display: grid; place-items: center; font-size: 13px; }
+  .mini::before { content: ""; position: absolute; inset: 0; background-image: linear-gradient(rgba(56,139,253,.12) 1px, transparent 1px), linear-gradient(90deg, rgba(56,139,253,.12) 1px, transparent 1px); background-size: 16px 16px; }
+  .mini .lbl { position: relative; text-align: center; }
+  .mini .lbl b { display: block; font-size: 18px; font-family: var(--font-num); color: #00d2ff; }
+  .mini.off { background: var(--gray-200); color: var(--text-3); }
+  .mini.off::before { display: none; }
+  .scene { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px; cursor: pointer; background: #fff; display: flex; flex-direction: column; gap: 10px; transition: all .15s; }
+  .scene:hover { border-color: var(--brand-200); background: var(--gray-25); }
+  .scene.on { border-color: var(--brand-500); background: var(--brand-50); }
+  .scene .ic { width: 36px; height: 36px; border-radius: 10px; background: var(--gray-100); display: grid; place-items: center; color: var(--text-2); }
+  .scene.on .ic { background: var(--brand-500); color: #fff; }
+  .scene .t { font-weight: 500; }
+  .scene .d { font-size: 12px; color: var(--text-3); }
+  .resolver-pos { font-family: var(--font-num); font-size: 56px; font-weight: 600; line-height: 1; }
+  .resolver-pos small { font-size: 16px; color: var(--text-3); font-weight: 400; margin-left: 6px; }
+  .big-next { height: 64px; font-size: 18px; border-radius: 14px; }
+  .fx-row { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--gray-100); }
+  .fx-row:last-child { border-bottom: 0; }
+  .fx-row small { display: block; color: var(--text-3); font-size: 12px; }
+  .pair-input { display: flex; gap: 8px; justify-content: center; }
+  .pair-input input { width: 48px; height: 56px; text-align: center; font-size: 24px; font-family: var(--font-num); border: 1px solid var(--border-strong); border-radius: 10px; outline: none; }
+  .pair-input input:focus { border-color: var(--brand-500); box-shadow: 0 0 0 3px var(--brand-100); }
+  .queue-item { display: flex; gap: 10px; align-items: center; padding: 8px 0; font-size: 13px; }
+</style>
+</head>
+<body>
+<main id="main"><div class="page">
+
+  <div class="page-header">
+    <div>
+      <div class="crumbs">赛后 <i data-icon="chevronRight" class="icon-sm"></i> 滚榜与颁奖</div>
+      <h1>滚榜与颁奖</h1>
+    </div>
+    <div class="actions">
+      <button class="btn" onclick="UI.openModal('pair')"><i data-icon="plus"></i>绑定大屏</button>
+      <button class="btn"><i data-icon="external"></i>预览大屏</button>
+    </div>
+  </div>
+
+  <!-- 大屏 -->
+  <div class="card mb-16">
+    <div class="card-header"><h3>大屏</h3><span class="muted" style="font-size:13px">选中的大屏会接收下方的场景切换</span></div>
+    <div class="card-body">
+      <div class="grid grid-3" id="screens">
+        <div class="screen-card active"><input class="sel" type="checkbox" checked>
+          <div class="mini"><div class="lbl"><b>第 18 名</b>滚榜中</div></div>
+          <div class="row-between mt-12"><div><div style="font-weight:500">主会场大屏</div><div class="muted" style="font-size:12px">礼堂 · 3840×2160</div></div><span class="status ok">在线</span></div>
+        </div>
+        <div class="screen-card active"><input class="sel" type="checkbox" checked>
+          <div class="mini"><div class="lbl"><b>第 18 名</b>滚榜中</div></div>
+          <div class="row-between mt-12"><div><div style="font-weight:500">侧屏</div><div class="muted" style="font-size:12px">礼堂 · 1920×1080</div></div><span class="status ok">在线</span></div>
+        </div>
+        <div class="screen-card"><input class="sel" type="checkbox">
+          <div class="mini"><div class="lbl"><b>三域轮播</b>指挥大屏</div></div>
+          <div class="row-between mt-12"><div><div style="font-weight:500">指挥中心</div><div class="muted" style="font-size:12px">行政楼 201 · 1920×1080</div></div><span class="status ok">在线</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 场景 -->
+  <div class="card mb-16">
+    <div class="card-header"><h3>场景</h3><span class="muted" style="font-size:13px">点击即推送到已选的 2 块大屏</span></div>
+    <div class="card-body">
+      <div class="grid" style="grid-template-columns:repeat(7,minmax(0,1fr))" id="scenes">
+        <div class="scene"><span class="ic"><i data-icon="map"></i></span><div><div class="t">寻座地图</div><div class="d">入场时</div></div></div>
+        <div class="scene"><span class="ic"><i data-icon="timer"></i></span><div><div class="t">开赛倒计时</div><div class="d">检录后</div></div></div>
+        <div class="scene"><span class="ic"><i data-icon="list"></i></span><div><div class="t">实时榜单</div><div class="d">比赛中</div></div></div>
+        <div class="scene"><span class="ic"><i data-icon="lock"></i></span><div><div class="t">封榜</div><div class="d">最后 1 小时</div></div></div>
+        <div class="scene"><span class="ic"><i data-icon="megaphone"></i></span><div><div class="t">广播插播</div><div class="d">临时通知</div></div></div>
+        <div class="scene on"><span class="ic"><i data-icon="trophy"></i></span><div><div class="t">滚榜</div><div class="d">当前</div></div></div>
+        <div class="scene"><span class="ic"><i data-icon="award"></i></span><div><div class="t">颁奖</div><div class="d">闭幕式</div></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid grid-3" style="align-items:start">
+    <!-- 滚榜 -->
+    <div class="card">
+      <div class="card-header"><h3>滚榜</h3><span class="tag tag-info">进行中</span></div>
+      <div class="card-body">
+        <div class="muted" style="font-size:13px">当前揭晓</div>
+        <div class="resolver-pos mt-8">18<small>/ 186 名</small></div>
+        <div class="mt-12" style="font-size:14px"><b>冲就完事</b> · 浙江理工大学 <span class="tag tag-gold" style="background:#fdf6e3;color:#8a6510;border-color:#f2dc9b">金牌末位</span></div>
+        <div class="progress mt-12"><i style="width:90%"></i></div>
+        <button class="btn btn-primary btn-block big-next mt-16" onclick="UI.toast('已揭晓第 17 名')">下一步<kbd style="margin-left:8px">Space</kbd></button>
+        <div class="row mt-12" style="gap:8px">
+          <button class="btn grow"><i data-icon="rewind"></i>回退一步</button>
+          <button class="btn grow">跳到金牌区</button>
+        </div>
+        <div class="row-between mt-16">
+          <span>自动播放</span>
+          <div class="segmented"><button class="active">关闭</button><button>慢</button><button>中</button><button>快</button></div>
+        </div>
+        <div class="m-section-title" style="margin:16px 0 4px">接下来</div>
+        <div class="queue-item"><span class="num muted" style="width:24px">17</span>动态规划大师 · 宁波大学 <span class="muted" style="margin-left:auto">E 题待揭晓</span></div>
+        <div class="queue-item"><span class="num muted" style="width:24px">16</span>Kotlin 爱好者 · 浙江科技大学 <span class="muted" style="margin-left:auto">2 题待揭晓</span></div>
+      </div>
+    </div>
+
+    <!-- 颁奖 -->
+    <div class="card">
+      <div class="card-header"><h3>颁奖</h3><span class="tag tag-idle">未开始</span></div>
+      <div class="card-body">
+        <div class="muted" style="font-size:13px">当前批次</div>
+        <div class="row-between mt-8"><div style="font-size:18px;font-weight:600">铜牌 · 第 1 / 9 批</div><span class="muted num">6 队 / 批</span></div>
+        <div class="row mt-12" style="gap:8px">
+          <button class="btn grow"><i data-icon="chevronLeft"></i>上一批</button>
+          <button class="btn btn-primary grow">下一批<i data-icon="chevronRight"></i></button>
+        </div>
+        <div class="field mt-16"><label>展示方式</label>
+          <div class="segmented"><button>校徽</button><button>队伍头像</button><button>现场照片</button><button class="active">校徽 + 现场照</button></div>
+        </div>
+        <div class="alert alert-warn mt-16"><i data-icon="camera"></i>
+          <div class="grow"><div>冲奖队伍照片 <b class="num">38 / 40</b>，2 队缺失</div><div style="font-size:12px;margin-top:2px">303-014 编程之美、305-002 三体人</div></div>
+          <button class="btn btn-sm" onclick="UI.toast('已通知摄影组补拍 2 队')">通知摄影</button>
+        </div>
+        <div class="muted mt-12" style="font-size:12px">缺失照片的队伍会以校徽代替。</div>
+      </div>
+    </div>
+
+    <!-- 特效 -->
+    <div class="card">
+      <div class="card-header"><h3>特效</h3></div>
+      <div class="card-body" style="padding-top:4px;padding-bottom:4px">
+        <div class="fx-row"><div>粒子背景<small>性能较弱的大屏建议关闭</small></div><span class="switch on"></span></div>
+        <div class="fx-row"><div>一血特效<small>首个通过时全屏光带</small></div><span class="switch on"></span></div>
+        <div class="fx-row"><div>数字翻牌<small>排名与罚时变化时滚动</small></div><span class="switch on"></span></div>
+        <div class="fx-row"><div>奖牌扫光<small>滚榜到金银铜区时</small></div><span class="switch on"></span></div>
+        <div class="fx-row"><div>背景音乐<small>由大屏所在电脑播放</small></div><span class="switch"></span></div>
+      </div>
+    </div>
+  </div>
+
+</div></main>
+
+<div class="mask" id="pair" onclick="if(event.target===this)UI.closeModal('pair')">
+  <div class="modal modal-sm">
+    <div class="modal-head"><div><h3>绑定大屏</h3><p>在大屏电脑上打开 <span class="mono">/screen</span>，输入屏幕上显示的 6 位配对码。</p></div></div>
+    <div class="modal-body">
+      <div class="pair-input"><input maxlength="1" value="4"><input maxlength="1" value="7"><input maxlength="1" value="2"><input maxlength="1"><input maxlength="1"><input maxlength="1"></div>
+      <div class="field mt-24"><label>名称</label><input class="input" placeholder="如：主会场大屏"></div>
+      <div class="field mt-16"><label>类型</label><div class="segmented"><button class="active">赛场大屏</button><button>指挥大屏</button></div></div>
+    </div>
+    <div class="modal-foot"><div class="right"><button class="btn" onclick="UI.closeModal('pair')">取消</button><button class="btn btn-primary" onclick="UI.closeModal('pair');UI.toast('已绑定大屏')">绑定</button></div></div>
+  </div>
+</div>
+
+<div class="proto-note"><b>原型说明 · 滚榜与颁奖</b>大屏无按钮，全部由此处播控；场景卡点击即推送；滚榜支持空格键；照片缺失可一键通知摄影组。双击收起。</div>
+
+<script src="assets/app.js"></script>
+<script>
+Shell.mount({ active: 'ceremony' }); UI.init();
+document.querySelectorAll('#scenes .scene').forEach(s => s.onclick = () => {
+  document.querySelectorAll('#scenes .scene').forEach(x => x.classList.remove('on'));
+  s.classList.add('on');
+  UI.toast('已切换到“' + s.querySelector('.t').textContent + '”');
+});
+document.querySelectorAll('#screens .screen-card').forEach(c => c.onclick = (e) => {
+  const cb = c.querySelector('.sel'); if (e.target !== cb) cb.checked = !cb.checked;
+  c.classList.toggle('active', cb.checked);
+});
+document.querySelectorAll('.pair-input input').forEach((inp, i, all) => inp.addEventListener('input', () => { if (inp.value && all[i + 1]) all[i + 1].focus(); }));
+</script>
+</body>
+</html>

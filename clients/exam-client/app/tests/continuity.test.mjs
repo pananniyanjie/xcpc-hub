@@ -2,14 +2,18 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
+import * as net from 'node:net'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
 const { LocalConfigStore } = require('../dist-electron/main/local_config_store.js')
+const { GuardIPCClient } = require('../dist-electron/main/guard_ipc.js')
+const { observeCookieSession, computeSessionFingerprint } = require('../dist-electron/main/cookie_audit.js')
 const { isVirtualOrInvalidNic, resolveLabMachineIdentity } = require('../dist-electron/main/machine_identity.js')
 const {
+  attachSecureBrowserGuards,
   evaluateUrlAllowlist,
   isDevToolsShortcut,
   checkAccountConsistency
@@ -21,8 +25,10 @@ const {
   handleRegistrationKey
 } = require('../dist-electron/main/registration_nav.js')
 const { evaluateProcessAgainstRules } = require('../dist-electron/main/runtime_monitor.js')
+const { buildMihomoConfigYaml, evaluateHostAgainstPolicy } = require('../dist-electron/main/mihomo_manager.js')
+const { evaluateDomIdentityMatch } = require('../dist-electron/main/dom_identity.js')
 
-test('Offline-First Exam Continuity Invariant: local cache survives server outage and never locks active student', () => {
+test('Offline-First Exam Continuity Invariant: local cache survives server outage and never locks active student', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcpc-exam-test-'))
   const store = new LocalConfigStore(tmpDir)
 
@@ -65,18 +71,59 @@ test('Offline-First Exam Continuity Invariant: local cache survives server outag
   assert.ok(loaded)
   assert.equal(loaded.seat_binding.seat_code, '302-001')
 
-  // Active RUNNING student stays RUNNING even if central server crashes
-  assert.equal(store.resolveResilientStage('RUNNING', loaded, Date.now()), 'RUNNING')
+  // Active RUNNING student stays RUNNING mid-contest even if central server crashes
+  const midContestMs = Date.parse('2026-11-30T13:30:00.000+08:00')
+  assert.equal(store.resolveResilientStage('RUNNING', loaded, midContestMs), 'RUNNING')
 
   // Checked-in student in COUNTDOWN_LOCKED auto-unlocks at start_time even if central server is temporarily unreachable
   const afterStartMs = Date.parse('2026-11-30T13:00:05.000+08:00')
   assert.equal(store.resolveResilientStage('COUNTDOWN_LOCKED', loaded, afterStartMs), 'RUNNING')
 
-  // Offline events queue & drain cleanly upon reconnect
+  // Offline events remain queued until the server acknowledges them.
   store.appendOfflineEvent({ type: 'WATCH_EVENT', detail: 'cmd.exe' })
-  const drained = store.drainOfflineEvents()
-  assert.equal(drained.length, 1)
-  assert.equal(drained[0].type, 'WATCH_EVENT')
+  await store.flushOfflineEvents(async (items) => {
+    assert.equal(items.length, 1)
+    assert.equal(items[0].type, 'WATCH_EVENT')
+  })
+})
+
+test('Offline events retain their observation and key across failed uploads and send in acknowledged batches', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcpc-offline-events-'))
+  t.after(() => {
+    fs.rmSync(path.join(tmpDir, 'offline_events.ndjson'), { force: true })
+    fs.rmSync(path.join(tmpDir, 'offline_events.ndjson.tmp'), { force: true })
+    fs.rmdirSync(tmpDir)
+  })
+  const observation = {
+    alert_type: 'COOKIE_SESSION_LOGGED_OUT',
+    detail: { message: 'logged out' },
+    observed_at: '2026-11-30T05:30:00.000Z',
+    observed_contest_id: 'contest',
+    observed_team_id: 'team',
+    observed_seat_id: 'seat'
+  }
+  const store = new LocalConfigStore(tmpDir)
+  store.appendOfflineEvent(observation)
+  let attempted
+  await assert.rejects(store.flushOfflineEvents(async ([item]) => {
+    attempted = item
+    throw new Error('connection lost')
+  }), /connection lost/)
+
+  const restarted = new LocalConfigStore(tmpDir)
+  const batches = []
+  await restarted.flushOfflineEvents(async (items) => {
+    batches.push(items)
+    if (batches.length === 1) {
+      // Events can arrive during an in-flight request.
+      await Promise.resolve()
+      for (let i = 0; i < 501; ++i) restarted.appendOfflineEvent({ type: 'WATCH_EVENT' })
+    }
+  })
+  assert.deepEqual(batches.map((items) => items.length), [1, 500, 1])
+  assert.ok(attempted.event_key)
+  assert.deepEqual(batches[0][0], { ...observation, event_key: attempted.event_key, cached_at: attempted.cached_at })
+  await restarted.flushOfflineEvents(async () => assert.fail('acknowledged events must stay removed'))
 })
 
 test('Lab Machine Identity: filters cloned virtual NICs and produces restore-card invariant MAC+IP fingerprint', async () => {
@@ -139,6 +186,89 @@ test('Secure Browser Policy: enforces path-level allowlist and blocks escapes, s
   // Account consistency check
   assert.equal(checkAccountConsistency('team001', 'team001').ok, true)
   assert.equal(checkAccountConsistency('team001', 'team999').ok, false)
+})
+
+test('Secure Browser: opens allowed new-window requests in the source page', async () => {
+  const config = {
+    serverBase: 'http://10.30.2.1:8080',
+    allowedPrefixes: ['https://oj.edu.cn/contest/2026'],
+    openNewWindowsInPlace: true,
+    allowLocalFile: false
+  }
+  const loaded = []
+  const blocked = []
+  const referrer = { url: 'https://oj.edu.cn/contest/2026', policy: 'strict-origin-when-cross-origin' }
+  let currentURL = referrer.url
+  let handleOpen
+  const contents = {
+    id: 1,
+    setWindowOpenHandler: (handler) => { handleOpen = handler },
+    on: () => {},
+    once: () => {},
+    session: { webRequest: { onBeforeRequest: () => {} } },
+    getURL: () => currentURL,
+    isDestroyed: () => false,
+    loadURL: async (url, options) => {
+      currentURL = url
+      loaded.push([url, options])
+    }
+  }
+  attachSecureBrowserGuards(contents, () => config, (url, reason) => blocked.push([url, reason]))
+
+  const problem = `${referrer.url}/problem/A`
+  const data = [{ type: 'rawData', bytes: Buffer.from('answer=42') }]
+  const postBody = { contentType: 'application/x-www-form-urlencoded', data }
+  assert.deepEqual(handleOpen({ url: problem, referrer }), { action: 'deny' })
+  assert.deepEqual(handleOpen({ url: `${problem}/submit`, referrer, postBody }), { action: 'deny' })
+  assert.deepEqual(handleOpen({ url: 'https://oj.edu.cn/admin', referrer }), { action: 'deny' })
+  assert.deepEqual(handleOpen({ url: 'about:blank', referrer }), { action: 'deny' })
+
+  config.openNewWindowsInPlace = false
+  assert.deepEqual(handleOpen({ url: problem, referrer }), { action: 'deny' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(loaded, [
+    [problem, { httpReferrer: referrer }],
+    [`${problem}/submit`, { httpReferrer: referrer, postData: data, extraHeaders: `Content-Type: ${postBody.contentType}` }]
+  ])
+  assert.deepEqual(blocked, [
+    ['https://oj.edu.cn/admin', 'outside_allowlist'],
+    ['about:blank', 'new_window_denied'],
+    [problem, 'new_window_denied']
+  ])
+})
+
+test('Guard IPC distinguishes an application failure from a disconnected guard', async () => {
+  const backend = 'wfp_advfw+sni_gateway'
+  const replies = [
+    { ok: true, backend, enforced: true, apply_failed: false },
+    { ok: true, backend, enforced: false, apply_failed: true },
+    null
+  ]
+  const server = net.createServer((socket) => {
+    socket.once('data', () => {
+      const reply = replies.shift()
+      socket.end(reply ? `${JSON.stringify(reply)}\n` : undefined)
+    })
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  try {
+    const guard = new GuardIPCClient(`127.0.0.1:${server.address().port}`)
+    await guard.sendCommand('STATUS')
+    assert.equal(guard.getStatus().enforced, true)
+    await guard.sendCommand('STATUS')
+    assert.equal(guard.getStatus().connected, true)
+    assert.equal(guard.getStatus().apply_failed, true)
+    await guard.sendCommand('STATUS')
+    assert.equal(guard.getStatus().connected, false)
+    assert.equal(guard.getStatus().enforced, false)
+    assert.equal(guard.getStatus().apply_failed, false)
+    assert.equal(guard.getStatus().backend, 'unavailable')
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
 })
 
 test('Signed Auto-Updater: verifies HMAC signature, anti-downgrade, and SHA-256 payload integrity', () => {
@@ -244,4 +374,166 @@ test('Secure Browser Domain Allowlist & Self-Learning Passthrough + Runtime Proc
   assert.equal(evaluateProcessAgainstRules('WeChatAppEx.exe', rules)?.action, 'BLOCK')
   assert.equal(evaluateProcessAgainstRules('powershell.exe', rules)?.action, 'WATCH')
   assert.equal(evaluateProcessAgainstRules('notepad.exe', rules), null)
+})
+
+test('Control Modes (FREE / AUTO / MANUAL): automatic stage inference from schedule & student login', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcpc-auto-mode-'))
+  const store = new LocalConfigStore(tmpDir)
+  const startIso = '2026-12-01T13:00:00.000+08:00'
+  const startMs = Date.parse(startIso)
+
+  const makeBundle = (control_mode, exam_stage = 'PRE_LOCKED') => ({
+    offline_continuity_invariant: true,
+    server_time_ms: startMs,
+    local_clock_offset_ms: 0,
+    ntp_udp_addr: '127.0.0.1:1123',
+    contest: {
+      id: 'auto2026',
+      name: '全自动测试赛',
+      exam_mode: 'offline_ide',
+      control_mode,
+      start_time: startIso,
+      duration_sec: 7200,
+      freeze_duration_sec: 1800,
+      exam_stage,
+      banner_url: '/banner.png',
+      statement_pdf_url: '',
+      notice_markdown: 'rules',
+      verify_fields: ['student_no']
+    },
+    seat_binding: null,
+    device_screen_qr: 'XCPC1:DEV:2026:pc01:AAAA:12345678',
+    security_policy: { contest_id: 'auto2026', room_id: 'r1', rules: [] }
+  })
+
+  // 1. FREE mode -> always FREE_MODE unless special mode
+  assert.equal(store.resolveResilientStage('PRE_LOCKED', makeBundle('FREE'), startMs - 60000), 'FREE_MODE')
+  assert.equal(store.resolveResilientStage('PRE_LOCKED', makeBundle('FREE', 'SEAT_REGISTRATION'), startMs - 60000), 'SEAT_REGISTRATION')
+
+  // 2. AUTO mode: before start -> PRE_LOCKED (Banner+Seat); after login -> COUNTDOWN_LOCKED; at start -> RUNNING; at end -> ENDED_LOCKED
+  const autoBundle = makeBundle('AUTO')
+  assert.equal(store.resolveResilientStage('PRE_LOCKED', autoBundle, startMs - 60000), 'PRE_LOCKED')
+  assert.equal(store.resolveResilientStage('COUNTDOWN_LOCKED', autoBundle, startMs - 60000), 'COUNTDOWN_LOCKED')
+  assert.equal(store.resolveResilientStage('COUNTDOWN_LOCKED', autoBundle, startMs + 1000), 'RUNNING')
+  assert.equal(store.resolveResilientStage('RUNNING', autoBundle, startMs + 7200 * 1000 + 1000), 'ENDED_LOCKED')
+})
+
+test('Cookie session audit establishes a baseline, detects both directions of a swap and records logout once', () => {
+  let state = null
+  const observe = (cookies, scope = 'contest/seat/team') => {
+    const current = observeCookieSession(cookies, scope, state)
+    state = current.state
+    return current.event
+  }
+  assert.equal(observe([
+    { name: 'theme', value: 'light', domain: 'oj.edu.cn' },
+    { name: 'XSRF-TOKEN', value: 'csrf', domain: 'oj.edu.cn', httpOnly: true }
+  ]), null)
+
+  const loginA = [{ name: 'PHPSESSID', value: 'session-secret-a', domain: 'oj.edu.cn', httpOnly: true }]
+  const loginB = [{ name: 'PHPSESSID', value: 'session-secret-b', domain: 'oj.edu.cn', httpOnly: true }]
+  const baseline = observe(loginA)
+  assert.equal(baseline.alert_type, 'COOKIE_SESSION_ESTABLISHED')
+  assert.equal(baseline.detail.session_hash, computeSessionFingerprint(loginA).sessionHash)
+  assert.ok(!JSON.stringify(baseline).includes(loginA[0].value))
+  assert.equal(observe(loginA), null)
+
+  const swap = observe(loginB)
+  assert.equal(swap.alert_type, 'COOKIE_SESSION_SWAPPED')
+  assert.equal(swap.detail.previous_hash, baseline.detail.session_hash)
+  assert.match(swap.detail.message, /疑似换号/)
+  const back = observe(loginA)
+  assert.equal(back.alert_type, 'COOKIE_SESSION_SWAPPED')
+  assert.equal(back.detail.previous_hash, swap.detail.session_hash)
+  assert.equal(observe([]).alert_type, 'COOKIE_SESSION_LOGGED_OUT')
+  assert.equal(observe([]), null)
+  assert.equal(observe(loginB).alert_type, 'COOKIE_SESSION_SWAPPED')
+
+  assert.equal(observe(loginB, 'contest/new-seat/team').alert_type, 'COOKIE_SESSION_ESTABLISHED')
+})
+
+test('Cookie session fingerprint survives a client restart and a token refresh with the same account', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcpc-cookie-session-'))
+  t.after(() => {
+    fs.rmSync(path.join(tmpDir, 'cookie_session.json'), { force: true })
+    fs.rmdirSync(tmpDir)
+  })
+  const scope = 'server/contest/seat/team'
+  const cookie = (name, value) => ({ name, value, domain: 'oj.edu.cn' })
+  const login = [cookie('user_id', 'contestant-a'), cookie('access_token', 'secret-a')]
+  const renewed = [login[0], cookie('access_token', 'secret-b')]
+
+  const store = new LocalConfigStore(tmpDir)
+  const first = observeCookieSession(login, scope, null)
+  assert.equal(first.event.alert_type, 'COOKIE_SESSION_ESTABLISHED')
+  store.saveCookieSession(first.state)
+  assert.ok(!fs.readFileSync(path.join(tmpDir, 'cookie_session.json'), 'utf-8').includes('contestant-a'))
+
+  const restarted = new LocalConfigStore(tmpDir)
+  const refresh = observeCookieSession(renewed, scope, restarted.loadCookieSession())
+  assert.equal(refresh.event, null)
+  assert.notEqual(refresh.state.sessionHash, first.state.sessionHash)
+  const signout = observeCookieSession([login[0]], scope, refresh.state)
+  assert.equal(signout.event.alert_type, 'COOKIE_SESSION_LOGGED_OUT')
+  const relogin = observeCookieSession(renewed, scope, signout.state)
+  assert.equal(relogin.event, null)
+
+  const changeAccount = observeCookieSession([cookie('user_id', 'contestant-b'), renewed[1]], scope, relogin.state)
+  assert.equal(changeAccount.event.alert_type, 'COOKIE_SESSION_SWAPPED')
+  assert.equal(observeCookieSession([renewed[1]], scope, changeAccount.state).event.alert_type, 'COOKIE_SESSION_LOGGED_OUT')
+})
+
+test('Mihomo Dual-Backup Policy: generates strict MATCH,REJECT YAML and relaxes cleanly during learning', () => {
+  const policy = {
+    enforce_mode: 'MANDATORY',
+    enforce_backend: 'auto',
+    allowed_domains: ['acm.creative3605.com', '*.icpc.global'],
+    allowed_urls: ['https://oj.edu.cn/contest/*'],
+    allowed_cidrs: ['10.0.0.0/8'],
+    policy_version: 3
+  }
+  const yaml = buildMihomoConfigYaml({
+    listenPort: 19532,
+    hubHost: '192.168.1.10',
+    stage: 'PRE_LOCKED',
+    learning: false,
+    policy
+  })
+  assert.match(yaml, /mixed-port: 19532/)
+  assert.match(yaml, /DOMAIN,acm\.creative3605\.com,DIRECT/)
+  assert.match(yaml, /DOMAIN-SUFFIX,icpc\.global,DIRECT/)
+  assert.match(yaml, /DOMAIN,oj\.edu\.cn,DIRECT/)
+  assert.match(yaml, /MATCH,REJECT/)
+
+  assert.equal(evaluateHostAgainstPolicy('oj.edu.cn:443', { hubHost: '192.168.1.10', stage: 'RUNNING', learning: false, policy }).allowed, true)
+  assert.equal(evaluateHostAgainstPolicy('chatgpt.com:443', { hubHost: '192.168.1.10', stage: 'RUNNING', learning: false, policy }).allowed, false)
+
+  const learnYaml = buildMihomoConfigYaml({
+    listenPort: 19532,
+    hubHost: '192.168.1.10',
+    stage: 'RUNNING',
+    learning: true,
+    policy
+  })
+  assert.match(learnYaml, /MATCH,DIRECT/)
+})
+
+test('DOM Identity Matching: recognizes bound team/member/OJ account and flags mismatched logins', () => {
+  const binding = {
+    oj_username: 'team_302_01',
+    contestant_name: '张三 / 李四',
+    team_name: '星辰大海队',
+    student_no: '20250101 / 20250102'
+  }
+  // Unauthenticated generic labels do not raise false mismatches
+  assert.equal(evaluateDomIdentityMatch(binding, { enabled: true }, [{ selector: '.navbar-user', text: '登录' }]).mismatch, false)
+
+  // Matching member name or OJ username succeeds
+  assert.equal(evaluateDomIdentityMatch(binding, { enabled: true }, [{ selector: '.navbar-user', text: '欢迎，李四' }]).matched, true)
+  assert.equal(evaluateDomIdentityMatch(binding, { enabled: true }, [{ selector: '.user-name', text: 'team_302_01' }]).matched, true)
+
+  // Another student's account triggers mismatch
+  const bad = evaluateDomIdentityMatch(binding, { enabled: true }, [{ selector: '.navbar-user', text: 'team_302_99 (王五)' }])
+  assert.equal(bad.mismatch, true)
+  assert.equal(bad.observedText, 'team_302_99 (王五)')
 })
