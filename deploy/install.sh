@@ -37,7 +37,8 @@ compose_file=compose.yaml
 installer_marker='# XCPC Hub install.sh'
 image_repo=pananniyanjie/xcpc-hub
 image_tag=0.0.1-beta.2
-image_registries='ghcr.io ghcr.1ms.run'
+fallback_registries='ghcr.io ghcr.1ms.run'
+image_registries="$fallback_registries ghcr.nju.edu.cn ghcr.m.daocloud.io"
 release_image="ghcr.io/$image_repo:$image_tag"
 # The OCI index and the sample layers are from this GHCR release tag.
 image_digest=sha256:094eb4369e06b66881304c656bac7a62f43597f937058b79604f92c05268c532
@@ -123,37 +124,59 @@ compose() (
 )
 
 registry_request() {
-  LC_ALL=C curl -q -fsL --proto '=https' --proto-redir '=https' --max-redirs 3 \
+  LC_ALL=C curl -q -sL --proto '=https' --proto-redir '=https' --max-redirs 3 \
     --connect-timeout 4 --max-time 8 "$@"
 }
 
+registry_manifest() {
+  registry_request -H 'Accept: application/vnd.oci.image.index.v1+json' --max-filesize 65536 \
+    --dump-header - --output /dev/null --write-out '%{http_code} %{time_total}\n' "$@"
+}
+
+registry_token() (
+  registry=$1
+  challenge=$(printf '%s\n' "$2" | awk '
+    /^HTTP\// { challenge = "" }
+    tolower($1) == "www-authenticate:" && tolower($2) == "bearer" { challenge = $0 }
+    END { print challenge }
+  ')
+  token_url=$(printf '%s\n' "$challenge" | sed -nE 's/.*[[:space:],]realm="([^"]+)".*/\1/p')
+  case "$token_url" in
+    "https://$registry/"*|https://ghcr.io/token|https://m.daocloud.io/auth/token) ;;
+    *) return 1 ;;
+  esac
+
+  service=$(printf '%s\n' "$challenge" | sed -nE 's/.*[[:space:],]service="([^"]+)".*/\1/p')
+  token_response=$(registry_request --fail --max-filesize 65536 --get \
+    --data-urlencode "service=${service:-$registry}" --data-urlencode "scope=repository:$image_repo:pull" \
+    "$token_url") || return 1
+  printf '%s\n' "$token_response" |
+    sed -nE 's/.*"(access_token|token)"[[:space:]]*:[[:space:]]*"([A-Za-z0-9._~+\/=,-]+)".*/\2/p' |
+    head -n 1
+)
+
 probe_registry() (
   registry=$1
-  case "$registry" in
-    ghcr.io) token_path=/token ;;
-    ghcr.1ms.run) token_path=/openapi/v1/auth/token ;;
-  esac
-  token_response=$(registry_request --max-filesize 65536 --get \
-    --data-urlencode "service=$registry" --data-urlencode "scope=repository:$image_repo:pull" \
-    "https://$registry$token_path") || return 1
-  token=$(printf '%s\n' "$token_response" |
-    sed -nE 's/.*"(access_token|token)"[[:space:]]*:[[:space:]]*"([A-Za-z0-9._~+\/=-]+)".*/\2/p' |
-    head -n 1)
-  [ -n "$token" ] || return 1
-
   registry_base="https://$registry/v2/$image_repo"
-  manifest_response=$(registry_request -H "Authorization: Bearer $token" \
-    -H 'Accept: application/vnd.oci.image.index.v1+json' --max-filesize 65536 \
-    --dump-header - --output /dev/null --write-out '%{time_total}\n' \
-    "$registry_base/manifests/$image_digest") || return 1
+  manifest_url="$registry_base/manifests/$image_digest"
+  set --
+  manifest_response=$(registry_manifest "$manifest_url") || return 1
+  if [ "$(printf '%s\n' "$manifest_response" | awk 'END { print $1 }')" = 401 ]; then
+    token=$(registry_token "$registry" "$manifest_response") || return 1
+    [ -n "$token" ] || return 1
+    set -- -H "Authorization: Bearer $token"
+    manifest_response=$(registry_manifest "$@" "$manifest_url") || return 1
+  fi
+
   manifest_time=$(printf '%s\n' "$manifest_response" | awk -v expected="$image_digest" '
+    /^HTTP\// { digest = "" }
     tolower($1) == "docker-content-digest:" { digest = $2; sub(/\r$/, "", digest) }
-    END { if (digest == expected) print $0 }
+    END { if ($1 == 200 && digest == expected) print $2 }
   ')
   [ -n "$manifest_time" ] || return 1
 
-  if [ -n "$sample_layer" ] && sample_response=$(registry_request \
-      -H "Authorization: Bearer $token" --range 0-524287 --max-filesize 524288 \
+  if [ -n "$sample_layer" ] && sample_response=$(registry_request "$@" \
+      --fail --range 0-524287 --max-filesize 524288 \
       --output /dev/null --write-out '%{http_code} %{size_download} %{time_total}' \
       "$registry_base/blobs/$sample_layer"); then
     sample_time=$(printf '%s\n' "$sample_response" | awk '$1 == 206 && $2 == 524288 { print $3 }')
@@ -183,7 +206,7 @@ pull_release_image() {
   ordered_registries=$(
     {
       printf '%s\n' "$ranked_registries" | LC_ALL=C sort -k1,1n -k2,2n
-      for registry in $image_registries; do
+      for registry in $fallback_registries; do
         printf '2 0 %s\n' "$registry"
       done
     } | awk 'NF == 3 && !seen[$3]++ { print $3 }'
