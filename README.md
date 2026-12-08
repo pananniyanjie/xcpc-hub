@@ -63,6 +63,8 @@ curl -fSLo xcpc-install.sh https://raw.githubusercontent.com/pananniyanjie/xcpc-
 
 默认安装到 `~/xcpc-hub`，也可以通过 `sh xcpc-install.sh /path/to/xcpc-hub` 指定目录。数据保存在安装目录的 `data/` 中。打开 `http://服务器IP:8080/login`，使用 `admin` 和 `.env` 中的 `XCPC_ADMIN_PASS` 登录。
 
+脚本并行比较 GHCR 和 `ghcr.1ms.run` 的镜像层下载耗时，优先从测速最快的源按发布摘要拉取。抽样不可用时参考镜像清单的响应时间，拉取失败后自动尝试下一源。
+
 重复执行脚本会复用原配置、凭据和数据。已有的手动 Compose 部署继续使用原项目名和数据挂载。
 
 ## 快速开始
