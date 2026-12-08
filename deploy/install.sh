@@ -6,7 +6,8 @@ usage() {
 用法: sh install.sh [安装目录]
 
 默认安装到 ~/xcpc-hub。需要已运行的 Docker Engine 和 Docker Compose 插件。
-脚本拉取已发布的镜像，生成 Compose 配置和初始凭据，数据保存到安装目录的 data/。
+脚本使用 curl 测速并选择镜像源，拉取失败时自动切换。
+脚本生成 Compose 配置和初始凭据，数据保存到安装目录的 data/。
 重复执行会使用原配置和数据。由其他方式部署的实例请沿用原 Compose 配置升级。
 EOF
 }
@@ -24,7 +25,8 @@ esac
 
 command -v docker >/dev/null 2>&1 || fail '未找到 Docker。请先安装 Docker Engine 和 Compose 插件。'
 docker compose version >/dev/null 2>&1 || fail '未找到 Docker Compose 插件。请先安装后重试。'
-docker info >/dev/null 2>&1 || fail '无法连接 Docker 服务。请启动 Docker，并确认当前用户有 Docker 权限。'
+engine_platform=$(docker info --format '{{.OSType}}/{{.Architecture}}' 2>/dev/null) ||
+  fail '无法连接 Docker 服务。请启动 Docker，并确认当前用户有 Docker 权限。'
 
 install_dir=${1:-${HOME:?请指定安装目录}/xcpc-hub}
 mkdir -p -- "$install_dir"
@@ -33,6 +35,19 @@ install_dir=$PWD
 
 compose_file=compose.yaml
 installer_marker='# XCPC Hub install.sh'
+image_repo=pananniyanjie/xcpc-hub
+image_tag=0.0.1-beta.2
+image_registries='ghcr.io ghcr.1ms.run'
+release_image="ghcr.io/$image_repo:$image_tag"
+# The OCI index and the sample layers are from this GHCR release tag.
+image_digest=sha256:094eb4369e06b66881304c656bac7a62f43597f937058b79604f92c05268c532
+case "${DOCKER_DEFAULT_PLATFORM:-$engine_platform}" in
+  linux/amd64|linux/amd64/*|linux/x86_64)
+    sample_layer=sha256:055ac16c50c12a666ac5b1d42adb63fad9fa19a9d8434ad3adcdf084328a6ede ;;
+  linux/arm64|linux/arm64/*|linux/aarch64)
+    sample_layer=sha256:5bd94f5cf530b76f01195d9662d633626eec64946a28a4e0eb1eaa3f1cdeceb8 ;;
+  *) sample_layer= ;;
+esac
 
 exists() {
   [ -e "$1" ] || [ -L "$1" ]
@@ -80,10 +95,8 @@ else
     set -C
     {
       printf '%s\n' "$installer_marker" "name: xcpc-hub-$project_suffix"
+      printf 'services:\n  xcpc-hub:\n    image: %s\n' "$release_image"
       cat <<'YAML'
-services:
-  xcpc-hub:
-    image: ghcr.io/pananniyanjie/xcpc-hub:0.0.1-beta.2
     restart: unless-stopped
     environment:
       XCPC_ADMIN_PASS: "${XCPC_ADMIN_PASS:?请在 .env 设置 XCPC_ADMIN_PASS}"
@@ -109,12 +122,97 @@ compose() (
   docker compose --env-file .env -f "$compose_file" "$@"
 )
 
+registry_request() {
+  LC_ALL=C curl -q -fsL --proto '=https' --proto-redir '=https' --max-redirs 3 \
+    --connect-timeout 4 --max-time 8 "$@"
+}
+
+probe_registry() (
+  registry=$1
+  case "$registry" in
+    ghcr.io) token_path=/token ;;
+    ghcr.1ms.run) token_path=/openapi/v1/auth/token ;;
+  esac
+  token_response=$(registry_request --max-filesize 65536 --get \
+    --data-urlencode "service=$registry" --data-urlencode "scope=repository:$image_repo:pull" \
+    "https://$registry$token_path") || return 1
+  token=$(printf '%s\n' "$token_response" |
+    sed -nE 's/.*"(access_token|token)"[[:space:]]*:[[:space:]]*"([A-Za-z0-9._~+\/=-]+)".*/\2/p' |
+    head -n 1)
+  [ -n "$token" ] || return 1
+
+  registry_base="https://$registry/v2/$image_repo"
+  manifest_response=$(registry_request -H "Authorization: Bearer $token" \
+    -H 'Accept: application/vnd.oci.image.index.v1+json' --max-filesize 65536 \
+    --dump-header - --output /dev/null --write-out '%{time_total}\n' \
+    "$registry_base/manifests/$image_digest") || return 1
+  manifest_time=$(printf '%s\n' "$manifest_response" | awk -v expected="$image_digest" '
+    tolower($1) == "docker-content-digest:" { digest = $2; sub(/\r$/, "", digest) }
+    END { if (digest == expected) print $0 }
+  ')
+  [ -n "$manifest_time" ] || return 1
+
+  if [ -n "$sample_layer" ] && sample_response=$(registry_request \
+      -H "Authorization: Bearer $token" --range 0-524287 --max-filesize 524288 \
+      --output /dev/null --write-out '%{http_code} %{size_download} %{time_total}' \
+      "$registry_base/blobs/$sample_layer"); then
+    sample_time=$(printf '%s\n' "$sample_response" | awk '$1 == 206 && $2 == 524288 { print $3 }')
+    if [ -n "$sample_time" ]; then
+      printf '%s 下载 512 KiB 耗时 %s 秒。\n' "$registry" "$sample_time" >&2
+      printf '0 %s %s\n' "$sample_time" "$registry"
+      return
+    fi
+  fi
+
+  printf '%s 镜像清单响应耗时 %s 秒。\n' "$registry" "$manifest_time" >&2
+  printf '1 %s %s\n' "$manifest_time" "$registry"
+)
+
+pull_release_image() {
+  ranked_registries=
+  if command -v curl >/dev/null 2>&1; then
+    printf '%s\n' '正在并行测速 XCPC Hub 镜像源。'
+    ranked_registries=$(
+      for registry in $image_registries; do
+        probe_registry "$registry" || printf '%s 未通过镜像清单检测。\n' "$registry" >&2 &
+      done
+      wait
+    )
+  fi
+
+  ordered_registries=$(
+    {
+      printf '%s\n' "$ranked_registries" | LC_ALL=C sort -k1,1n -k2,2n
+      for registry in $image_registries; do
+        printf '2 0 %s\n' "$registry"
+      done
+    } | awk 'NF == 3 && !seen[$3]++ { print $3 }'
+  )
+
+  for registry in $ordered_registries; do
+    source_image="$registry/$image_repo@$image_digest"
+    printf '从 %s 拉取 XCPC Hub %s。\n' "$registry" "$image_tag"
+    if docker image pull "$source_image"; then
+      docker image tag "$source_image" "$release_image"
+      return
+    fi
+    printf '%s 拉取失败。\n' "$registry" >&2
+  done
+  fail '各镜像源均未能完成拉取，请检查 Docker 到镜像源的网络后重试。'
+}
+
 first_start=0
 if ! exists data/xcpc_hub.db; then
   first_start=1
 fi
-compose pull xcpc-hub
-compose up -d xcpc-hub
+configured_image=$(compose config --images xcpc-hub)
+if [ "$configured_image" = "$release_image" ]; then
+  pull_release_image
+  compose up -d --pull never xcpc-hub
+else
+  compose pull xcpc-hub
+  compose up -d xcpc-hub
+fi
 
 attempt=1
 until compose exec -T xcpc-hub wget -q -T 2 -O /dev/null http://127.0.0.1:8080/api/v1/time >/dev/null 2>&1; do
